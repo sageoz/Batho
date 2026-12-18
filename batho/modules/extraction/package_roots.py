@@ -392,6 +392,51 @@ def derived_module_variants(
     return variants
 
 
+def relative_import_candidates(
+    root: Path,
+    importer_parts: list[str],
+    dots: int,
+    module_parts: list[str],
+) -> list[list[str]] | None:
+    """Repo-relative module-file candidates for a Python relative import.
+
+    ``importer_parts`` are the importing file's repo-relative path segments
+    (stem last, extension included or not — only the directory chain is
+    read). ``dots`` is the leading-dot count (PEP 328: one dot addresses the
+    current package, two the parent, …); ``module_parts`` is the dotted
+    module path following the dots.
+
+    Returns candidate part-lists for the module's file, flat module first
+    and package entry (``__init__``) second, with no trailing extension, or
+    ``None`` when the importer has no package context (no marked directory
+    in its chain — relative imports require one) or the ascent escapes the
+    top-level package (Python raises "attempted relative import beyond
+    top-level package" there, so the caller must keep the reference
+    pending — no fabrication).
+    """
+    if dots < 1 or not module_parts or not importer_parts:
+        return None
+    dirs = importer_parts[:-1]  # the stem is never a directory
+    if not dirs:
+        return None  # root-level module — no package to address relatively
+    keep = 0
+    for i in range(len(dirs) - 1, -1, -1):
+        if _dir_has_marker(root.joinpath(*dirs[: i + 1])):
+            keep += 1
+        else:
+            break
+    if keep == 0:
+        return None  # no package context
+    ascend = dots - 1
+    if ascend > keep - 1:
+        return None  # ascent escapes the top-level package
+    pkg_dirs = dirs[: len(dirs) - ascend]
+    return [
+        pkg_dirs + list(module_parts),
+        pkg_dirs + list(module_parts) + ["__init__"],
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Resolution-time helpers: module suffix index + alias rewriting
 # ---------------------------------------------------------------------------

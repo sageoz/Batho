@@ -1,0 +1,89 @@
+schema_version: bsg-plugin.v2
+plugin_id: gen_taxonomy_ratchet
+name: Taxonomy Ratchet — externals category + residual test-domain coverage
+version: 1.0.0
+enabled: true
+description: >
+  R4 ratchet on the taxonomy axis (pressure 0.2490, target-axis headroom
+  far above 5x min_delta). Two honest coverage stamps:
+  (1) dependency-phase external symbols — 17,056 entities living in the
+  synthetic `__external_symbols__` file (TypeScript/JS library type
+  symbols minted by dependency analysis, one per distinct name) — are
+  legitimate third-party dependency symbols, not first-party source:
+  assign_category VENDOR per the honesty gate (dependency externals ->
+  VENDOR). Intentionally broad (~22% of entities): the population IS the
+  dependency-external class, indivisible by dir (single synthetic file)
+  — selectivity override documented here. NOT quarantined: they are live
+  dependency-resolution workload, and quarantining them is usually wrong
+  (gap-playbook). Zero protected-regression risk by construction: touches
+  no quarantine key, only the empty bsg.category slot.
+  (2) test dirs missed by the frozen gen_domain_taxonomy_missing file
+  (tests/sdk 1,249, tests/utils 464, tests/modules/config 290 entities
+  without bsg.domain) — tests merge into their source domains per the
+  run-3 lesson: sdk tests -> plugin_sdk, utils/config tests -> core
+  (batho/utils and batho/core/config are already the core domain).
+rules:
+  - rule_id: externals-vendor-category
+    name: Dependency-phase external symbols are VENDOR not uncategorized
+    description: >
+      Entities in the synthetic __external_symbols__ file are dependency
+      analysis output (library/stdlib type symbols) — honest VENDOR
+      category, never first-party SOURCE. file_patterns on the synthetic
+      path is the durable discriminator (stub_resolution_state is absent
+      on this population but `missing` is not an operator).
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      entity_types:
+        - external_symbol
+      file_patterns:
+        - '__external_symbols__'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "R4 taxonomy ratchet: dependency externals are VENDOR — honest category coverage"
+      assign_category:
+        category: VENDOR
+
+  - rule_id: domain-sdk-tests
+    name: SDK tests merge into plugin_sdk domain
+    description: tests/sdk — plugin-sdk test mass (contracts, core/external packs, fingerprints).
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns: ['tests/sdk/**']
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "R4 taxonomy ratchet: tests merge into source domain"
+        bsg.domain: plugin_sdk
+
+  - rule_id: domain-utils-tests
+    name: Utils tests merge into core domain
+    description: tests/utils — tests for batho/utils (file_io, memory, path_sanitizer, progress); utils belong to the core domain.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns: ['tests/utils/**']
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "R4 taxonomy ratchet: tests merge into source domain"
+        bsg.domain: core
+
+  - rule_id: domain-config-tests
+    name: Config tests merge into core domain
+    description: tests/modules/config — tests for batho/core/config; config belongs to the core domain.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns: ['tests/modules/config/**']
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "R4 taxonomy ratchet: tests merge into source domain"
+        bsg.domain: core

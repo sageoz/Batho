@@ -28,7 +28,7 @@ def register_export_parser(subparsers: argparse._SubParsersAction) -> None:
         "--view",
         type=str,
         default="storage",
-        choices=["storage", "agent", "overview", "files", "symbols", "dependencies", "delta", "rel"],
+        choices=["storage", "agent", "overview", "files", "symbols", "dependencies", "delta", "rel", "attempts"],
         help=(
             "JSON view to export: "
             "storage (full fidelity), "

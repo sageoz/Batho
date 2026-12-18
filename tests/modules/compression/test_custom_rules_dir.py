@@ -231,3 +231,18 @@ class TestCustomRulesDir:
         other_rules = [r for r in rules if r.rule_id == "test-other-rule"]
         assert len(other_rules) == 1
         assert other_rules[0].plugin == "custom_dir:other.yaml"
+
+
+def test_legacy_dot_batho_plugins_fallback(tmp_path: Path):
+    """The old generated-plugin home keeps loading when the new default
+    `batho-plugins` directory does not exist."""
+    legacy = tmp_path / ".batho" / "plugins"
+    legacy.mkdir(parents=True)
+    _write_plugin(legacy, "legacy.yaml", "legacy")
+
+    rules, stats = load_effective_rules(
+        rules_config=_cfg("batho-plugins"), root_path=tmp_path
+    )
+    assert {r.rule_id for r in rules} == {"test-legacy-rule"}
+    assert stats["custom_dir_files"] == 1
+    assert stats["errors"] == []

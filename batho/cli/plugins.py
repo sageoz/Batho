@@ -49,7 +49,7 @@ def register_plugins_parser(subparsers: argparse._SubParsersAction) -> None:
             "from the built artifact and verifies each rule hits ≥1 entity "
             "with a non-empty metadata delta. With no PATH, every "
             "*.yaml/*.yml file in the plugins dir (rules.custom_rules_dir, "
-            "default .batho/plugins) is validated; PATH may also be a "
+            "default batho-plugins) is validated; PATH may also be a "
             "single file or a directory of plugin files."
         ),
     )
@@ -60,7 +60,7 @@ def register_plugins_parser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help=(
             "Plugin YAML file or directory to validate (default: every "
-            "*.yaml/*.yml in the plugins dir, .batho/plugins)"
+            "*.yaml/*.yml in the plugins dir, batho-plugins)"
         ),
     )
     validate.add_argument(
@@ -116,7 +116,7 @@ def register_plugins_parser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help=(
             "Apply only rules from this plugin file (implies --plugins-only); "
-            "omit to apply every plugin in the plugins dir (.batho/plugins)"
+            "omit to apply every plugin in the plugins dir (batho-plugins)"
         ),
     )
     apply.add_argument(
@@ -270,24 +270,49 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def _default_plugins_dir(root: Path) -> Path:
-    """Configured plugins dir (rules.custom_rules_dir; default .batho/plugins)."""
+    """Configured plugins dir (rules.custom_rules_dir).
+
+    Unset/null means the agent-layer plugins dir, derived dynamically from
+    paths.artifact_dir. Uses the rule engine's centralized effective-dir
+    resolution so validate observes the SAME effective set as runtime
+    loading — including the historical-home fallback chain. An explicit
+    empty string disables directory scanning; the returned sentinel path
+    never exists, so callers observe an empty plugin set.
+    """
     from batho.core.config.loader import get_config_cached, set_active_root
-    from batho_plugin.rule_engine import _resolve_custom_rules_path
+    from batho_plugin.rule_engine import (
+        _agent_plugins_dir_for,
+        _effective_custom_rules_dir,
+    )
 
     set_active_root(root)
     cfg = get_config_cached()
     dir_value = (cfg.get("rules", {}) or {}).get("custom_rules_dir")
-    if dir_value:
+    if dir_value is None:
         try:
-            return _resolve_custom_rules_path(str(dir_value), root)
+            return _effective_custom_rules_dir(
+                str(_agent_plugins_dir_for(root)), root, logger=LOGGER
+            )
+        except Exception as exc:
+            LOGGER.warning(
+                "invalid rules.custom_rules_dir",
+                value="null (agent-layer default)",
+                error=str(exc),
+            )
+            return _agent_plugins_dir_for(root)
+    if str(dir_value).strip():
+        try:
+            return _effective_custom_rules_dir(str(dir_value), root, logger=LOGGER)
         except Exception as exc:
             LOGGER.warning(
                 "invalid rules.custom_rules_dir",
                 value=str(dir_value),
                 error=str(exc),
-                fallback=str(root / ".batho" / "plugins"),
             )
-    return root / ".batho" / "plugins"
+            return _agent_plugins_dir_for(root)
+    # Explicit "" — directory scanning disabled; a never-existing sentinel
+    # keeps callers' `.is_dir()` checks false without special-casing.
+    return root / ".batho" / "plugins-disabled"
 
 
 def _plugin_files_in_dir(directory: Path) -> list[Path]:
@@ -485,7 +510,7 @@ def _print_gate(gate: dict) -> None:
         f"selectivity<{gate.get('selectivity_pct', '?')}%)"
     )
     for r in gate.get("rules", []):
-        mark = "ok" if r["verdict"] == "pass" else "FAIL"
+        mark = {"pass": "ok", "warn": "warn"}.get(r["verdict"], "FAIL")
         print(
             f"  [{mark}] {r['rule']}  hits={r['hits']} "
             f"({r['hit_pct']}%)  delta={r['delta_nonempty']}"
@@ -631,6 +656,7 @@ def _cmd_apply(args: argparse.Namespace) -> int:
                     "interception_totals": result.interception_totals,
                     "semantic_edges_added": result.semantic_edges_added,
                     "errors": result.errors,
+                    "warnings": result.warnings,
                 },
                 indent=2,
                 default=str,
@@ -653,6 +679,8 @@ def _cmd_apply(args: argparse.Namespace) -> int:
         print(f"{prefix}rule hits:         {', '.join(f'{n}={c}' for n, c in top)}")
     if result.run_uuid:
         print(f"run: {result.run_uuid}")
+    for warning in result.warnings:
+        print(f"warning: {warning}")
     if result.message:
         print(result.message)
     return 0

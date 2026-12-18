@@ -52,6 +52,14 @@ def _plugin_id_for(path: Path) -> str | None:
     return str(pid) if pid else None
 
 
+# Stems that lived in the external pack before moving to the repo-root
+# ``batho-plugins/`` directory — configs still selecting them need the
+# migration hint, not a silent empty rule set.
+_MOVED_TO_REPO_PLUGINS_STEMS = frozenset(
+    {"domain_taxonomy", "quarantine", "service_tags"}
+)
+
+
 def discover_external_rule_files(select: tuple[str, ...] | list[str] | None = None) -> list[Path]:
     """v2 rule-plugin YAMLs under external/, optionally allowlist-filtered.
 
@@ -59,20 +67,47 @@ def discover_external_rule_files(select: tuple[str, ...] | list[str] | None = No
     same contract as PluginHost._load_pack, so a selection cannot register a
     plugin on the host (fingerprint/cache-variant visible) while silently
     skipping its rule YAML in the engine catalog.
+
+    Select entries matching NO file warn once
+    (``external_select_entries_unmatched``) — upgrading users whose
+    allowlist names a moved pack otherwise get zero rules and zero signal.
     """
     from batho_plugin.packs import _is_rule_plugin_file
 
     root = _external_root()
     selected = {str(s).strip() for s in (select or []) if str(s).strip()}
+    matched: set[str] = set()
     out: list[Path] = []
     for ext in ("*.yaml", "*.yml"):
         for path in sorted(root.rglob(ext)):
             if not _is_rule_plugin_file(path):
                 continue
-            if selected and path.stem not in selected:
-                if _plugin_id_for(path) not in selected:
-                    continue
+            if selected:
+                if path.stem in selected:
+                    matched.add(path.stem)
+                else:
+                    plugin_id = _plugin_id_for(path)
+                    if plugin_id in selected:
+                        matched.add(str(plugin_id))
+                    else:
+                        continue
             out.append(path)
+    unmatched = sorted(selected - matched)
+    if unmatched:
+        moved = sorted(s for s in unmatched if s in _MOVED_TO_REPO_PLUGINS_STEMS)
+        hint = ""
+        if moved:
+            hint = (
+                f" ({', '.join(moved)} moved to repo-root batho-plugins/ — "
+                "remove them from plugins.external.select; they load via "
+                "rules.custom_rules_dir)"
+            )
+        _LOGGER.warning(
+            "external_select_entries_unmatched entries=%s — no external rule "
+            "file matches%s",
+            unmatched,
+            hint,
+        )
     return sorted(out)
 
 

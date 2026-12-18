@@ -894,3 +894,56 @@ class TestRunArtifactsMerge:
         arts = db.get_run_artifacts(rid)
         assert arts["rule_stats"] is None
         assert arts["enrich_score"] == {"score": 0.5}
+
+
+class TestCommunityReviewArtifact:
+    def test_community_review_round_trip(self, tmp_path):
+        """community_review summary must persist into the run-artifacts row
+        like the other enrich payloads (spec C5)."""
+        db = _new_bundle(tmp_path)
+        run_id = db.create_run("rCR")
+        payload = {
+            "bundle_hash": "abc123",
+            "communities": 3,
+            "candidates": 2,
+            "top_candidates": [
+                {"kind": "oversized_community", "community_ids": [1], "reason": "x"}
+            ],
+        }
+        db.finalize_run_artifacts(run_id, {"community_review": payload})
+        db.complete_run("rCR")
+
+        db2 = _new_bundle(tmp_path)
+        arts = db2.get_run_artifacts(run_id)
+        assert arts is not None
+        assert arts["community_review"] == payload
+
+    def test_community_review_merge_preserves_existing(self, tmp_path):
+        """Column-merge semantics: a subset update (e.g. plugins apply) must
+        not clobber a previously written community_review payload."""
+        db = _new_bundle(tmp_path)
+        run_id = db.create_run("rCM")
+        db.finalize_run_artifacts(run_id, {"community_review": {"bundle_hash": "h"}})
+        db.finalize_run_artifacts(run_id, {"rule_stats": {"rules_loaded": 1}})
+        arts = db.get_run_artifacts(run_id)
+        assert arts["community_review"] == {"bundle_hash": "h"}
+
+    def test_community_review_blob_config_disable(self, tmp_path):
+        db = _new_bundle(tmp_path)
+        run_id = db.create_run("rCD")
+        db.finalize_run_artifacts(
+            run_id,
+            {"community_review": {"bundle_hash": "h"}},
+            blob_config={"run_artifacts": {"community_review": False}},
+        )
+        arts = db.get_run_artifacts(run_id)
+        assert arts["community_review"] is None
+
+    def test_community_review_config_key_valid(self):
+        """batho.yaml.example documents `community_review: true` — the
+        pydantic model must accept (not silently drop) the key."""
+        from batho.core.config.models import RunArtifactBlobsConfig
+
+        cfg = RunArtifactBlobsConfig.model_validate({"community_review": False})
+        assert cfg.community_review is False
+        assert RunArtifactBlobsConfig().community_review is True

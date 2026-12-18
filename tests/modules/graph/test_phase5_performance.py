@@ -783,11 +783,13 @@ class TestExistingPatternsIntact:
         T1 receiver_param/receiver_assignment, T11 package_alias,
         post-v1.4.3 external_prefix ghost-synthesis strategy)."""
         # `import_map` was dropped (GRH-10): no code path ever emitted it.
+        # T34 adds the intra-class and module-bounded tiers.
         expected = {
             "exact_match", "stdlib_method", "package_alias",
             "external_prefix",
             "parent_chain", "sibling_module", "scope_qualified", "relative_path", "receiver_type",
-            "receiver_param", "receiver_assignment",
+            "receiver_param", "receiver_assignment", "receiver_alias",
+            "enclosing_class_method", "module_attribute_bounded",
             "ambiguous", "unresolved",
         }
         assert set(_RESOLUTION_CONFIDENCE.keys()) == expected

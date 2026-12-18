@@ -41,7 +41,7 @@
         "experimental"
       ],
       "default": "standard",
-      "description": "Plugin class (spec \u00a74.5): core = load-bearing engine plugins (selectivity-cap exempt, require version pinning + golden tests); standard = validated with selectivity gate; experimental = opt-in."
+      "description": "Plugin class (spec §4.5): core = load-bearing engine plugins (selectivity-cap exempt, require version pinning + golden tests); standard = validated with selectivity gate; experimental = opt-in."
     },
     "enabled": {
       "type": "boolean"
@@ -61,6 +61,18 @@
       "items": {
         "$ref": "#/$defs/rule"
       }
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "active",
+        "discarded"
+      ],
+      "description": "Optional lifecycle state (val_bpb spec RB-1). discarded = the applier skips this plugin; flipping back to active re-derives its stamps on the next apply (subtractive semantics)."
+    },
+    "state_reason": {
+      "type": "string",
+      "description": "Free-text reason for the current lifecycle state (audit trail; the journal is the authoritative decision record)."
     }
   },
   "$defs": {

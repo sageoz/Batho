@@ -63,8 +63,9 @@ def register_build_parser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         default=False,
         help=(
-            "Run with compiled-in fallbacks instead of the plugin host "
-            "(loud warning; plugin-derived metadata will be absent)."
+            "Run with compiled-in fallbacks instead of the plugin host — "
+            "unloads the rule engine too (rules.custom_rules_dir and builtin "
+            "packs; loud warning; plugin/rule-derived metadata will be absent)."
         ),
     )
     parser.set_defaults(func=cmd_build)

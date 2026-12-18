@@ -1228,6 +1228,8 @@ class BathoBundle:
             "rule_stats": "rule_stats_json",
             "enrich_profile": "enrich_profile_json",
             "enrich_score": "enrich_score_json",
+            "community_review": "community_review_json",
+            "plugin_report": "plugin_report_json",
         }
 
         def _merge(key: str, val: Any) -> str | None:
@@ -1253,6 +1255,8 @@ class BathoBundle:
                 "rule_stats_json": _merge("rule_stats", artifacts.get("rule_stats")),
                 "enrich_profile_json": _merge("enrich_profile", artifacts.get("enrich_profile")),
                 "enrich_score_json": _merge("enrich_score", artifacts.get("enrich_score")),
+                "community_review_json": _merge("community_review", artifacts.get("community_review")),
+                "plugin_report_json": _merge("plugin_report", artifacts.get("plugin_report")),
                 "created_at": now,
             })
             self._flush_run_artifacts(run_uuid)
@@ -1288,6 +1292,8 @@ class BathoBundle:
             "rule_stats": _from_json(row.get("rule_stats_json")),
             "enrich_profile": _from_json(row.get("enrich_profile_json")),
             "enrich_score": _from_json(row.get("enrich_score_json")),
+            "community_review": _from_json(row.get("community_review_json")),
+            "plugin_report": _from_json(row.get("plugin_report_json")),
             "created_at": row.get("created_at"),
         }
 

@@ -57,6 +57,13 @@ _LOGGER = get_logger(__name__, component="bsg_rules")
 _RE_CAMEL_BOUNDARY = re.compile(r"([a-z0-9])([A-Z])")
 _RE_NON_ALNUM = re.compile(r"[^a-zA-Z0-9]+")
 
+# T36: capture-group templating in metadata action values. `{1}`/`{name}`
+# reference the rule's FIRST regex pattern's groups; `{{`/`}}` escape
+# literal braces. Load-time validation enforces the grammar; the name/body
+# split mirrors what _substitute_capture_refs parses at apply time.
+_CAPTURE_REF_NAME_RE = re.compile(r"[A-Za-z_]\w*\Z")
+_CAPTURE_REF_BODY_RE = re.compile(r"\d+|[A-Za-z_]\w*\Z")
+
 _SCHEMA_VERSION = "bsg-plugin.v2"
 _CACHE_SCHEMA_VERSION = "bsg-rules-cache.v2"
 _CACHE_FILENAME = "rules_cache.bin"
@@ -728,6 +735,49 @@ def _plugin_display_name(plugin_id: str) -> str:
 
 
 
+_GENERATED_MARKER_KEY = "bsg.generated"
+
+
+def _packaged_plugin_is_generated(path: Path) -> bool:
+    """True when a packaged rule plugin carries ``bsg.generated: true``.
+
+    Generated plugins are per-repo calibrate output — their only legitimate
+    home is ``rules.custom_rules_dir``. Packaged packs (core/external) are
+    product surface and must never ship them (plugin-pack-hygiene guardrail).
+
+    The check parses the YAML and inspects ``rules[].actions.metadata`` plus
+    top-level plugin metadata with strict ``is True`` identity — text
+    scanning false-positived on comments (``false # ... true``) and
+    false-negatived on YAML boolean variants (``yes``/``on``/``1``), quoted
+    keys, and space-before-colon. Unreadable/unparseable files fail closed:
+    treated as generated (rejected with a loud warning) rather than silently
+    cataloged.
+    """
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        _LOGGER.warning(
+            "packaged_plugin_unreadable",
+            path=str(path),
+            error=str(exc),
+            reason="treating as generated (fail-closed)",
+        )
+        return True
+    if not isinstance(doc, dict):
+        return False
+    metadata_sources: list[Any] = [doc.get("metadata")]
+    for raw_rule in doc.get("rules") or []:
+        if not isinstance(raw_rule, dict):
+            continue
+        actions = raw_rule.get("actions")
+        if isinstance(actions, dict):
+            metadata_sources.append(actions.get("metadata"))
+    return any(
+        isinstance(metadata, dict) and metadata.get(_GENERATED_MARKER_KEY) is True
+        for metadata in metadata_sources
+    )
+
+
 def _discover_packaged_plugins(external_cfg: dict[str, Any] | None = None) -> dict[str, Path]:
     plugin_paths: dict[str, Path] = {}
 
@@ -741,8 +791,19 @@ def _discover_packaged_plugins(external_cfg: dict[str, Any] | None = None) -> di
     if sdk_core is not None and sdk_core.exists():
         for ext in ("*.yaml", "*.yml"):
             for path in sorted(sdk_core.rglob(ext)):
-                if _is_rule_plugin_file(path):
-                    plugin_paths[path.stem] = path
+                if not _is_rule_plugin_file(path):
+                    continue
+                if _packaged_plugin_is_generated(path):
+                    _LOGGER.warning(
+                        "packaged_generated_plugin_rejected",
+                        path=str(path),
+                        reason=(
+                            "generated plugins are per-repo artifacts; they "
+                            "are only valid in rules.custom_rules_dir"
+                        ),
+                    )
+                    continue
+                plugin_paths[path.stem] = path
 
     # T26: the external pack is opt-in — its rule plugins enter the catalog
     # only when plugins.external.enabled; `select` allowlists by stem.
@@ -758,6 +819,16 @@ def _discover_packaged_plugins(external_cfg: dict[str, Any] | None = None) -> di
                 # reconstruction.yaml vs external/interceptors/
                 # reconstruction.yaml) — namespace the external key.
                 stem = path.stem
+                if _packaged_plugin_is_generated(path):
+                    _LOGGER.warning(
+                        "packaged_generated_plugin_rejected",
+                        path=str(path),
+                        reason=(
+                            "generated plugins are per-repo artifacts; they "
+                            "are only valid in rules.custom_rules_dir"
+                        ),
+                    )
+                    continue
                 plugin_paths[
                     stem if stem not in plugin_paths else f"external/{stem}"
                 ] = path
@@ -1533,6 +1604,16 @@ def _rule_from_plugin_rule(
 
     bidirectional = bool(raw_rule.get("bidirectional", plugin_bidirectional))
 
+    # T36: capture-group templating is validated at load — a metadata value
+    # referencing captures must be addressable by the rule's FIRST regex
+    # pattern (fail fast at the boundary, never a silent substitution miss
+    # at apply time).
+    _validate_capture_references(
+        str(raw_rule["rule_id"]),
+        dict(actions_raw.get("metadata", {})),
+        regex_patterns,
+    )
+
     return RuleDefinition(
         rule_id=str(raw_rule["rule_id"]),
         name=str(raw_rule["name"]),
@@ -1735,6 +1816,20 @@ def _read_yaml_with_text(path: Path) -> tuple[Any, str]:
     return data, text
 
 
+def _plugin_file_state(path: Path) -> str:
+    """Declared lifecycle ``state`` of a plugin file (bsg-plugin.v2
+    optional key, val_bpb spec RB-1). Unknown/unreadable ⇒ ``active``
+    (fail-open for loading; a malformed file still fails validation loudly
+    rather than being silently skipped)."""
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except Exception:
+        return "active"
+    if isinstance(doc, dict) and doc.get("state"):
+        return str(doc["state"])
+    return "active"
+
+
 def _resolve_custom_rules_path(path_value: str, root_path: Path) -> Path:
     """Resolve a user-supplied custom rules path relative to the repo root.
 
@@ -1742,6 +1837,60 @@ def _resolve_custom_rules_path(path_value: str, root_path: Path) -> Path:
     traversal, and other unsafe inputs are rejected before the file is read.
     """
     return sanitize_path(path_value, base_dir=root_path, allow_absolute=True)
+
+
+def _effective_custom_rules_dir(
+    dir_value: str,
+    root_path: Path,
+    logger: Any | None = None,
+) -> Path:
+    """Effective custom rules directory for a configured value.
+
+    Single source of truth for the default-only legacy fallback (shared by
+    runtime rule loading and `batho plugins validate`). The custom dir has
+    historical homes, newest first: the agent-layer plugins dir
+    (``.batho/agent/plugins`` — the current default), ``batho-plugins/``
+    (the 2.0.x default), and the legacy ``.batho/plugins``. When the
+    configured value — under ANY spelling of one of those homes — resolves
+    to a home that is absent, fall back to the NEXT home in the chain that
+    exists, so upgrading repositories keep loading their rules. Explicitly
+    configured paths outside the chain never fall back.
+    """
+    log = logger or _LOGGER
+    resolved = _resolve_custom_rules_path(str(dir_value), root_path)
+    if not resolved.exists():
+        chain = [
+            _agent_plugins_dir_for(root_path),
+            (root_path / "batho-plugins").resolve(),
+            (root_path / ".batho" / "plugins").resolve(),
+        ]
+        for index, home in enumerate(chain):
+            if resolved.resolve() == home:
+                for legacy in chain[index + 1 :]:
+                    if legacy.is_dir():
+                        log.warning(
+                            "legacy_custom_rules_dir_fallback",
+                            legacy=str(legacy),
+                            current=str(resolved),
+                        )
+                        return legacy
+                break
+    return resolved
+
+
+def _agent_plugins_dir_for(root_path: Path) -> Path:
+    """Default agent-layer plugins dir for a root (layout-independent).
+
+    Resolves through the agent layer so a custom ``paths.artifact_dir``
+    layout moves the default home with it; falls back to the literal
+    default-layout path when the bundle layout cannot be resolved.
+    """
+    try:
+        from batho.modules.agent_layer import plugins_dir as _plugins_dir
+
+        return _plugins_dir(root_path).resolve()
+    except Exception:
+        return (root_path / ".batho" / "agent" / "plugins").resolve()
 
 
 def _compute_source_hashes(
@@ -1924,6 +2073,30 @@ def _load_rules_from_cache(cache_payload: dict[str, Any]) -> list[RuleDefinition
             _LOGGER.debug("cached_rule_restore_skipped", error=str(exc))
             continue
     return rules
+
+
+def _rule_ids_by_plugin_file(paths: list[Path]) -> dict[str, Path]:
+    """Map rule_id → declaring file for a plugin home's YAMLs (cheap scan).
+
+    Drives dual-home rule-id precedence (spec-03 A4). Tolerant by design:
+    unparseable files contribute no ids here — the main loader surfaces
+    their errors when it compiles them.
+    """
+    ids: dict[str, Path] = {}
+    for path in sorted(paths, key=lambda item: item.as_posix()):
+        try:
+            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(doc, dict):
+            continue
+        for raw_rule in doc.get("rules") or []:
+            if not isinstance(raw_rule, dict):
+                continue
+            rule_id = str(raw_rule.get("rule_id") or "").strip()
+            if rule_id and rule_id not in ids:
+                ids[rule_id] = path
+    return ids
 
 
 def _register_rule(
@@ -2187,15 +2360,29 @@ def load_effective_rules(
 
     custom_rules_dir: Path | None = None
     custom_rules_dir_value = cfg.get("custom_rules_dir")
-    if custom_rules_dir_value:
+    if custom_rules_dir_value is None:
+        # Unset/null → the agent-layer plugins dir, derived dynamically from
+        # paths.artifact_dir (default layout .batho/agent/plugins). Routed
+        # through the effective-dir helper so the historical-home fallback
+        # chain still applies when the derived dir is absent.
+        custom_rules_dir = _effective_custom_rules_dir(
+            str(_agent_plugins_dir_for(root_path)), root_path, logger=log
+        )
+    elif str(custom_rules_dir_value).strip():
         try:
-            custom_rules_dir = _resolve_custom_rules_path(
-                str(custom_rules_dir_value), root_path
+            # Backwards compatibility is centralized in the helper: any
+            # spelling of a historical home (agent-layer default,
+            # `batho-plugins`, legacy `.batho/plugins`) falls back to the
+            # next home in the chain when absent; explicit non-chain paths
+            # never fall back.
+            custom_rules_dir = _effective_custom_rules_dir(
+                str(custom_rules_dir_value), root_path, logger=log
             )
         except Exception as exc:
             _handle_error(
                 f"Failed to resolve custom rules directory '{custom_rules_dir_value}': {exc}"
             )
+    # else: explicit empty string → directory scanning disabled entirely.
 
     custom_rules_dir_files: list[Path] = []
     if custom_rules_dir is not None:
@@ -2212,6 +2399,104 @@ def load_effective_rules(
             _handle_error(
                 f"rules.custom_rules_dir '{custom_rules_dir}' is not a directory"
             )
+
+    # Spec-03 A4 (ratified deviation, finding 3578e6bccd29): plugin
+    # dual-home with RULE-ID precedence. ``.batho/agent/plugins/`` is the
+    # artifact-scoped home for generated rule plugins — it survives rebuilds
+    # by contract and may be committed. Both homes load; on rule-id conflict
+    # the agent-layer definition replaces the repo-root one (logged per rule
+    # id via ``rule_shadowed`` with both paths). Repo-home rules whose ids
+    # the agent layer does not claim always load — consolidating one rule
+    # into the agent layer never deletes its repo-home siblings.
+    repo_shadowed_rule_ids: dict[str, set[str]] = {}
+    try:
+        from batho.modules.agent_layer import plugins_dir as _agent_plugins_dir
+
+        agent_plugins = _agent_plugins_dir(root_path)
+        # The agent home is a directory scan: it is skipped only when the
+        # user explicitly disabled directory scanning
+        # (`custom_rules_dir: ""`). Default-home dedup: when the configured
+        # dir resolves to the agent-layer plugins dir itself (the default —
+        # explicitly or via the null sentinel), the repo-home scan above
+        # already collected those files — scanning the agent home again
+        # would double-load every plugin.
+        explicitly_disabled = (
+            custom_rules_dir_value is not None
+            and not str(custom_rules_dir_value).strip()
+        )
+        if explicitly_disabled:
+            agent_plugins = None  # type: ignore[assignment]
+        elif custom_rules_dir is not None:
+            try:
+                if custom_rules_dir.resolve() == agent_plugins.resolve():
+                    agent_plugins = None  # type: ignore[assignment]
+            except OSError:
+                pass
+        if agent_plugins is not None and agent_plugins.is_dir():
+            agent_files = sorted(
+                {
+                    path
+                    for pattern in ("*.yaml", "*.yml")
+                    for path in agent_plugins.glob(pattern)
+                },
+                key=lambda item: item.as_posix(),
+            )
+            if agent_files:
+                repo_rule_files = _rule_ids_by_plugin_file(custom_rules_dir_files)
+                agent_rule_files = _rule_ids_by_plugin_file(agent_files)
+                for rule_id in sorted(
+                    set(repo_rule_files) & set(agent_rule_files)
+                ):
+                    repo_path = repo_rule_files[rule_id]
+                    log.warning(
+                        "rule_shadowed",
+                        rule_id=rule_id,
+                        shadowed_path=repo_path.as_posix(),
+                        shadowing_path=agent_rule_files[rule_id].as_posix(),
+                        reason=(
+                            "agent-layer plugin takes precedence over the "
+                            "repo-root definition"
+                        ),
+                    )
+                    repo_shadowed_rule_ids.setdefault(
+                        repo_path.as_posix(), set()
+                    ).add(rule_id)
+                # Agent files load LAST: for same-name rules the
+                # later-registration-wins dedup in _register_rule then also
+                # resolves in the agent layer's favor (precedence direction
+                # pinned by the ordering, not just the dedup logic).
+                custom_rules_dir_files = list(custom_rules_dir_files) + agent_files
+    except Exception as exc:
+        log.warning("agent_plugins_dir_scan_failed", error=str(exc))
+
+    # RB-1 (val_bpb spec): lifecycle state — ``state: discarded`` plugins
+    # leave the effective ruleset (the applier's subtractive re-derive
+    # removes their stamps on the next apply). Unreadable files fail OPEN
+    # to "active" so a malformed plugin still fails validation loudly
+    # instead of being silently skipped.
+    active_dir_files: list[Path] = []
+    for _state_path in custom_rules_dir_files:
+        if _plugin_file_state(_state_path) == "discarded":
+            log.warning(
+                "plugin_skipped_state",
+                path=_state_path.as_posix(),
+                state="discarded",
+                reason="plugin lifecycle state is discarded (val_bpb RB-1)",
+            )
+            continue
+        active_dir_files.append(_state_path)
+    custom_rules_dir_files = active_dir_files
+    if (
+        custom_rules_path is not None
+        and _plugin_file_state(custom_rules_path) == "discarded"
+    ):
+        log.warning(
+            "plugin_skipped_state",
+            path=custom_rules_path.as_posix(),
+            state="discarded",
+            reason="plugin lifecycle state is discarded (val_bpb RB-1)",
+        )
+        custom_rules_path = None
 
     stats["custom_dir_files"] = len(custom_rules_dir_files)
 
@@ -2354,7 +2639,16 @@ def load_effective_rules(
             if plugin_name.startswith("custom_dir:"):
                 stats["custom_dir_rule_count"] += rules_in_file
             plugin_bidirectional = bool(plugin_doc.get("bidirectional", False))
+            # Dual-home rule-id precedence (A4): repo-home rules whose ids
+            # the agent layer claims are replaced, not double-loaded.
+            skip_rule_ids = repo_shadowed_rule_ids.get(plugin_path.as_posix())
             for raw_rule in plugin_doc.get("rules", []):
+                if (
+                    skip_rule_ids
+                    and isinstance(raw_rule, dict)
+                    and str(raw_rule.get("rule_id") or "").strip() in skip_rule_ids
+                ):
+                    continue
                 compiled = _rule_from_plugin_rule(
                     plugin_name,
                     raw_rule,
@@ -3623,13 +3917,20 @@ def _matches_regex_patterns(
     rel_file_path: str,
     matchers: tuple[RegexMatcher, ...],
     compiled_cache: dict[tuple[str, bool], re.Pattern[str]],
-) -> bool:
-    """All regex matchers must match (AND semantics)."""
+) -> tuple[bool, "re.Match[str] | None"]:
+    """All regex matchers must match (AND semantics).
+
+    Returns ``(matched, first_match)`` — the match object of the FIRST
+    declared matcher when all matched (the capture source for metadata
+    value templating, T36), else ``(False, None)``. The match is reused,
+    never re-scanned.
+    """
 
     if not matchers:
-        return True
+        return True, None
 
-    for matcher in matchers:
+    first_match = None
+    for index, matcher in enumerate(matchers):
         flags = re.IGNORECASE if matcher.case_insensitive else 0
         key = (matcher.pattern, matcher.case_insensitive)
         compiled = compiled_cache.get(key)
@@ -3637,7 +3938,7 @@ def _matches_regex_patterns(
             try:
                 compiled = re.compile(matcher.pattern, flags)
             except re.error:
-                return False
+                return False, None
             compiled_cache[key] = compiled
 
         if matcher.target == "name":
@@ -3650,12 +3951,15 @@ def _matches_regex_patterns(
             raw = (entity.metadata or {}).get(matcher.metadata_key)
             target_value = "" if raw is None else str(raw)
         else:
-            return False
+            return False, None
 
-        if not compiled.search(target_value):
-            return False
+        found = compiled.search(target_value)
+        if found is None:
+            return False, None
+        if index == 0:
+            first_match = found
 
-    return True
+    return True, first_match
 
 
 def _matches_rule(
@@ -3674,6 +3978,7 @@ def _matches_rule(
     entity_tags: set[str] | None = None,
     get_entity_tags_fn = None,
     root_path: Path | None = None,
+    regex_match_out: "list[re.Match[str] | None] | None" = None,
 ) -> bool:
     if rule.match.entity_types:
         ent_type = entity_type_lower if entity_type_lower is not None else str(entity.type).lower()
@@ -3700,10 +4005,13 @@ def _matches_rule(
 
     if rule.match.regex_patterns:
         local_cache = regex_cache if regex_cache is not None else {}
-        if not _matches_regex_patterns(
+        matched, first_match = _matches_regex_patterns(
             entity, rel_file_path, rule.match.regex_patterns, local_cache
-        ):
+        )
+        if not matched:
             return False
+        if regex_match_out is not None:
+            regex_match_out.append(first_match)
 
     if rule.match.content_patterns:
         if not _matches_content_patterns(
@@ -3810,26 +4118,186 @@ def _derive_service_tag(rel_file_path: str) -> str | None:
     return None
 
 
+def _capture_group_text(match: "re.Match[str]", ref: "str | int") -> str:
+    """Text of a capture group; non-participating groups substitute empty."""
+    try:
+        text = match.group(ref)
+    except (IndexError, KeyError):
+        return ""
+    return text or ""
+
+
+def _substitute_capture_refs(value: str, match: "re.Match[str] | None") -> str:
+    """Substitute ``{1}``/``{name}`` capture references in a metadata value.
+
+    ``{{``/``}}`` escape literal braces; a reference to a group that did not
+    participate in the match substitutes as empty string. Values without
+    brace references never reach here (callers gate on ``"{" in value``),
+    and load-time validation guarantees every reference is addressable by
+    the rule's first regex pattern — unparseable input is left literal as a
+    defensive fallback only.
+    """
+    if match is None:
+        return value
+    out: list[str] = []
+    i = 0
+    n = len(value)
+    while i < n:
+        ch = value[i]
+        if ch == "{":
+            if value.startswith("{{", i):
+                out.append("{")
+                i += 2
+                continue
+            end = value.find("}", i + 1)
+            if end > i + 1:
+                ref = value[i + 1 : end]
+                if ref.isdigit():
+                    out.append(_capture_group_text(match, int(ref)))
+                    i = end + 1
+                    continue
+                if ref and _CAPTURE_REF_NAME_RE.fullmatch(ref) and ref in match.re.groupindex:
+                    out.append(_capture_group_text(match, ref))
+                    i = end + 1
+                    continue
+            out.append("{")
+            i += 1
+        elif ch == "}":
+            if value.startswith("}}", i):
+                out.append("}")
+                i += 2
+            else:
+                out.append("}")
+                i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+class _CaptureReferenceError(ValueError):
+    """T36: a metadata action value references captures the rule's first
+    regex pattern cannot supply — a load-time validation failure, never a
+    silent empty substitution at apply time."""
+
+
+def _validate_group_ref(
+    rule_id: str, key: str, ref: str, compiled: re.Pattern[str],
+) -> None:
+    """One capture reference must be addressable by the first pattern."""
+    if ref.isdigit():
+        index = int(ref)
+        if index == 0:
+            raise _CaptureReferenceError(
+                f"rule '{rule_id}': metadata '{key}' references {{0}} — "
+                "group numbering starts at 1 (the whole match is not "
+                "addressable)"
+            )
+        if index > compiled.groups:
+            raise _CaptureReferenceError(
+                f"rule '{rule_id}': metadata '{key}' references {{{index}}} "
+                f"but the rule's first regex pattern defines only "
+                f"{compiled.groups} capture group(s)"
+            )
+        return
+    if ref not in compiled.groupindex:
+        raise _CaptureReferenceError(
+            f"rule '{rule_id}': metadata '{key}' references {{{ref}}} but "
+            "the rule's first regex pattern defines no such named group"
+        )
+
+
+def _validate_value_captures(
+    rule_id: str, key: str, value: str, compiled: re.Pattern[str],
+) -> None:
+    """Scan one metadata value for well-formed capture references."""
+    i = 0
+    n = len(value)
+    while i < n:
+        if value[i] != "{":
+            i += 1  # a bare '}' is always literal
+            continue
+        if value.startswith("{{", i):
+            i += 2
+            continue
+        end = value.find("}", i + 1)
+        ref = value[i + 1 : end] if end > i + 1 else None
+        if ref is None or not _CAPTURE_REF_BODY_RE.fullmatch(ref):
+            raise _CaptureReferenceError(
+                f"rule '{rule_id}': metadata '{key}' has a malformed brace "
+                f"reference in {value!r} — use {{1}}/{{name}} and escape "
+                "literal braces as {{ and }}"
+            )
+        _validate_group_ref(rule_id, key, ref, compiled)
+        i = end + 1
+
+
+def _validate_capture_references(
+    rule_id: str,
+    metadata_values: dict[str, Any],
+    regex_patterns: tuple[RegexMatcher, ...],
+) -> None:
+    """Load-time gate for capture-group templating (T36 F1.4/F1.6).
+
+    Fails fast on: a brace reference with no `regex_patterns` declared,
+    ``{0}``, positional references beyond the first pattern's group count,
+    unknown named-group references, and malformed braces. Regex patterns
+    themselves are compiled here read-only; pattern validity is reported by
+    the existing structural pass, so an uncompilable pattern defers to it
+    rather than raising twice.
+    """
+    templated = [
+        (key, value) for key, value in sorted(metadata_values.items())
+        if isinstance(value, str) and "{" in value
+    ]
+    if not templated:
+        return
+    if not regex_patterns:
+        key, _value = templated[0]
+        raise _CaptureReferenceError(
+            f"rule '{rule_id}': metadata '{key}' uses a capture reference "
+            "but the rule declares no regex_patterns"
+        )
+    try:
+        compiled = re.compile(
+            regex_patterns[0].pattern,
+            re.IGNORECASE if regex_patterns[0].case_insensitive else 0,
+        )
+    except re.error:
+        return
+    for key, value in templated:
+        _validate_value_captures(rule_id, key, value, compiled)
+
+
 def _apply_rule_actions(
     rule: "RuleDefinition",
     entity: "Entity",
     rel_file_path: str,
     metadata: dict[str, Any],
     entity_tags_cache: dict[str, set[str]],
+    regex_match: "re.Match[str] | None" = None,
 ) -> tuple[bool, set[str]]:
     """Apply all actions of a matched rule to *metadata* in-place.
 
     Returns ``(changed, updated_entity_tags)`` so callers can propagate tag
     cache updates without re-deriving them.  ``entity_tags_cache`` is mutated
     when ``add_usn_tags`` fires.
+
+    ``regex_match`` is the rule's first regex-pattern match (T36): metadata
+    string values carrying capture references are substituted from it.
+    Values without brace references pass through byte-identical (the
+    zero-capture special case — no per-entity work).
     """
     changed = False
     entity_id = entity.id
     entity_tags = entity_tags_cache.get(entity_id, set())
 
     for key, value in rule.actions.metadata.items():
-        if metadata.get(key) != value:
-            metadata[key] = value
+        final_value = value
+        if isinstance(value, str) and "{" in value:
+            final_value = _substitute_capture_refs(value, regex_match)
+        if metadata.get(key) != final_value:
+            metadata[key] = final_value
             changed = True
 
     if rule.actions.add_usn_tags:
@@ -4092,6 +4560,10 @@ def apply_rule_plugins(
         for rule in entity_rules:
             match_start_ns = time.perf_counter_ns() if profile else 0
             rule_match_calls[rule.name] += 1
+            # T36: holder threaded into _matches_rule — the FIRST regex
+            # pattern's match object, reused for metadata templating (no
+            # re-scan at action time).
+            first_regex_match: list[Any] = []
             matched = _matches_rule(
                 rule=rule,
                 entity_id=entity_id,
@@ -4108,6 +4580,7 @@ def apply_rule_plugins(
                 entity_tags=entity_tags,
                 get_entity_tags_fn=get_entity_tags,
                 root_path=root_path,
+                regex_match_out=first_regex_match,
             )
             if profile:
                 rule_timings_ns[rule.name] += (
@@ -4163,7 +4636,8 @@ def apply_rule_plugins(
                 )
 
             action_changed, entity_tags = _apply_rule_actions(
-                rule, entity, rel_file_path, metadata, entity_tags_cache
+                rule, entity, rel_file_path, metadata, entity_tags_cache,
+                first_regex_match[0] if first_regex_match else None,
             )
             if action_changed:
                 changed = True
@@ -4375,6 +4849,10 @@ def validate_plugin_file(
                     )
                 else:
                     seen_rule_ids[compiled.rule_id] = idx
+            except _CaptureReferenceError as exc:
+                # T36: capture-reference violations are validation errors
+                # (fail-fast at the plugin boundary), not structural warnings.
+                result["errors"].append(f"Rule {idx}: {exc}")
             except Exception as exc:
                 result["warnings"].append(f"Rule {idx}: {exc}")
 
@@ -4562,10 +5040,13 @@ def apply_bsg_rules_to_entities(
                         continue
 
                 if rule.match.regex_patterns:
-                    if not _matches_regex_patterns(
+                    matched, first_regex_match = _matches_regex_patterns(
                         entity, rel_file_path, rule.match.regex_patterns, regex_cache
-                    ):
+                    )
+                    if not matched:
                         continue
+                else:
+                    first_regex_match = None
 
                 if rule.match.content_patterns:
                     if not _matches_content_patterns(
@@ -4605,7 +5086,8 @@ def apply_bsg_rules_to_entities(
                 file_rule_hits[rule.name] = file_rule_hits.get(rule.name, 0) + 1
 
                 action_changed, entity_tags = _apply_rule_actions(
-                    rule, entity, rel_file_path, metadata, entity_tags_cache
+                    rule, entity, rel_file_path, metadata, entity_tags_cache,
+                    first_regex_match,
                 )
                 if action_changed:
                     changed = True
@@ -4704,3 +5186,32 @@ def build_rule_telemetry(
             }
         )
     return telemetry
+
+
+def rule_referenced_metadata_keys(rule: RuleDefinition) -> set[str]:
+    """Metadata keys a rule reads in matchers or action when-clauses.
+
+    Single scan implementation shared by the ENR-05 persistence check
+    (plugins_apply) and the build-time completion pass: both need to know
+    exactly which non-``bsg.*`` metadata keys a rule's match outcome can
+    depend on — regex patterns targeting metadata, metadata_conditions,
+    target_metadata_equals, and when-clause conditions.
+    """
+    keys: set[str] = set()
+    match = getattr(rule, "match", None)
+    if match is not None:
+        for rm in getattr(match, "regex_patterns", ()) or ():
+            if (
+                getattr(rm, "target", "") == "metadata"
+                and getattr(rm, "metadata_key", None)
+            ):
+                keys.add(rm.metadata_key)
+        for k, _v in getattr(match, "target_metadata_equals", ()) or ():
+            keys.add(k)
+        for cond in getattr(match, "metadata_conditions", ()) or ():
+            keys.add(cond.key)
+    when = getattr(getattr(rule, "actions", None), "when", None)
+    if when is not None:
+        for cond in (*getattr(when, "all_", ()), *getattr(when, "any_", ())):
+            keys.add(cond.key)
+    return keys

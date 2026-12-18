@@ -17,13 +17,25 @@ paths:
   bsg_dir: .batho/bsg
 indexer:
   max_file_size_kb: 500
+  oversize_mode: outline
+  oversize_outline_max_kb: 4096
   max_indexed_files: 200000
   max_workers: 0
   ignore_patterns: []
   ignore_files: null
   default_patterns_file: null
+  ignore_defaults: true
+  package_roots: []
   fail_on_warning: false
   strict: false
+  strict_hashing: false
+  file_changelog_max_runs: 100
+watch:
+  mode: auto
+  max_staleness_ms: 60000
+  flush_threshold: 300
+  git_settle_ms: 300
+  vcs_op_hold_ms: 30000
 graph:
   backend:
     backend: auto
@@ -47,20 +59,12 @@ flags:
 mcp:
   enabled: true
   tools:
-    disabled:
-    - batho_build
-    - batho_export
-    - batho_load
-    - batho_gc
+    disabled: null
     enabled: null
   toolsets: null
 rules:
   enabled: true
   auto_load_all_plugins: true
-  # Only core-pack plugins resolve here; external-pack interceptor stems
-  # require plugins.external.enabled: true (see below). With auto_load_all_plugins
-  # enabled this list is redundant; it mirrors the built-in default so the
-  # resolved set is identical if you later set auto_load_all_plugins: false.
   builtin_plugins:
   - graph_foundation
   - classification
@@ -71,26 +75,24 @@ rules:
   - token_optimization
   disabled_rules: []
   custom_rules_path: null
-  custom_rules_dir: null      # e.g. .batho/plugins — loads every *.yaml/*.yml plugin in the dir
+  custom_rules_dir: null
   custom_rules_inline: []
   strict_validation: false
   cache_ttl: 3600
   fail_on_rule_error: false
 plugins:
-  core:
-    required: true          # build fails if the mandatory core pack can't load
-  external:
-    enabled: false          # opt-in: 9 security/quality interceptor plugins
-    select: []              # empty = all; or allowlist by stem or plugin_id
-                            # e.g. [silent_failure_catcher] / [bsg_silent_failure_catcher]
-  fingerprint_in_cache: true  # plugin set participates in the AST cache key
-  reextract_on_drift: true  # patch: full re-extract when plugin fingerprint drifts
-  telemetry:
-    hooks_metadata: false   # debug: stamp bsg.hooks provenance on entities
-  host:
-    dispatch_order: priority_then_id  # reserved: only valid value; hooks dispatch
-                                      # priority-desc then plugin_id-asc (config lock)
   overrides: {}
+  core:
+    required: true
+  external:
+    enabled: false
+    select: []
+  fingerprint_in_cache: true
+  reextract_on_drift: true
+  telemetry:
+    hooks_metadata: false
+  host:
+    dispatch_order: priority_then_id
 artifact_blobs:
   file_artifacts:
     bsg_agent_view: true
@@ -103,6 +105,11 @@ artifact_blobs:
     security_audit: false
     artifact_payload: true
     delta_stats: true
+    rule_stats: true
+    enrich_profile: true
+    enrich_score: true
+    community_review: true
+    plugin_report: true
 persistence:
   batch_size: 500
   batch_bytes_threshold: 15728640
@@ -138,11 +145,12 @@ dependency:
     mode: shallow
     venv_auto_detect: true
     timeout_seconds: 5
-    full_scan: true
+    full_scan: false
     popular_packages_db_path: null
+    skip_missing_env: true
+    managers: null
   stdlib:
     enabled: true
-    # null = auto-detect languages from project manifests
     languages: null
   cache:
     enabled: true
@@ -155,7 +163,71 @@ extraction:
     max_entries: 5000
   extract_parameters: false
   extract_type_parameters: false
+  rationale_markers:
+  - 'WHY:'
+  - 'NOTE:'
+  rationale_markers_case_sensitive: true
+workspace: null
+project: null
 community_detection:
   enabled: true
   skip_threshold: 200000
   sample_threshold: 100000
+  edge_weights:
+    CALLS: 3.0
+    INHERITS: 3.0
+    IMPLEMENTS: 3.0
+    IMPORTS: 2.0
+    READS: 1.0
+    WRITES: 1.0
+    CONTAINS: 0.0
+  algorithm: leiden
+  seed: 3735928559
+  max_cluster_size: 50
+  min_community_entities: 3
+  ownership_coarsening: true
+  refinement_replay:
+    enabled: true
+    overlap_threshold: 1.0
+  superhub_degree_percentile: 99.0
+  generic_dir_blocklist:
+  - src
+  - lib
+  - app
+  - core
+  - utils
+  - common
+  - shared
+  - helpers
+  - test
+  - tests
+  overview_top_n: 12
+  domain_grouping: true
+  max_card_tokens: 200
+refinement_loop:
+  mode: shadow
+  unattended_enabled: false
+  budget_minutes: 45.0
+  recovery_budget_pct: 10.0
+  adjudication_call_budget: 50
+  min_delta: 0.005
+  protected_metrics:
+  - hidden
+  - noise
+  - integrity
+  score_weights:
+    stub: 0.3
+    hidden: 0.1
+    noise: 0.15
+    miscat: 0.1
+    taxonomy: 0.15
+    fitness: 0.1
+    community: 0.1
+  integrity_thresholds:
+    dangling_edge_pct: 5.0
+  stall:
+    drift_k: 3
+  ci_require: none
+  strict_comparability: false
+skills:
+  auto_install: true

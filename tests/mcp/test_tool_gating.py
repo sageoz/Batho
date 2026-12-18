@@ -30,18 +30,20 @@ from batho.mcp.server import create_app
 # -----------------------------------------------------------------------
 
 DEFAULT_EXPECTED_TOOLS = {
-    # Tier 1 — read-only (14)
-    "list_repos", "add_repo", "remove_repo",
+    # Tier 1 — read-only (19)
+    "list_repos", "add_repo", "remove_repo", "set_default_repo",
+    "refine_report", "get_communities", "profile_entities",
+    "read_artifact_table",
     "graph_overview", "graph_query", "get_entity", "trace_path",
     "get_file_graph", "file_connectivity", "search_entities", "get_delta",
     "batho_status", "batho_list_runs", "batho_history",
-    # Tier 2 — destructive but enabled (2)
-    "batho_patch", "batho_fix",
+    # Tier 2 — destructive but enabled (4)
+    "batho_patch", "batho_fix", "refine_trial", "refine_apply",
 }
 
 DEFAULT_DISABLED_TOOLS = {"batho_build", "batho_export", "batho_load", "batho_gc"}
 
-ALL_20_TOOLS = DEFAULT_EXPECTED_TOOLS | DEFAULT_DISABLED_TOOLS
+ALL_TOOLS = DEFAULT_EXPECTED_TOOLS | DEFAULT_DISABLED_TOOLS
 
 
 @pytest.mark.asyncio
@@ -50,7 +52,7 @@ async def test_default_disables_tier3():
     app = create_app(disabled_tools={"batho_build", "batho_export", "batho_load", "batho_gc"})
     tools = await app.list_tools()
     names = {t.name for t in tools}
-    assert len(names) == 16
+    assert len(names) == 23
     assert names == DEFAULT_EXPECTED_TOOLS
     for disabled in DEFAULT_DISABLED_TOOLS:
         assert disabled not in names
@@ -62,8 +64,8 @@ async def test_all_tools_when_disabled_empty():
     app = create_app(disabled_tools=set())
     tools = await app.list_tools()
     names = {t.name for t in tools}
-    assert len(names) == 20
-    assert names == ALL_20_TOOLS
+    assert len(names) == 27
+    assert names == ALL_TOOLS
 
 
 # -----------------------------------------------------------------------
@@ -102,7 +104,7 @@ async def test_blocklist_removes_specified_tools():
     assert "graph_overview" not in names
     assert "list_repos" in names
     assert "batho_fix" in names
-    assert len(names) == 18
+    assert len(names) == 25
 
 
 # -----------------------------------------------------------------------
@@ -129,7 +131,7 @@ async def test_env_override_empty_string_enables_all(monkeypatch, tmp_path: Path
     app = create_app(root=str(tmp_path.resolve()))
     tools = await app.list_tools()
     names = {t.name for t in tools}
-    assert len(names) == 20
+    assert len(names) == 27
     assert "batho_build" in names
 
 
@@ -178,7 +180,7 @@ async def test_secure_by_default_no_args(tmp_path: Path):
     # Tier 1 + Tier 2 should be present
     assert "batho_patch" in names
     assert "graph_overview" in names
-    assert len(names) == 16
+    assert len(names) == 23
 
 
 # -----------------------------------------------------------------------

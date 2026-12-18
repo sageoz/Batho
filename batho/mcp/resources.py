@@ -63,10 +63,13 @@ def register_resources(
 
         Returns a JSON array of repos with name, path, has_artifact, and entity_count.
         Similar to the list_repos tool but accessible as a read-only resource.
+        Includes the default-repo ladder state (sticky default + which entry
+        repo=None resolves to) per SPEC_MCP_DEFAULT_REPO DR-6.
         """
         if not registry:
             return json.dumps({"error": "No registry configured", "repos": []})
         entries = registry.list_all()
+        resolved_default, resolved_via = registry.resolve_default()
         repos_list = []
         for entry in entries:
             has_art = RepoRegistry.has_artifact(entry)
@@ -74,5 +77,11 @@ def register_resources(
                 "name": entry.name,
                 "path": entry.path,
                 "has_artifact": has_art,
+                "default": resolved_default is not None and entry.name == resolved_default.name,
             })
-        return json.dumps({"repos": repos_list, "total": len(repos_list)}, indent=2)
+        return json.dumps({
+            "repos": repos_list,
+            "total": len(repos_list),
+            "sticky_default": registry.default_name(),
+            "resolved_via": resolved_via,
+        }, indent=2)

@@ -218,6 +218,12 @@ def _serialize_extraction_result(
                 node["caller_scope"] = e.metadata.get("caller_scope")
                 node["target_name"] = e.metadata.get("target_name")
                 node["receiver_var"] = e.metadata.get("receiver_var")
+                # Receiver-typing layer: `import x as y` alias map captured
+                # at stub creation — the resolver consults it to type
+                # receivers (`pa = pyarrow` → pa.array). Only present when
+                # the file has aliased imports (bounds row size).
+                if e.metadata.get("receiver_aliases"):
+                    node["receiver_aliases"] = e.metadata["receiver_aliases"]
             # Preserve hierarchy metadata so _derive_hierarchy_relations can
             # create INHERITS/IMPLEMENTS edges after graph materialization
             # (e5b7c9d1: C# base_list and general extends/implements support).
@@ -242,15 +248,21 @@ def _serialize_extraction_result(
         for ent in entities if ent.metadata.get("is_exported")
     ]
 
-    # Calculate local hits from entity metadata
+    # Calculate local hits from entity metadata. Per-rule hit counts are
+    # aggregated here — in the worker, where rule-applied `bsg.rules`
+    # metadata still exists — because the hollow in-memory graph does not
+    # carry entity metadata, so the parent cannot re-derive them.
     local_hits: dict[str, Any] = {"rules_applied": 0, "entities_tagged": 0}
     rules_applied_set: set[str] = set()
+    rule_hits: dict[str, int] = {}
     for ent in entities:
         if ent.metadata and ent.metadata.get("bsg.rules"):
             local_hits["entities_tagged"] += 1
             for rule_name in ent.metadata["bsg.rules"]:
                 rules_applied_set.add(rule_name)
+                rule_hits[rule_name] = rule_hits.get(rule_name, 0) + 1
     local_hits["rules_applied"] = len(rules_applied_set)
+    local_hits["rule_hits"] = rule_hits
 
     return hollow_bytes, rel_bytes, agent_blob, storage_blob, global_manifest, local_hits
 

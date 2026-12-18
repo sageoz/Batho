@@ -606,6 +606,24 @@ def _generate_view(bsg_map: "BSGMap", view: str, options: ExportOptions) -> dict
             )
         data = _generate_delta_view(bsg_map, options.baseline_path)
 
+    elif view == "attempts":
+        # Refinement-ledger view (val_bpb spec PL-4): journal `attempt`
+        # records + best-so-far summary. Journal-centric — bsg_map unused.
+        from batho.modules.agent_layer import ATTEMPT_OP
+        from batho.modules.agent_layer.journal import read_journal
+        from batho.modules.enrich.scoring import attempts_summary
+
+        entries = [
+            e for e in read_journal(options.root) if e.get("op") == ATTEMPT_OP
+        ]
+        data = {
+            "schema": "batho.refine_attempts.v1",
+            "root": str(options.root),
+            "count": len(entries),
+            "summary": attempts_summary(entries),
+            "attempts": [e.get("payload") for e in entries],
+        }
+
     elif view == "rel":
         data = _generate_relationships_view(bsg_map)
         # Return early for rel view - --rel flag doesn't modify it

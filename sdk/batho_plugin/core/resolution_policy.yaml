@@ -21,6 +21,10 @@ data:
       scope_qualified: 0.70      # Tier 5: Caller-scope qualified path
       receiver_param: 0.90       # T1: receiver type from annotated parameter
       receiver_assignment: 0.75  # T1: receiver type from assignment/DI flow
+      receiver_alias: 0.90       # Receiver type from import alias
       receiver_type: 0.65        # Tier 6: Receiver-type inference
+      enclosing_class_method: 0.85  # T34: intra-class `self.<name>` member
+                                    # (enclosing class, then INHERITS chain)
+      module_attribute_bounded: 0.70  # T34: module-bounded constant read
       ambiguous: 0.50            # Tier 6.5: Multiple equally-plausible candidates
       unresolved: 0.0            # Tier 7: No match

@@ -54,6 +54,7 @@ from batho.modules.extraction.package_roots import (
     build_module_suffix_index,
     derived_module_variants,
     manifest_roots_and_aliases,
+    relative_import_candidates,
     reset_caches as reset_package_root_caches,
 )
 from batho.modules.extraction.pipeline import (
@@ -848,11 +849,18 @@ _RESOLUTION_CONFIDENCE: dict[str, float] = {
     "external_prefix": 0.85,    # Tier 3c: External module-prefix member synthesis
     "parent_chain": 0.75,       # Tier 4: Parent stub chain building
     "sibling_module": 0.75,     # Tier 4b: Sibling-stub module join (split attribute refs)
-    "relative_path": 0.85,    # T12: importer-relative file specifier ('./', '../', '/')
+    "relative_path": 0.85,      # T12: importer-relative file specifier ('./', '../', '/');
+                                # T33: Python dotted-relative import ('.writer', '..models')
     "scope_qualified": 0.70,    # Tier 5: Caller-scope qualified path
     "receiver_param": 0.90,     # T1: receiver type from annotated parameter (`svc: GraphService`)
+    "receiver_alias": 0.90,     # Receiver-typing layer: import alias from stub metadata (`pa = pyarrow`)
     "receiver_assignment": 0.75,  # T1: receiver type from assignment/DI-default flow (`svc = get_svc()`)
     "receiver_type": 0.65,      # Tier 6: Receiver-type inference (hints, self, static)
+    "enclosing_class_method": 0.85,  # T34: intra-class `self.<name>` member on the
+                                     # enclosing class (then its INHERITS chain)
+    "module_attribute_bounded": 0.70,  # T34: module-bounded constant read — the dotted
+                                       # chain resolves to a first-party module and the
+                                       # trailing attribute has no symbol-level entity
     "ambiguous": 0.50,          # Tier 6.5: Multiple equally-plausible candidates
     "unresolved": 0.0,          # Tier 7: No match
 }
@@ -867,12 +875,35 @@ _TYPE_LIKE_ENTITY_TYPES = frozenset({
     EntityType.CLASS, EntityType.STRUCT, EntityType.TRAIT,
     EntityType.INTERFACE, EntityType.ENUM, EntityType.TYPE_ALIAS,
 })
-
 # Entity types that can be the target of a `var.method()` call.
+
 _CALLABLE_MEMBER_TYPES = frozenset({
     EntityType.FUNCTION, EntityType.METHOD,
     EntityType.CONSTRUCTOR, EntityType.PROPERTY,
 })
+
+# T33: entity types a Python relative-import member (`from .writer import f`,
+# `from ..models import RepairResult`) may resolve to — the importing symbol
+# is a function, a type, or a class-level callable; module-level constants
+# are never extracted (T34), so they are deliberately absent.
+_RELATIVE_MEMBER_TYPES = _CALLABLE_MEMBER_TYPES | _TYPE_LIKE_ENTITY_TYPES
+
+# T33: shape of a Python dotted-relative import target captured into
+# stub.target_name — leading dots, then identifier segments (`..models.X`).
+_PY_RELATIVE_IMPORT_RE = re.compile(r"\.+[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\Z")
+
+# One identifier segment (module/attribute/member name).
+_PY_IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*\Z")
+
+# T34: cap on the INHERITS-chain (MRO) walk depth — pathological base chains
+# (or cycles, which are separately guarded) must not turn resolution into an
+# unbounded traversal.
+_MRO_MAX_DEPTH = 8
+
+# T34: relationship types eligible for module-bounded resolution — reads and
+# imports only (a call or write to a module-constant chain is not a
+# module-attribute read).
+_BOUNDED_REL_TYPES = frozenset({RelationshipType.READS, RelationshipType.IMPORTS})
 
 # Generic/container names in annotations. Three flavors:
 # - _TYPE_CONTAINER_NAMES: the receiver IS the container — `users: list[User]`
@@ -1257,6 +1288,27 @@ class CodeGraphIndexer:
         # finalize so artifact consumers can distinguish resolved / pruned /
         # unresolved stubs (T5 entity-row contract).
         self.stub_entity_meta: dict[str, dict[str, Any]] = {}
+        # T34: strategy provenance stashed by resolution tiers that carry
+        # extra metadata (module_attribute_bounded's bounded_attribute) —
+        # consumed by resolve_contextual_stubs / resolve_stub_on_demand
+        # within the same resolution call, keyed by stub id, and cleared at
+        # the start of each batch pass so stale entries never leak.
+        self._stub_strategy_meta: dict[str, dict[str, Any]] = {}
+        # T33/T34: per-graph lazy indexes for the new resolution tiers —
+        # module entity map (normalized repo-relative file -> MODULE entity),
+        # INHERITS edge map (class id -> sorted base ids), class-name index.
+        # Tuples of (id(graph), payload); rebuilt when the graph instance
+        # changes (per build/patch), never mutated after construction.
+        self._lazy_module_map: tuple[int, dict[str, "Entity"]] | None = None
+        self._lazy_class_index: tuple[int, dict[str, list["Entity"]]] | None = None
+        self._lazy_hierarchy_map: tuple[tuple[int, int], dict[str, str]] | None = None
+        # Completion-pass telemetry from the latest build_graph run —
+        # {"evaluated", "hits", "plugins"}; orchestrators merge hit counts
+        # into run rule telemetry so completion-only rules don't show
+        # phantom zero-hit fitness.
+        self.rule_completion_stats: dict[str, Any] = {
+            "evaluated": 0, "hits": {}, "plugins": {},
+        }
         # Repo-relative normalization of stub.file keyed by the raw path —
         # `Path.resolve()` is a realpath syscall and the same absolute paths
         # repeat across thousands of contextual stubs, so the mapping is
@@ -1917,6 +1969,13 @@ class CodeGraphIndexer:
                     if picked:
                         return picked, "receiver_assignment"
 
+        # Source 5b: import alias — `import pyarrow as pa` binds the local
+        # name pa to the pyarrow module. Captured at stub creation into
+        # stub.metadata["receiver_aliases"] (file-local by Python semantics).
+        aliases = (getattr(stub, "metadata", None) or {}).get("receiver_aliases") or {}
+        if var_name in aliases:
+            return aliases[var_name], "receiver_alias"
+
         # Source 6: the receiver name itself resolves to a type-like entity —
         # `GraphService.get_entity()` (staticmethod/class access) or an
         # imported module (`graph_service.get_entity()` returns the MODULE
@@ -1925,10 +1984,23 @@ class CodeGraphIndexer:
         # resolution proceed for both cases).
         if var_name:
             info = scope_manager.resolve_symbol_strict(var_name, lang_hint)
-            if info is not None and not info.is_external:
+            if info is not None:
                 ent = graph.get_entity(info.symbol_id)
-                if ent is not None and ent.type in _TYPE_LIKE_ENTITY_TYPES:
+                if ent is not None and (
+                    ent.type in _TYPE_LIKE_ENTITY_TYPES
+                    or ent.type in (EntityType.MODULE, EntityType.NAMESPACE)
+                ):
+                    # Type-like access (`GraphService.get_entity()`) or an
+                    # imported module (`graph_service.get_entity()`) — the
+                    # member scan handles modules via the module branch.
                     return ent.name, "receiver_type"
+                # External module alias (`import pyarrow as pa`): the module
+                # qname types the receiver — member lookup synthesizes under
+                # it via dotpath prefix rules.
+                if info.is_external and info.symbol_id.endswith("/"):
+                    qname = _external_qualified_name(info.symbol_id)
+                    if qname:
+                        return qname, "receiver_type"
 
         # Source 4b (weakest): file-wide parameter annotations — same param
         # name annotated elsewhere in the file.
@@ -2081,7 +2153,13 @@ class CodeGraphIndexer:
                             inner_callee, None, graph, scope_manager, lang_hint
                         )
                     qname = _external_qualified_name(info.symbol_id)
-                    if qname and qname.rsplit(".", 1)[-1][:1].isupper():
+                    if qname and (
+                        qname.rsplit(".", 1)[-1][:1].isupper()
+                        or info.symbol_id.endswith("/")
+                    ):
+                        # Module externals (`pa = pyarrow`) type the binding
+                        # regardless of case — the member lookup synthesizes
+                        # under the module qname.
                         return qname
                     continue
                 if info is not None:
@@ -2109,7 +2187,13 @@ class CodeGraphIndexer:
                         inner_callee, None, graph, scope_manager, lang_hint
                     )
                 qname = _external_qualified_name(ent.id)
-                if qname and qname.rsplit(".", 1)[-1][:1].isupper():
+                if qname and (
+                    qname.rsplit(".", 1)[-1][:1].isupper()
+                    or ent.id.endswith("/")
+                ):
+                    # Module externals (`pa = pyarrow`) type the binding
+                    # regardless of case — the member lookup synthesizes
+                    # under the module qname.
                     return qname
 
         if inner_callee:
@@ -2252,6 +2336,9 @@ class CodeGraphIndexer:
         stub_to_strategy: dict[str, str] = {}
         # T08: track ambiguous resolution metadata per stub
         stub_to_ambiguous: dict[str, dict[str, Any]] = {}
+        # T34: stale provenance from an earlier pass can never leak — the
+        # side-channel is consumed within each stub's own resolution call.
+        self._stub_strategy_meta.clear()
 
         # T1: per-file parameter-annotation cache (Source 4b fallback) and
         # the assignment-binding map (Source 5): ``{(caller_scope, var):
@@ -2304,7 +2391,14 @@ class CodeGraphIndexer:
                 _confidence, amb_meta = self._check_ambiguity(
                     resolved_info, strategy, all_candidates
                 )
+                # T34: strategy provenance (module_attribute_bounded's
+                # bounded_attribute) merges into the same persisted channel.
+                # Ambiguity stays ambiguity-only: provenance alone must not
+                # flip the strategy to "ambiguous".
+                extra_meta = self._stub_strategy_meta.pop(stub.id, None)
                 if amb_meta:
+                    if extra_meta:
+                        amb_meta = {**amb_meta, **extra_meta}
                     stub_to_strategy[stub.id] = "ambiguous"
                     stub_to_ambiguous[stub.id] = amb_meta
                     ambiguous_count += 1
@@ -2314,6 +2408,8 @@ class CodeGraphIndexer:
                         target_id=resolved_info.symbol_id,
                         candidates=amb_meta.get("ambiguous_candidates"),
                     )
+                elif extra_meta:
+                    stub_to_ambiguous[stub.id] = extra_meta
                 resolved_count += 1
             else:
                 unresolved_count += 1
@@ -2447,6 +2543,503 @@ class CodeGraphIndexer:
 
         return resolved_count, unresolved_count
 
+    # ------------------------------------------------------------------
+    # T33/T34 resolution tiers: Python relative imports, intra-class
+    # `self.<name>` members, module-bounded attribute reads. All three are
+    # strictly additive (gated on `primary_info is None` in the cascade) and
+    # deterministic: identical inputs produce identical targets, in turn —
+    # per-graph lazy indexes are keyed lookups and every multi-result scan
+    # tie-breaks by (exact-name, id).
+    # ------------------------------------------------------------------
+
+    def _norm_rel_path(self, raw_file: str) -> str | None:
+        """Repo-relative posix form of an entity file path (memoized).
+
+        Shares the `stub.file` normalization memo — same transformation,
+        same cache, one realpath syscall per distinct raw path.
+        """
+        if not raw_file:
+            return None
+        cached = self._stub_file_norm.get(raw_file)
+        if cached is not None:
+            return cached or None
+        norm = raw_file
+        fp = Path(raw_file)
+        if fp.is_absolute() and self._root is not None:
+            try:
+                norm = fp.resolve().relative_to(self._root).as_posix()
+            except (ValueError, OSError):
+                norm = fp.as_posix().lstrip("/")
+        self._stub_file_norm[raw_file] = norm
+        return norm or None
+
+    def _module_entity_map(self, graph: "GraphBackend") -> dict[str, "Entity"]:
+        """Normalized repo-relative file path -> MODULE entity, per graph.
+
+        O(#modules) once per graph instance; a module entity is minted for
+        every indexed source file (including zero-entity marker files), so
+        a hit doubles as the "tracked in this scan" check for candidate
+        module files — files outside the scan scope stay pending (T33 F2,
+        T34 F2 honest negatives).
+        """
+        maps_key = id(graph)
+        cached = self._lazy_module_map
+        if cached is not None and cached[0] == maps_key:
+            return cached[1]
+        out: dict[str, Entity] = {}
+        for ent in sorted(graph.entities_by_type(EntityType.MODULE), key=lambda e: e.id):
+            rel = self._norm_rel_path(getattr(ent, "file", "") or "")
+            if rel and rel not in out:
+                out[rel] = ent
+        self._lazy_module_map = (maps_key, out)
+        return out
+
+    def _class_name_index(self, graph: "GraphBackend") -> dict[str, list["Entity"]]:
+        """Type-like entity name -> id-sorted entities, per graph.
+
+        Backs the T34 legacy-artifact fallback: when caller_scope is not a
+        live entity id (older artifacts carry invocation suffixes), the
+        enclosing class is recovered from the id tail plus a directory hint.
+        """
+        maps_key = id(graph)
+        cached = self._lazy_class_index
+        if cached is not None and cached[0] == maps_key:
+            return cached[1]
+        out: dict[str, list[Entity]] = {}
+        for etype in _TYPE_LIKE_ENTITY_TYPES:
+            for ent in graph.entities_by_type(etype):
+                out.setdefault(ent.name, []).append(ent)
+        for entries in out.values():
+            entries.sort(key=lambda e: e.id)
+        self._lazy_class_index = (maps_key, out)
+        return out
+
+    def _member_in_module(
+        self, graph: "GraphBackend", mod_ent: "Entity", member: str,
+    ) -> "Entity | None":
+        """Entity named `member` (hash-suffix tolerant) in the module's file.
+
+        Same matching convention as the receiver tiers (`_member_name_matches`
+        allows the `_[hash]` mangling suffix); deterministic pick — exact
+        unmangled name first, then id order.
+        """
+        matches = [
+            ent for ent in graph.entities_by_file(getattr(mod_ent, "file", "") or "")
+            if ent.type in _RELATIVE_MEMBER_TYPES
+            and _member_name_matches(ent.name, member)
+        ]
+        if not matches:
+            return None
+        matches.sort(key=lambda e: (e.name != member, e.id))
+        return matches[0]
+
+    def _module_has_named_member(
+        self, graph: "GraphBackend", mod_ent: "Entity", name: str,
+    ) -> bool:
+        """Whether ANY entity in the module's file answers to `name` (T34).
+
+        No type filter: if the trailing attribute resolves to anything in
+        the module, the bounded tier must not coarsen it — the reference
+        stays pending instead (F2 honest negative).
+        """
+        for ent in graph.entities_by_file(getattr(mod_ent, "file", "") or ""):
+            if _member_name_matches(ent.name, name):
+                return True
+        return False
+
+    def _resolve_python_relative_import(
+        self,
+        graph: "GraphBackend",
+        target_name: str,
+        stub_file: str,
+        lang_hint: str | None,
+    ) -> "tuple[SymbolInfo, str] | None":
+        """T33: Python dotted-relative import resolution.
+
+        `from .writer import read_ipc_table` captures target_name
+        '.writer.read_ipc_table'; the leading-dot count addresses the
+        importer's package chain (PEP 328), the package-roots machinery
+        bounds ascents at the top-level package, and the module/member split
+        tries the longest module prefix that is a tracked file. The member
+        must name an entity in the resolved module — an absent member stays
+        pending (T34's module-bounded tier is a separate, explicit decision
+        and is deliberately not smuggled in here).
+
+        Returns `(SymbolInfo, 'relative_path')` or None.
+        """
+        if lang_hint != "python" or not stub_file or self._root is None:
+            return None
+        if _PY_RELATIVE_IMPORT_RE.fullmatch(target_name) is None:
+            return None
+        dots = len(target_name) - len(target_name.lstrip("."))
+        rest_parts = target_name[dots:].split(".")
+        importer_parts = stub_file.split("/")
+        mod_map = self._module_entity_map(graph)
+        for i in range(len(rest_parts), 0, -1):
+            mod_parts = rest_parts[:i]
+            member_parts = rest_parts[i:]
+            # `from mod import name` — the member is always one identifier;
+            # longer tails cannot be an import shape and must not be guessed.
+            if len(member_parts) > 1:
+                continue
+            candidates = relative_import_candidates(
+                self._root, importer_parts, dots, mod_parts,
+            )
+            if candidates is None:
+                # Package-context failure is shape-independent — no split
+                # can rescue it (ascent escapes the package, or the importer
+                # has no package at all).
+                return None
+            mod_ent = None
+            for cand_parts in candidates:
+                cand_base = "/".join(cand_parts)
+                for ext in (".py", ".pyi"):
+                    mod_ent = mod_map.get(cand_base + ext)
+                    if mod_ent is not None:
+                        break
+                if mod_ent is not None:
+                    break
+            if mod_ent is None:
+                continue
+            if not member_parts:
+                # The whole dotted remainder is a module (`from . import b`,
+                # `from .. import models`) — resolve the module entity.
+                return (
+                    SymbolInfo(
+                        symbol_id=mod_ent.id,
+                        symbol_type=mod_ent.type.value,
+                        scope_path=mod_ent.file,
+                        is_external=False,
+                    ),
+                    "relative_path",
+                )
+            match = self._member_in_module(graph, mod_ent, member_parts[0])
+            if match is None:
+                continue  # member absent — try the next (shorter) module split
+            return (
+                SymbolInfo(
+                    symbol_id=match.id,
+                    symbol_type=match.type.value,
+                    scope_path=match.file,
+                    is_external=False,
+                ),
+                "relative_path",
+            )
+        return None
+
+    def _enclosing_class_entity(
+        self, stub: "Entity", graph: "GraphBackend",
+    ) -> "Entity | None":
+        """The class entity enclosing the stub's caller, or None.
+
+        Primary: the caller entity's parent chain (a method entity's parent
+        is its class; the walk stops at the first type-like entity).
+        Fallback for legacy artifacts whose caller_scope is not a live
+        entity id: parse the class name out of the id tail and locate the
+        class entity through the per-graph name index, directory-hinted by
+        the scope path. Ambiguous matches stay unresolved — no resolution.
+        """
+        caller_scope = stub.metadata.get("caller_scope") or ""
+        if not caller_scope:
+            return None
+        caller_ent = graph.get_entity(caller_scope)
+        entity = caller_ent
+        seen: set[str] = set()
+        while entity is not None and entity.id not in seen:
+            seen.add(entity.id)
+            if entity.type in _TYPE_LIKE_ENTITY_TYPES:
+                return entity
+            parent_id = getattr(entity, "parent_id", None)
+            entity = graph.get_entity(parent_id) if parent_id else None
+        if caller_ent is not None:
+            return None  # live caller entity but no type-like ancestor
+        # Legacy caller_scope (`.../<Class>#<method>_[hash]().@76`): the
+        # class name is the tail segment before the first '#'; the scope
+        # path (everything after the 4 id-space fields) provides the
+        # directory hint.
+        tail = caller_scope.rsplit("/", 1)[-1].split("#", 1)[0]
+        if not _PY_IDENTIFIER_RE.fullmatch(tail):
+            return None
+        scope_path = caller_scope
+        if caller_scope.count(" ") >= 4:
+            scope_path = caller_scope.split(" ", 4)[4]
+        scope_path = scope_path.split("#", 1)[0].split("(", 1)[0]
+        dir_hint = scope_path.rsplit("/", 1)[0] if "/" in scope_path else ""
+        for ent in self._class_name_index(graph).get(tail, ()):
+            ent_rel = self._norm_rel_path(getattr(ent, "file", "") or "") or ""
+            if not dir_hint:
+                return ent
+            if ent_rel == dir_hint or ent_rel.startswith(dir_hint + "/"):
+                return ent
+        return None
+
+    def _hierarchy_name_map(self, graph: "GraphBackend") -> dict[str, str]:
+        """Name -> entity id for hierarchy resolution, per graph.
+
+        Mirrors `_derive_hierarchy_relations`'s `name_to_id` (bare name,
+        dotted-name tail, module stem) so the T34 MRO walk resolves base
+        refs with exactly the evidence the derivation pass itself uses.
+        Rebuilt when the entity population changes (externals materialize
+        between resolution passes).
+        """
+        maps_key = (id(graph), len(graph.entities))
+        cached = self._lazy_hierarchy_map
+        if cached is not None and cached[0] == maps_key:
+            return cached[1]
+        out: dict[str, str] = {}
+        for ent in graph.entities.values():
+            # Contextual stubs are reference-site records, never definition
+            # targets — a resolved import stub must not shadow the real
+            # class it points at under the stub's dotted-tail name.
+            if ent.is_contextual_stub:
+                continue
+            out[ent.name] = ent.id
+            if "." in ent.name:
+                out[ent.name.split(".")[-1]] = ent.id
+            if ent.type == EntityType.MODULE:
+                out[Path(ent.file).stem] = ent.id
+        self._lazy_hierarchy_map = (maps_key, out)
+        return out
+
+    def _mro_member_lookup(
+        self,
+        graph: "GraphBackend",
+        class_ent: "Entity",
+        member: str,
+    ) -> "Entity | None":
+        """First base-class entity providing `member` along the inheritance
+        chain.
+
+        The graph derives INHERITS edges only AFTER resolution, so the walk
+        reads the source evidence directly: each class's `bases`/`extends`
+        metadata, resolved through the same name map `_derive_hierarchy_
+        relations` uses. Breadth-first; every level scans its bases in id
+        order and the first hit wins. Cycles are guarded by a visited set
+        and depth is capped — a cycle degrades to same-class-only
+        resolution (honest pending), never to a traversal hang.
+        """
+        name_to_id = self._hierarchy_name_map(graph)
+        visited = {class_ent.id}
+        frontier = [class_ent.id]
+        for _depth in range(_MRO_MAX_DEPTH):
+            next_frontier: list[str] = []
+            for class_id in frontier:
+                entity = graph.get_entity(class_id)
+                if entity is None:
+                    continue
+                metadata = dict(entity.metadata or {})
+                refs: list[str] = []
+                for raw in (metadata.get("bases"), metadata.get("extends")):
+                    refs.extend(self._extract_type_references(raw))
+                base_ids: set[str] = set()
+                for ref in refs:
+                    for candidate in self._lookup_candidates(ref):
+                        target_id = name_to_id.get(candidate)
+                        if target_id and target_id != class_id:
+                            base_ids.add(target_id)
+                            break
+                for base_id in sorted(base_ids):
+                    if base_id in visited:
+                        continue
+                    visited.add(base_id)
+                    base_ent = graph.get_entity(base_id)
+                    if base_ent is None or base_ent.type not in _TYPE_LIKE_ENTITY_TYPES:
+                        continue
+                    match = self._find_member_callable(
+                        graph, base_ent.file, f"{base_ent.name}.{member}",
+                    )
+                    if match is not None:
+                        return match
+                    next_frontier.append(base_id)
+            if not next_frontier:
+                return None
+            frontier = next_frontier
+        return None
+
+    def _resolve_enclosing_class_method(
+        self,
+        stub: "Entity",
+        graph: "GraphBackend",
+        lang_hint: str | None,
+    ) -> "tuple[SymbolInfo, str] | None":
+        """T34: intra-class `self.<name>` resolution.
+
+        receiver_var == 'self' and the reference is a direct call/attr of
+        shape `self.<name>` (single dot — chains like `self.logger.warning`
+        stay pending; the deep-receiver guard owns those). The member is
+        looked up on the enclosing class's own file, then along the class's
+        INHERITS chain (MRO) when the graph carries base-class edges.
+
+        Returns `(SymbolInfo, 'enclosing_class_method')` or None.
+        """
+        if lang_hint != "python":
+            return None
+        target_name = stub.metadata.get("target_name") or ""
+        if not target_name.startswith("self.") or target_name.count(".") != 1:
+            return None
+        member = target_name[len("self."):]
+        if not _PY_IDENTIFIER_RE.fullmatch(member):
+            return None
+        class_ent = self._enclosing_class_entity(stub, graph)
+        if class_ent is None:
+            return None
+        match = self._find_member_callable(
+            graph, class_ent.file, f"{class_ent.name}.{member}",
+        )
+        if match is None:
+            match = self._mro_member_lookup(graph, class_ent, member)
+        if match is None:
+            return None
+        return (
+            SymbolInfo(
+                symbol_id=match.id,
+                symbol_type=match.type.value,
+                scope_path=match.file,
+                is_external=False,
+            ),
+            "enclosing_class_method",
+        )
+
+    def _module_entity_for_dotted(
+        self,
+        graph: "GraphBackend",
+        scope_manager: ScopeManager,
+        mod_map: dict[str, "Entity"],
+        dotted: str,
+    ) -> "Entity | None":
+        """The MODULE entity for a first-party dotted module path, or None.
+
+        Registered dotted module paths resolve through the symbol table;
+        single-segment roots (`batho` from `batho/__init__.py`) never
+        register (len(parts) > 1 guard) and fall back to the module-entity
+        map by file path. Nothing is minted — an unresolvable prefix means
+        the reference stays pending.
+        """
+        info = scope_manager.resolve_symbol_strict(dotted)
+        if info is not None and not getattr(info, "is_external", False):
+            ent = graph.get_entity(info.symbol_id)
+            if ent is not None and ent.type == EntityType.MODULE:
+                return ent
+        rel_base = dotted.replace(".", "/")
+        for cand in (rel_base + ".py", rel_base + ".pyi", rel_base + "/__init__.py"):
+            ent = mod_map.get(cand)
+            if ent is not None:
+                return ent
+        return None
+
+    def _submodule_entity(
+        self,
+        mod_map: dict[str, "Entity"],
+        cur_mod: "Entity",
+        segment: str,
+    ) -> "Entity | None":
+        """The MODULE entity for `segment` as a submodule of cur_mod's file."""
+        cur_rel = self._norm_rel_path(getattr(cur_mod, "file", "") or "")
+        if not cur_rel or "/" not in cur_rel:
+            return None
+        base_dir = cur_rel.rsplit("/", 1)[0]
+        for cand in (
+            f"{base_dir}/{segment}.py",
+            f"{base_dir}/{segment}.pyi",
+            f"{base_dir}/{segment}/__init__.py",
+        ):
+            ent = mod_map.get(cand)
+            if ent is not None:
+                return ent
+        return None
+
+    def _resolve_module_attribute_bounded(
+        self,
+        stub: "Entity",
+        graph: "GraphBackend",
+        scope_manager: ScopeManager,
+        lang_hint: str | None,
+    ) -> "tuple[SymbolInfo, str] | None":
+        """T34: module-bounded resolution of module-constant attribute reads.
+
+        A pending `reads`/`imports` stub whose dotted target chain walks to
+        a first-party module and whose trailing attribute has no entity in
+        that module resolves to the module entity itself — a file-granularity
+        dependency at 0.70, never a symbol-level fabrication. Absolute
+        chains only (`batho.mcp.errors.CLIENT_ERROR`); relative-import
+        chains are T33's tier and keep their own stricter contract. Chains
+        deeper than one attribute walk module-by-module as far as the
+        filesystem structure allows; a failed intermediate hop leaves the
+        whole reference pending (no partial fabrication).
+
+        Returns `(SymbolInfo, 'module_attribute_bounded')` or None; on
+        success the trailing attribute is stashed in
+        `self._stub_strategy_meta[stub.id]['bounded_attribute']` for the
+        caller to merge into persisted metadata.
+        """
+        if lang_hint != "python":
+            return None
+        reference_type = (stub.metadata.get("reference_type") or "").lower()
+        if reference_type:
+            if reference_type not in ("reads", "imports"):
+                return None
+        else:
+            # Hollow in-memory graphs drop reference_type from stub metadata
+            # (pipeline hollow topology preserves only caller_scope/
+            # target_name/receiver_var) — recover it from the incoming
+            # edge's type. No incoming reads/imports edge → not a
+            # module-attribute read; the reference stays pending.
+            rel_types = {
+                rel.type
+                for rel in graph.get_rels_by_endpoint(stub.id)
+                if rel.target_id == stub.id
+            }
+            if not (rel_types & _BOUNDED_REL_TYPES):
+                return None
+        target_name = stub.metadata.get("target_name") or ""
+        if not target_name or target_name.startswith(".") or "." not in target_name:
+            return None
+        parts = target_name.split(".")
+        if not all(_PY_IDENTIFIER_RE.fullmatch(p) for p in parts):
+            return None
+        mod_map = self._module_entity_map(graph)
+        cur_mod: Entity | None = None
+        tail: list[str] = []
+        for k in range(len(parts) - 1, 0, -1):
+            mod_ent = self._module_entity_for_dotted(
+                graph, scope_manager, mod_map, ".".join(parts[:k]),
+            )
+            if mod_ent is None:
+                continue
+            candidate: Entity | None = mod_ent
+            candidate_tail = parts[k:]
+            for segment in candidate_tail[:-1]:
+                nxt = self._submodule_entity(mod_map, candidate, segment)
+                if nxt is None:
+                    candidate = None
+                    break
+                candidate = nxt
+            if candidate is None:
+                continue
+            attr = candidate_tail[-1]
+            if self._module_has_named_member(graph, candidate, attr):
+                # The attribute exists as an entity — bounded would coarsen
+                # a real member; the reference stays pending instead.
+                return None
+            cur_mod = candidate
+            tail = candidate_tail
+            break
+        if cur_mod is None:
+            return None
+        if tail:
+            self._stub_strategy_meta[stub.id] = {
+                "bounded_attribute": ".".join(tail),
+            }
+        return (
+            SymbolInfo(
+                symbol_id=cur_mod.id,
+                symbol_type=cur_mod.type.value,
+                scope_path=cur_mod.file,
+                is_external=False,
+            ),
+            "module_attribute_bounded",
+        )
+
     def _resolve_stub_with_candidates(
         self,
         stub: Entity,
@@ -2575,6 +3168,18 @@ class CodeGraphIndexer:
         if method_res is not None:
             _try(*method_res)
 
+        # 1c-self. T34: intra-class `self.<name>` calls — the enclosing class
+        # is recovered from the caller entity's parent chain, the member is
+        # scanned on the class's own file, then along the INHERITS chain
+        # (MRO). Strictly additive: fires only when the receiver-typing tiers
+        # above found nothing, so existing receiver_* strategies are never
+        # shadowed (a direct-scope tier is stronger evidence than the
+        # 0.65 receiver_type fallback it replaces only on the gap it fills).
+        if primary_info is None:
+            self_res = self._resolve_enclosing_class_method(stub, graph, lang_hint)
+            if self_res is not None:
+                _try(*self_res)
+
         # 2. Try building qualified path from parent stubs
         for parent_id in graph.neighbors(stub.id, "in"):
             source_ent = graph.get_entity(parent_id)
@@ -2660,6 +3265,23 @@ class CodeGraphIndexer:
                         qualified_try.rsplit('.', 1)[0], lang_hint)
                 _try(info, "relative_path")
 
+        # 3a-py. T33: Python dotted-relative imports — `from .writer import
+        # read_ipc_table` captures target_name '.writer.read_ipc_table'.
+        # Leading dots address the importer's package chain (PEP 328: one dot
+        # = the current package, two the parent); ascents are bounded at the
+        # top-level package by the package-roots machinery, module/member
+        # split tries the longest module prefix that is a tracked file, and
+        # the member must name an entity anchored in that module's file.
+        # Same `relative_path` tier and confidence as the JS specifier path
+        # above, gated on the Python-first-party shape so the JS path is
+        # untouched.
+        if primary_info is None:
+            py_rel_res = self._resolve_python_relative_import(
+                graph, target_name, stub_file, lang_hint,
+            )
+            if py_rel_res is not None:
+                _try(*py_rel_res)
+
         # 3. Caller-scope qualified path — prefer the stub's real file dir
         # (stub.file): caller_scope paths are '<module>/<Entity>' shaped, so
         # a rsplit-derived 'parent dir' can land one level too deep inside the
@@ -2682,6 +3304,19 @@ class CodeGraphIndexer:
                 info = scope_manager.resolve_symbol_strict(
                     qualified_try.replace('/', '.'), lang_hint)
             _try(info, "scope_qualified")
+
+        # 3b. T34: module-bounded attribute reads — `batho.mcp.errors.CLIENT_ERROR`
+        # where the dotted chain walks to a first-party module and the
+        # trailing attribute has no symbol-level entity: resolve the read to
+        # the module entity (file-granularity dependency, 0.70) and preserve
+        # the attribute name in `bounded_attribute` provenance so a future
+        # constant-extraction pass can re-refine these resolutions.
+        if primary_info is None:
+            bounded_res = self._resolve_module_attribute_bounded(
+                stub, graph, scope_manager, lang_hint,
+            )
+            if bounded_res is not None:
+                _try(*bounded_res)
 
         if primary_info is None:
             return None, "unresolved", all_candidates
@@ -2707,6 +3342,9 @@ class CodeGraphIndexer:
         primary_info, primary_strategy, _ = self._resolve_stub_with_candidates(
             stub, graph, scope_manager
         )
+        # Back-compat wrapper: no metadata channel here — discard any
+        # strategy provenance so it cannot leak into a later stub's merge.
+        self._stub_strategy_meta.pop(stub.id, None)
         return primary_info, primary_strategy
 
     def _check_ambiguity(
@@ -2727,8 +3365,10 @@ class CodeGraphIndexer:
         Tie-break convention: the "primary" resolution is always the first
         strategy that succeeds in the pipeline's priority order
         (exact_match > package_alias > external_prefix > stdlib_method >
-        receiver_param > receiver_assignment > receiver_type > parent_chain >
-        sibling_module > relative_path > scope_qualified). If a later
+        receiver_param > receiver_assignment > receiver_type >
+        enclosing_class_method > parent_chain >
+        sibling_module > relative_path > scope_qualified >
+        module_attribute_bounded). If a later
         strategy also resolves to a different target, the edge is marked
         ambiguous but the primary target is kept as the resolved target.
         This is deterministic — the same input always produces the same
@@ -2841,9 +3481,15 @@ class CodeGraphIndexer:
             _confidence, amb_meta = self._check_ambiguity(
                 resolved_info, strategy, all_candidates
             )
+            # T34: strategy provenance (module_attribute_bounded's
+            # bounded_attribute) rides the same channel as ambiguity
+            # metadata into the stub entity's persisted state.
+            extra_meta = self._stub_strategy_meta.pop(stub.id, None)
             if amb_meta:
                 strategy = "ambiguous"
                 updated_meta.update(amb_meta)
+            if extra_meta:
+                updated_meta.update(extra_meta)
             updated_meta["resolution_strategy"] = strategy
             updated_meta["resolution_confidence"] = self._resolution_confidence_map().get(strategy, 0.5)
             graph.update_entity(stub.id, stub._evolve(metadata=updated_meta))
@@ -3561,6 +4207,12 @@ class CodeGraphIndexer:
             # Per-rule match-eval timing aggregated across workers — feeds
             # run_artifacts.rule_stats.rule_perf for the enrich scorer.
             total_rule_perf: dict[str, dict[str, int]] = {}
+            # Per-rule entity-hit counts aggregated across workers. Workers
+            # count `bsg.rules` metadata before serialization because the
+            # hollow in-memory graph below drops entity metadata — scanning
+            # the graph here would always yield zero hits.
+            total_rule_hits: dict[str, int] = {}
+            total_rule_files: dict[str, int] = {}
 
             # Capture indexed file paths up front so `results` can be freed
             # incrementally during the materialization loop below.
@@ -3586,6 +4238,12 @@ class CodeGraphIndexer:
                         )
                         _acc["match_calls"] += int(_pr.get("match_calls") or 0)
                         _acc["total_ns"] += int(_pr.get("total_ns") or 0)
+                    for _rn, _hits in (local_hits.get("rule_hits") or {}).items():
+                        if _hits:
+                            total_rule_hits[_rn] = (
+                                total_rule_hits.get(_rn, 0) + int(_hits)
+                            )
+                            total_rule_files[_rn] = total_rule_files.get(_rn, 0) + 1
 
                     # Deserialize hollow topology (lightweight - not compressed)
                     hollow_topology = msgpack.unpackb(hollow_bytes)
@@ -3606,6 +4264,12 @@ class CodeGraphIndexer:
                             metadata["target_name"] = node["target_name"]
                         if "receiver_var" in node:
                             metadata["receiver_var"] = node["receiver_var"]
+                        if "receiver_aliases" in node:
+                            # Receiver-typing layer: preserve the per-file
+                            # `import x as y` alias map captured at stub
+                            # creation — hollow reconstruction used to drop it,
+                            # leaving `pa.array` stubs permanently pending.
+                            metadata["receiver_aliases"] = node["receiver_aliases"]
                         # Restore hierarchy metadata for INHERITS/IMPLEMENTS
                         # derivation (e5b7c9d1).
                         for _hier_key in ("bases", "extends", "implements"):
@@ -3786,11 +4450,32 @@ class CodeGraphIndexer:
             # script (T12). None when rules are disabled → column stays null.
             rules_payload: dict[str, Any] | None = None
             if rule_stats.get("enabled"):
-                from batho_plugin.rule_engine import build_rule_telemetry
-
-                per_rule = build_rule_telemetry(
-                    graph.entities.values(), self._bsg_rules() or []
-                )
+                # per_rule rows are built from worker-aggregated hit counts
+                # (same row shape as build_rule_telemetry, which the
+                # plugins-apply path still uses on the metadata-carrying
+                # artifact graph). Joining back to the loaded RuleDefinitions
+                # restores plugin/severity/tags attribution.
+                _loaded_rule_defs = {r.name: r for r in (self._bsg_rules() or [])}
+                per_rule = [
+                    {
+                        "rule_id": getattr(
+                            _loaded_rule_defs.get(_rn), "rule_id", _rn
+                        ),
+                        "rule": _rn,
+                        "plugin": getattr(
+                            _loaded_rule_defs.get(_rn), "plugin", ""
+                        ) or "",
+                        "severity": getattr(
+                            _loaded_rule_defs.get(_rn), "severity", ""
+                        ) or "",
+                        "entities_matched": _hits,
+                        "files_touched": total_rule_files.get(_rn, 0),
+                        "tags_emitted": sorted(
+                            _loaded_rule_defs[_rn].actions.add_usn_tags
+                        ) if _rn in _loaded_rule_defs else [],
+                    }
+                    for _rn, _hits in sorted(total_rule_hits.items())
+                ]
                 _plugin_hits: dict[str, int] = {}
                 for _t in per_rule:
                     _plugin_hits[_t["plugin"]] = (
@@ -3800,10 +4485,28 @@ class CodeGraphIndexer:
                     pid: pdata.get("interceptions", 0)
                     for pid, pdata in (merged_audit.get("plugins") or {}).items()
                 }
-                _loaded_rule_defs = {r.name: r for r in (self._bsg_rules() or [])}
                 _hits_by_rule = {
                     t["rule"]: t["entities_matched"] for t in per_rule
                 }
+                # Every LOADED rule gets a rule_perf entry — rules never
+                # evaluated in workers (bidirectional-only or when-gated)
+                # have no worker timing but still need plugin attribution
+                # for the fitness rollup; without it they collapse into
+                # the "(unknown)" plugin row.
+                _rule_perf_rows: dict[str, dict[str, Any]] = {}
+                for _rn in sorted(set(total_rule_perf) | set(_loaded_rule_defs)):
+                    _pr = total_rule_perf.get(_rn) or {}
+                    _mc = int(_pr.get("match_calls") or 0)
+                    _tns = int(_pr.get("total_ns") or 0)
+                    _rule_perf_rows[_rn] = {
+                        "plugin": getattr(
+                            _loaded_rule_defs.get(_rn), "plugin", ""
+                        ) or "",
+                        "hits": int(_hits_by_rule.get(_rn, 0)),
+                        "match_calls": _mc,
+                        "total_ns": _tns,
+                        "avg_ns": int(_tns / _mc) if _mc and _tns else 0,
+                    }
                 rules_payload = {
                     "schema_version": "rule-stats.v1",
                     "rules_fingerprint": self._bsg_rules_fingerprint,
@@ -3812,22 +4515,7 @@ class CodeGraphIndexer:
                     "entities_updated": total_entities_tagged,
                     "rule_hits": _hits_by_rule,
                     "plugin_hits": _plugin_hits,
-                    "rule_perf": {
-                        name: {
-                            "plugin": getattr(
-                                _loaded_rule_defs.get(name), "plugin", ""
-                            ) or "",
-                            "hits": int(_hits_by_rule.get(name, 0)),
-                            "match_calls": int(pr.get("match_calls") or 0),
-                            "total_ns": int(pr.get("total_ns") or 0),
-                            "avg_ns": (
-                                int(pr["total_ns"] / pr["match_calls"])
-                                if pr.get("match_calls")
-                                else 0
-                            ),
-                        }
-                        for name, pr in sorted(total_rule_perf.items())
-                    },
+                    "rule_perf": _rule_perf_rows,
                     "interception_totals": interception_totals,
                     "plugin_files": self._bsg_rules_stats.get("plugin_files") or {},
                     "per_rule": per_rule,
@@ -3844,6 +4532,30 @@ class CodeGraphIndexer:
             )
             import_cycle_count = cycle_counts.get("imports", 0)
             inherit_cycle_count = cycle_counts.get("inherits", 0)
+
+            # Post-extraction rule completion pass — MUST run pre-compact:
+            # the compacted Arrow backend is read-only, so evaluating after
+            # this point makes every write-back raise (silently swallowed by
+            # per-file isolation — hits counted, stamps lost). Covers
+            # synthesized entities (never seen by workers) and stub rules
+            # keyed on final resolution state; stub stamps merge into
+            # self.stub_entity_meta for the writer finalize channel.
+            self.rule_completion_stats = {"evaluated": 0, "hits": {}, "plugins": {}}
+            try:
+                from batho.modules.graph.rule_completion import (
+                    run_rule_completion_pass,
+                )
+
+                _rc_rules = self._bsg_rules() or []
+                if _rc_rules:
+                    self.rule_completion_stats = run_rule_completion_pass(
+                        graph,
+                        _rc_rules,
+                        Path(root),
+                        stub_meta_channel=self.stub_entity_meta,
+                    )
+            except Exception as exc:
+                self.logger.warning("rule_completion_pass_failed", error=str(exc))
 
             # All post-processing complete: compact Arrow backend into its
             # memory-mapped read-only form (no-op for the in-memory backend).

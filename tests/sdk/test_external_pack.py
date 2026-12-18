@@ -30,20 +30,24 @@ def test_external_enabled_loads_pack():
     host = _host(external={"enabled": True})
     # Rule-pack adapters registered into the host (fingerprint-visible).
     assert "bsg_api_contract_guardian" in host.plugin_ids
-    assert "gen_quarantine_unresolved" in host.plugin_ids
+    assert "bsg_auth_boundary_shield" in host.plugin_ids
+    # Generated plugins are rejected from packaged packs (hygiene guardrail).
+    assert "gen_quarantine_unresolved" not in host.plugin_ids
     # Rule catalog gains the external files (§16.3 stems — bsg_ dropped).
     catalog = _discover_packaged_plugins({"enabled": True})
     assert "api_contract_guardian" in catalog
-    assert "quarantine" in catalog  # stem of quarantine.yaml
+    assert "auth_boundary_shield" in catalog
 
 
 def test_external_select_allowlist():
-    host = _host(external={"enabled": True, "select": ["quarantine"]})
+    host = _host(external={"enabled": True, "select": ["auth_boundary_shield"]})
     ids = set(host.plugin_ids)
-    assert "gen_quarantine_unresolved" in ids
+    assert "bsg_auth_boundary_shield" in ids
     assert "bsg_api_contract_guardian" not in ids
-    catalog = _discover_packaged_plugins({"enabled": True, "select": ["quarantine"]})
-    assert "quarantine" in catalog
+    catalog = _discover_packaged_plugins(
+        {"enabled": True, "select": ["auth_boundary_shield"]}
+    )
+    assert "auth_boundary_shield" in catalog
     assert "api_contract_guardian" not in catalog
 
 
@@ -68,9 +72,50 @@ def test_external_toggle_changes_fingerprint():
     assert fp_off != fp_on
     # select subset differs from full enable too
     fp_sel = fingerprint_from_host(
-        _host(external={"enabled": True, "select": ["quarantine"]})
+        _host(external={"enabled": True, "select": ["auth_boundary_shield"]})
     )
     assert fp_sel != fp_on
+
+
+def test_external_select_unmatched_entries_warn(caplog):
+    """c6b09b632ee5: select entries matching no file warn once — and entries
+    naming one of the three packs that moved to repo-root ``batho-plugins/``
+    (``domain_taxonomy``, ``quarantine``, ``service_tags``) carry the
+    migration hint, so upgrading users get a signal instead of zero rules."""
+    import logging
+
+    from batho_plugin.external import discover_external_rule_files
+
+    with caplog.at_level(logging.WARNING, logger="batho_plugin.external"):
+        files = discover_external_rule_files(
+            select=["quarantine", "auth_boundary_shield"]
+        )
+    stems = {p.stem for p in files}
+    assert "auth_boundary_shield" in stems
+    assert "quarantine" not in stems
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if "external_select_entries_unmatched" in r.getMessage()
+    ]
+    assert warnings, "unmatched select entries must produce a visible diagnostic"
+    assert "quarantine" in warnings[0]
+    assert "auth_boundary_shield" not in warnings[0]
+    assert "batho-plugins/" in warnings[0], "moved stems must name the migration path"
+
+
+def test_external_select_all_matched_no_warning(caplog):
+    import logging
+
+    from batho_plugin.external import discover_external_rule_files
+
+    with caplog.at_level(logging.WARNING, logger="batho_plugin.external"):
+        files = discover_external_rule_files(select=["auth_boundary_shield"])
+    assert {p.stem for p in files} == {"auth_boundary_shield"}
+    assert not [
+        r for r in caplog.records
+        if "external_select_entries_unmatched" in r.getMessage()
+    ]
 
 
 def test_external_rules_compile_when_enabled(tmp_path):

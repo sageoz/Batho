@@ -155,7 +155,7 @@ class TestValidate:
         from tests.cli.test_enrich_modules import _seed_multi_artifact
 
         _seed_multi_artifact(tmp_path)
-        pdir = tmp_path / ".batho" / "plugins"
+        pdir = tmp_path / "batho-plugins"
         pdir.mkdir(parents=True)
         (pdir / "p.yaml").write_text(HITTING_PLUGIN, encoding="utf-8")
         code = _cmd_validate(_ns(path=None, root=tmp_path))

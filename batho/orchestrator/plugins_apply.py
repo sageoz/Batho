@@ -15,6 +15,10 @@ from pathlib import Path
 from typing import Any
 
 from batho.core.config import set_active_root
+from batho.modules.storage.arrow_bundle.writer import (
+    _AGENT_METADATA_EXTRA_KEYS,
+    _STUB_POSTPASS_META_KEYS,
+)
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="orchestrator.plugins_apply")
@@ -115,11 +119,17 @@ def _load_graph_from_artifact(
 
 
 # Extraction-metadata keys persisted in agent_views alongside bsg.* —
-# mirrors writer._AGENT_METADATA_EXTRA_KEYS. Rule matchers/when-clauses
+# single-sourced from the writer projection. Rule matchers/when-clauses
 # referencing any other non-bsg key silently miss post-roundtrip.
-_PERSISTED_MATCHER_META_KEYS = frozenset(
-    {"decorators", "docstring", "invocation_snippet"}
-)
+_PERSISTED_MATCHER_META_KEYS = _AGENT_METADATA_EXTRA_KEYS
+
+# _STUB_POSTPASS_META_KEYS: post-pass stub-resolution keys are persisted on
+# stub entity rows at writer finalize (_apply_stub_entity_meta) — they DO
+# round-trip for the stub entities rules target, so the ENR-05 warning must
+# not flag them. The genuine build/apply divergence for these keys runs the
+# other way: extraction workers evaluate before the resolution pass, so only
+# post-resolution evaluation (completion pass or `plugins apply`) can match
+# final states like "pruned". Constant single-sourced from writer.py.
 
 # Rule-owned metadata is re-derived wholesale on every apply; stripping it
 # first keeps `plugins apply` subtractive — removing/renaming a rule removes
@@ -133,6 +143,62 @@ _PERSISTED_MATCHER_META_KEYS = frozenset(
 _RULE_OWNED_META_KEEP = frozenset(
     {"bsg.index_id", "bsg.language", "bsg.hooks"}
 )
+
+
+def _community_structure_signature(graph: Any, include_domain_keys: bool) -> str:
+    """Stable digest of the graph inputs that can change community structure.
+
+    Rule-only metadata is otherwise excluded: it may affect future label
+    cards, but it does not require discarding the refined community partition.
+    """
+    import hashlib
+    import json
+
+    from batho.core.schemas import entity_is_quarantined
+
+    def _scalar(value: Any) -> Any:
+        if isinstance(value, (str, int, float, bool)) or value is None:
+            return value
+        if isinstance(value, (list, tuple)):
+            return [_scalar(v) for v in value]
+        if isinstance(value, dict):
+            return {str(k): _scalar(v) for k, v in sorted(value.items())}
+        return repr(value)
+
+    entities = []
+    domain_keys = ("bsg.domain", "bsg.service_tag", "bsg.category")
+    for eid, ent in sorted(graph.entities.items()):
+        metadata = getattr(ent, "metadata", None) or {}
+        entity_type = getattr(ent, "type", "")
+        if hasattr(entity_type, "value"):
+            entity_type = entity_type.value
+        row = [
+            eid,
+            str(entity_type),
+            getattr(ent, "name", ""),
+            getattr(ent, "file", ""),
+            bool(entity_is_quarantined(eid, metadata)),
+        ]
+        if include_domain_keys:
+            row.extend(_scalar(metadata.get(k)) for k in domain_keys)
+        entities.append(row)
+    relationships = []
+    for rel in graph.relationships:
+        rel_type = getattr(rel, "type", "")
+        if hasattr(rel_type, "value"):
+            rel_type = rel_type.value
+        relationships.append((
+            getattr(rel, "source_id", ""),
+            getattr(rel, "target_id", ""),
+            str(rel_type),
+            repr(getattr(rel, "confidence", None)),
+        ))
+    payload = {
+        "entities": entities,
+        "relationships": sorted(relationships),
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=repr)
+    return hashlib.sha256(encoded.encode()).hexdigest()
 
 
 def _strip_rule_owned_state(graph: Any) -> None:
@@ -173,29 +239,15 @@ def _unpersisted_metadata_keys(rules: list[Any]) -> dict[str, list[str]]:
     """Metadata keys the loaded rules read that agent_views does not
     persist — matching against the artifact projection silently diverges
     from a fresh build for these rules (ENR-05)."""
+    from batho_plugin.rule_engine import rule_referenced_metadata_keys
+
     out: dict[str, list[str]] = {}
     for rule in rules:
-        keys: set[str] = set()
-        match = getattr(rule, "match", None)
-        if match is not None:
-            for rm in getattr(match, "regex_patterns", ()) or ():
-                if (
-                    getattr(rm, "target", "") == "metadata"
-                    and getattr(rm, "metadata_key", None)
-                ):
-                    keys.add(rm.metadata_key)
-            for k, _v in getattr(match, "target_metadata_equals", ()) or ():
-                keys.add(k)
-            for cond in getattr(match, "metadata_conditions", ()) or ():
-                keys.add(cond.key)
-        when = getattr(getattr(rule, "actions", None), "when", None)
-        if when is not None:
-            for cond in (*getattr(when, "all_", ()), *getattr(when, "any_", ())):
-                keys.add(cond.key)
         keys = {
-            k for k in keys
+            k for k in rule_referenced_metadata_keys(rule)
             if not str(k).startswith("bsg.")
             and k not in _PERSISTED_MATCHER_META_KEYS
+            and k not in _STUB_POSTPASS_META_KEYS
         }
         if keys:
             out[getattr(rule, "name", "?")] = sorted(keys)
@@ -217,6 +269,37 @@ def _rules_config_for_apply(cfg: dict[str, Any], options: PluginsApplyOptions) -
         rules_cfg["custom_rules_dir"] = ""
         rules_cfg["custom_rules_inline"] = []
     return rules_cfg
+
+
+def _plugin_file_records(rule_stats_payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Per-plugin file records for the ``plugin_apply`` journal entry
+    (val_bpb spec PL-3): path + sha256[:16] + declared ``state`` (the
+    bsg-plugin.v2 optional lifecycle key)."""
+    import hashlib
+
+    records: list[dict[str, Any]] = []
+    plugin_files = rule_stats_payload.get("plugin_files") or {}
+    for name in sorted(plugin_files):
+        path = Path(plugin_files[name])
+        digest = ""
+        state = "active"
+        try:
+            if path.exists():
+                content = path.read_text(encoding="utf-8")
+                digest = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
+                import yaml
+
+                loaded = yaml.safe_load(content)
+                if isinstance(loaded, dict) and loaded.get("state"):
+                    state = str(loaded["state"])
+        except Exception as exc:
+            LOGGER.debug(
+                "plugin_file_record_read_failed", plugin=name, error=str(exc)
+            )
+        records.append(
+            {"file": name, "path": str(path), "sha256": digest, "state": state}
+        )
+    return records
 
 
 def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
@@ -289,6 +372,13 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
     }
     before_rel_ids = {r.id for r in graph.relationships}
     before_rels_by_id = {r.id: r for r in graph.relationships}
+    community_cfg = cfg.get("community_detection") or {}
+    if hasattr(community_cfg, "model_dump"):
+        community_cfg = community_cfg.model_dump()
+    include_domain_keys = bool(community_cfg.get("domain_grouping", False))
+    before_community_signature = _community_structure_signature(
+        graph, include_domain_keys
+    )
 
     # Subtractive re-apply: strip rule-owned `bsg.*` writes and apply-layer
     # derived edges before re-matching so removed/renamed rules stop leaving
@@ -299,15 +389,19 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
     rules, load_stats = load_effective_rules(rules_cfg, root)
 
     # ENR-05: agent_views persists bsg.* plus the fixed extraction keys —
-    # rules matching other metadata keys silently diverge from a fresh
-    # build. Surface it instead of silently missing.
+    # rules matching other metadata keys cannot re-match against the
+    # artifact projection, so the subtractive strip removes their stamps
+    # without re-deriving them. Surface it instead of silently missing.
     unpersisted = _unpersisted_metadata_keys(rules)
     apply_warnings: list[str] = []
     if unpersisted:
         msg = (
             "rules read metadata keys not persisted in agent_views "
-            f"({unpersisted}); matches may differ from `batho build` — "
-            "re-extract to apply them reliably"
+            f"({unpersisted}); these rules match at build but cannot "
+            "re-match here — their enrichment will be dropped by this "
+            "apply. Rewrite matchers to use bsg.* / persisted keys, or "
+            "extend the writer projection contract for engine-distributed "
+            "plugins."
         )
         LOGGER.warning("plugins_apply_metadata_projection", rules=unpersisted)
         apply_warnings.append(msg)
@@ -316,6 +410,10 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
         root_path=root,
         rules_config=rules_cfg,
         profile=True,
+    )
+    community_structure_changed = (
+        _community_structure_signature(graph, include_domain_keys)
+        != before_community_signature
     )
     if not stats.get("enabled", False):
         return PluginsApplyResult(
@@ -358,6 +456,16 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
     )
 
     if options.dry_run:
+        if (
+            community_structure_changed
+            and (db.artifact_dir / "communities.ipc").exists()
+        ):
+            result.warnings.append(
+                "community detection inputs would change; communities.ipc would "
+                "be rebuilt and the refinement journal replayed automatically — "
+                "manual re-application is only needed for fuzzy/conflict/dead "
+                "replay outcomes (.batho/review/review.md §Community Review)"
+            )
         result.message = "dry-run — no blobs written"
         return result
 
@@ -386,8 +494,110 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
         entity_count: int = 0,
     ) -> None:
         """Complete an apply run: rule_stats + security_audit + enrich
-        artifacts, then refresh `.batho/report/` so humans and the skill see
-        post-apply graph state (not the stale pre-apply build view)."""
+        artifacts, then refresh `.batho/report/` + `.batho/review/review.md`
+        so humans and the skill see post-apply graph state (not the stale
+        pre-apply build view)."""
+        # Community refresh: quarantine/category stamps change community
+        # membership (quarantined entities drop out of the eligible set) —
+        # rebuild communities.ipc from the post-apply graph so a single
+        # `plugins apply` leaves every consumer consistent. Labels whose
+        # card input is unchanged carry forward (same gate as build).
+        # Stale-marker — see build.py (zero-state review override below).
+        communities_stale = False
+        if community_cfg.get("enabled", True):
+            try:
+                from batho.modules.graph.community import (
+                    communities_to_rows,
+                    detect_communities,
+                )
+                from batho.modules.graph.community_labels import (
+                    carry_forward_labels,
+                )
+                from batho.modules.storage.arrow_bundle.schemas import (
+                    COMMUNITIES_SCHEMA,
+                )
+                from batho.modules.storage.arrow_bundle.writer import (
+                    read_ipc_table,
+                    write_simple_ipc,
+                )
+
+                final_comm_path = db.artifact_dir / "communities.ipc"
+                should_refresh = (
+                    community_structure_changed or not final_comm_path.exists()
+                )
+                if not should_refresh:
+                    LOGGER.info("plugins_apply_communities_preserved")
+                else:
+                    if community_structure_changed and final_comm_path.exists():
+                        warning = (
+                            "community detection inputs changed; communities.ipc was "
+                            "rebuilt and the refinement journal was replayed "
+                            "automatically — re-adjudicate only fuzzy/conflict/dead "
+                            "replay outcomes (.batho/review/review.md §Community Review)"
+                        )
+                        if warning not in result.warnings:
+                            result.warnings.append(warning)
+                        LOGGER.warning("plugins_apply_communities_rebuilt_replay_attempted")
+                    communities = detect_communities(graph, community_cfg)
+                    comm_rows = communities_to_rows(communities)
+                    prev_rows = (
+                        read_ipc_table(final_comm_path).to_pylist()
+                        if final_comm_path.exists()
+                        and final_comm_path.stat().st_size >= 8
+                        else []
+                    )
+                    max_card = int(
+                        community_cfg.get("max_card_tokens", 200)
+                    )
+                    carried = carry_forward_labels(
+                        comm_rows, prev_rows, graph, max_card
+                    )
+                    if carried:
+                        LOGGER.info(
+                            "plugins_apply_community_labels_carried",
+                            carried=carried,
+                        )
+                    # Spec-03: replay the agent refinement journal (see build.py).
+                    try:
+                        from batho.modules.graph.community_replay import replay_from_journal
+                        replay_from_journal(comm_rows, db.artifact_dir, community_cfg, graph)
+                    except Exception as exc:
+                        LOGGER.warning("refinement_replay_wiring_failed", error=str(exc))
+                    tmp = db.artifact_dir / "communities.apply.tmp.ipc"
+                    write_simple_ipc(comm_rows, COMMUNITIES_SCHEMA, tmp)
+                    tmp.replace(final_comm_path)
+                    db.register_simple_file("communities", final_comm_path.name)
+                    LOGGER.info(
+                        "plugins_apply_communities_refreshed",
+                        communities=len(comm_rows),
+                        labels_carried=carried,
+                    )
+            except Exception as exc:
+                # Community refresh is best-effort — the apply run must not
+                # fail because of it (same posture as the enrich artifacts).
+                LOGGER.warning(
+                    "plugins_apply_community_refresh_failed", error=str(exc)
+                )
+                # Keep the old file (label carry-forward on transient
+                # failure) but name the staleness — the review bundle must
+                # not present those rows as fresh.
+                communities_stale = (
+                    db.artifact_dir / "communities.ipc"
+                ).exists()
+                if communities_stale:
+                    LOGGER.warning(
+                        "communities_ipc_stale",
+                        path=str(db.artifact_dir / "communities.ipc"),
+                        reason="plugins_apply_community_refresh_failed",
+                    )
+        else:
+            # Detection disabled: clear rows from an earlier
+            # detection-enabled run so downstream observes the true
+            # zero-community state (same contract as build/patch).
+            from batho.orchestrator.build import _clear_communities_ipc
+
+            _clear_communities_ipc(db.artifact_dir, db)
+
         from batho.modules.enrich import (
             collect_enrich_artifacts,
             write_enrich_reports,
@@ -405,17 +615,27 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
             # whole artifact a second time.
             preloaded=(graph, file_views, tracking, eid_to_relfile),
         )
-        base_overview = (
-            (db.get_run_artifacts(base_run_internal_id) or {}).get(
-                "context_overview"
-            )
-            or None
-        )
+        # Stale communities.ipc (refresh failed) must not masquerade as
+        # fresh review stats — rewrite the bundle as zero-state so
+        # consumers see the honest "no current communities" view.
+        if communities_stale:
+            from batho.orchestrator.build import _stale_community_review_payload
+
+            _enrich["community_review"] = _stale_community_review_payload(db, root)
+        _base_artifacts = db.get_run_artifacts(base_run_internal_id) or {}
+        base_overview = _base_artifacts.get("context_overview") or None
+        # plugins apply runs no hook plugins — reuse the base run's persisted
+        # plugin report (pack registration + last hook telemetry) so the
+        # rewritten overview.md keeps its Plugins section.
+        base_plugin_report = _base_artifacts.get("plugin_report") or None
         db.finalize_run_artifacts(
             new_internal_id,
             artifacts={
                 "rule_stats": rule_stats_payload,
                 "security_audit": stats.get("security_audit"),
+                # Propagate so chained applies (apply on top of apply) keep
+                # the Plugins section — each apply's base is the previous run.
+                "plugin_report": base_plugin_report,
                 **_enrich,
             },
             blob_config=cfg.get("artifact_blobs", {}),
@@ -424,8 +644,48 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
             root,
             profile=_enrich.get("enrich_profile"),
             score=_enrich.get("enrich_score"),
+            community_review=_enrich.get("community_review"),
             context_overview=base_overview,
+            plugin_report=base_plugin_report,
+            refinement_score=_enrich.get("refinement_score"),
         )
+        # Spec-03 §9: `.batho/agent/{decisions,plugins}/` exists after any
+        # apply — best-effort, never fails the run.
+        from batho.orchestrator.build import _ensure_agent_layout_best_effort
+
+        _ensure_agent_layout_best_effort(root)
+
+        # Journal-after-durable-write (val_bpb spec PL-3): the applier
+        # audits what it applied — one `plugin_apply` entry per apply, with
+        # per-file content hashes so attempts join on run_uuid and the
+        # keep/discard history is reconstructible from the ledger alone.
+        # Append failure is a logged warning, never a run failure (same
+        # posture as the communities-apply journaling).
+        try:
+            from batho.modules.agent_layer import PLUGIN_APPLY_OP
+            from batho.modules.agent_layer.journal import append_journal_entries
+
+            append_journal_entries(
+                root,
+                [
+                    {
+                        "op": PLUGIN_APPLY_OP,
+                        "payload": {
+                            "plugins": _plugin_file_records(rule_stats_payload),
+                            "rules_applied": result.rules_applied,
+                            "entities_updated": result.entities_updated,
+                            "files_rewritten": result.files_rewritten,
+                            "run_uuid": new_run_uuid,
+                        },
+                        "source_file": "plugins_apply",
+                        "run_uuid": new_run_uuid,
+                        "member_digest": None,
+                        "member_ids": [],
+                    }
+                ],
+            )
+        except Exception as exc:
+            LOGGER.warning("journal_append_failed", error=str(exc))
 
     # --- Write back only touched files, through the patch-merge path ---
     if not changed_files:

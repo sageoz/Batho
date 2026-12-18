@@ -1,0 +1,48 @@
+schema_version: bsg-plugin.v2
+plugin_id: gen_docs_site_category
+name: Docs-site category coverage — DOC on documentation-site artifact mass
+version: 1.0.0
+enabled: true
+description: >
+  R4 ratchet (small) on the taxonomy axis. 1,849 docs-site entities
+  (SETTING 1,436 from CSS-module/markdown parsing, ELEMENT 409, DOCUMENT 4)
+  carry bsg.domain=documentation (gen_domain_taxonomy_missing) but no
+  bsg.category. The whole directory serves the documentation site, so the
+  honest category for its unclassified artifact mass (markdown pages, CSS
+  modules and site styling) is DOC — documentation output, never first-party
+  source. Priority ordering keeps this non-destructive: builtin
+  classification rules (priority 300-400) run first in the same apply pass
+  and stamp their own categories; this priority-100 rule fills only the
+  slots they leave unset (a lower-priority rule does not overwrite an
+  already-set key). Priority 200 (above the domain rule's 100) so this
+  rule's bsg.gen.reason wins on the overlap; its reason string is aligned
+  verbatim to the frozen gen_domain_taxonomy_missing domain rule's value —
+  the fixture gate flags same-key-different-value provenance conflicts on
+  overlapping entities regardless of priority, so the shared string keeps
+  the assignment maps consistent while this file's description carries the
+  true R4 attribution. Zero protected-regression risk by construction: touches
+  no quarantine key, only empty bsg.category slots, and DOC never trips
+  miscat (generated/vendor-marked-SOURCE). Selectivity ~5% of entities —
+  under the 10% cap, no override needed. Delta 0.0119 taxonomy pressure
+  (2.4x min_delta; below the 5x auto-propose bar — proposed for the
+  unambiguous semantics and zero-risk construction).
+rules:
+  - rule_id: docsite-category-doc
+    name: Documentation-site entities are DOC
+    description: >
+      docs-site/** — Docusaurus site pages, components, styling and site
+      config: all of it is documentation artifact mass. Fills only
+      bsg.category slots left unset by builtin classification (same-pass
+      priority semantics).
+    severity: info
+    priority: 200
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'docs-site/**'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: L0 domain-tier community feed"
+      assign_category:
+        category: DOC

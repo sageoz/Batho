@@ -84,3 +84,52 @@ Every rule below is derived from patterns already present in the codebase
 
 > If a rule of thumb conflicts with performance, measure first — the
 > codebase's fix IDs document every such decision.
+
+## Artifact refinement (gaps + communities)
+
+- To close report gaps or refine community names/merges/splits, run the
+  `batho-refine` skill (`.agents/skills/batho-refine/`): it plans the full
+  refinement as a multi-level task list — one task per firing gap (noise
+  quarantine, miscategorized files, category coverage, unresolved stubs,
+  domain taxonomy), then rule-fitness hygiene, then community refinement
+  last (an efficiency ordering — refinement survives regeneration via
+  journal replay, but re-adjudicating is wasted budget). The review bundle
+  `.batho/review/` (including `review.md`) regenerates automatically at
+  every build/patch/apply — read it, never write it. `.batho/report/`
+  contains `overview.md` only.
+- NEVER hand-edit `communities.ipc` or any `.batho` file — `batho plugins
+  apply` is the only writer of entity enrichment and `batho communities
+  apply` the only writer of community refinements. Sole exception:
+  `.batho/agent/` is the agent layer — decisions, journal, and
+  agent-scoped plugins live there by design (see below).
+- Decisions schema: `batho.community_decisions.v2` preferred (per-entry
+  `member_digest` anchors copied from the review bundle — one drifted
+  community skips its own entries, never the rest); v1 accepted legacy
+  under the all-or-nothing hash gate.
+
+## The agent layer (`.batho/agent/`)
+
+- `.batho/agent/` is the canonical home for agent-produced state:
+  `decisions/decisions.json` (the default path `batho communities apply`
+  reads), `journal.jsonl` (append-only refinement journal written by the
+  applier), and `plugins/` — the DEFAULT home for repo-specific generated
+  rule plugins (`rules.custom_rules_dir` defaults to
+  `.batho/agent/plugins`). When that directory is absent the engine falls
+  back through the historical homes (`batho-plugins/`, then legacy
+  `.batho/plugins/`); a separate agent-scoped scan applies only when the
+  configured custom dir differs from the agent home (rule-id precedence:
+  on a collision the agent home wins with a `rule_shadowed` warning per
+  id). It is NEVER deleted by rebuilds — a regression-guard test enforces
+  the contract — and may be committed to version control (the `.batho/`
+  gitignore carves it out).
+- After every regeneration (build/patch/plugins apply), the engine replays
+  the journal onto fresh communities by membership matching — merges
+  re-staple, labels re-stamp, splits re-partition. Outcomes surface in
+  `.batho/review/review.md` §Community Review (replayed / fuzzy /
+  conflict / dead with per-entry detail). Config:
+  `community_detection.refinement_replay` (`enabled`, `overlap_threshold` —
+  fuzzy applies to labels only;
+  merges/splits always require exact membership).
+- Engine code must treat the journal as append-only: entries are never
+  auto-pruned (structural death may be temporary — pruning is a manual,
+  explicit act).

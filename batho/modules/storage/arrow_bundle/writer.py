@@ -32,8 +32,39 @@ FLUSH_THRESHOLD_ROWS = 50_000
 # the fixed set rule matchers/actions read (decorator-based tag derivation,
 # docstring truncation, invocation-snippet rewrites). Anything else stays
 # out of the projection to bound row size.
+#
+# Contract: any extraction-metadata key referenced by an engine-distributed
+# (core/external pack) rule MUST be in this set — otherwise `plugins apply`
+# strips the rule's bsg.* stamps (subtractive re-apply) but cannot re-match
+# the rule against the artifact projection, permanently deleting the
+# enrichment. `attributes` / `content_rollup` / `array_contents` /
+# `value_type` are referenced by core token_optimization rules. Custom rules
+# referencing other keys get the ENR-05 warning at apply time.
 _AGENT_METADATA_EXTRA_KEYS = frozenset(
-    {"decorators", "docstring", "invocation_snippet"}
+    {
+        "decorators",
+        "docstring",
+        "invocation_snippet",
+        "attributes",
+        "content_rollup",
+        "array_contents",
+        "value_type",
+    }
+)
+
+# Post-pass stub-resolution keys written into stub entity rows by the
+# finalize merge (_apply_stub_entity_meta). Single-sourced here because
+# three consumers must agree on the exact set: the resolution pass that
+# produces them, the ENR-05 persistence check (plugins_apply) that must not
+# warn about them, and the build-time rule completion pass that treats
+# rules referencing them as post-pass-dependent.
+_STUB_POSTPASS_META_KEYS = frozenset(
+    {
+        "stub_resolution_state",
+        "resolved_target_id",
+        "resolution_strategy",
+        "resolution_confidence",
+    }
 )
 
 

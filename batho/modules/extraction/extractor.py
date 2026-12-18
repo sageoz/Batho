@@ -1411,6 +1411,10 @@ class ASTExtractor(abc.ABC):
                     ast_node_type=doc_node.type,
                     is_documentation=True,
                     parent_id=entity.id,
+                    # Repo-relative identity: one docstring per parent decl
+                    # (`_nearest_ancestor` picks a single node), so the
+                    # parent's hierarchical id + suffix is unique.
+                    id_override=f"{symbol_id}::docstring",
                 )
                 entities.append(doc_entity)
 
@@ -1490,7 +1494,8 @@ class ASTExtractor(abc.ABC):
             prune_enabled = True
 
         def _make_contextual_stub(
-            ref_text: str, line: int, rel_type: RelationshipType, caller_scope: str
+            ref_text: str, line: int, rel_type: RelationshipType, caller_scope: str,
+            receiver_aliases: dict | None = None,
         ) -> Entity:
             # The ref key is dot-normalized (_stub_ref_key) so the "::" scope
             # separator stays unambiguous for Rust/Ruby scoped ref text;
@@ -1515,6 +1520,12 @@ class ASTExtractor(abc.ABC):
                 "target_name": ref_text,
                 "receiver_var": receiver_var,
             }
+            if receiver_aliases:
+                # Receiver-typing layer: the file's `import x as y` alias map,
+                # captured at extraction (file-local by Python semantics).
+                # The resolver consults it to type receivers (`pa = pyarrow`
+                # → pa.array) instead of leaving the stub pending.
+                meta["receiver_aliases"] = receiver_aliases
             return Entity(
                 # T13: stubs are EXTERNAL_SYMBOL entities (UNRESOLVED is
                 # deprecated); the "unresolved:" ID prefix keeps
@@ -1575,7 +1586,7 @@ class ASTExtractor(abc.ABC):
             []
             if self._parsing_config.get("skip_comments", False)
             else self._extract_marker_comment_entities(
-                source, filepath, root_node=root_node
+                source, filepath, root_node=root_node, package=package
             )
         )
         if marker_entities:
@@ -1633,6 +1644,12 @@ class ASTExtractor(abc.ABC):
 
         # Extract file imports for local resolution support
         file_imports = []
+        # Receiver-typing layer: alias → dotted target map for `import x as y`
+        # imports. Normalization strips the alias (`import pyarrow as pa` →
+        # `pyarrow`), but the resolver needs `pa` to type receivers. Captured
+        # once per file from the raw import statement (file-local by Python
+        # semantics) and embedded into contextual-stub metadata.
+        file_aliases: dict[str, str] = {}
         parent_to_nodes = {}
         for cap_name, nodes in captures.items():
             if cap_name.startswith("ref.import"):
@@ -1642,20 +1659,58 @@ class ASTExtractor(abc.ABC):
         for parent, cap_nodes in parent_to_nodes.items():
             modules = []
             symbols_list = []
+            alias_specs: list[tuple[str, str, bool]] = []
             for cap_name, node in cap_nodes:
                 text = _node_text(node, source)
                 if not text:
                     continue
-                if "module" in cap_name or "require" in cap_name or "load" in cap_name:
+                is_module_capture = (
+                    "module" in cap_name or "require" in cap_name or "load" in cap_name
+                )
+                if is_module_capture:
                     modules.append(text)
                 elif "symbol" in cap_name or "static" in cap_name:
                     symbols_list.append(text)
+                if getattr(node, "type", "") == "aliased_import":
+                    name_node = node.child_by_field_name("name")
+                    alias_node = node.child_by_field_name("alias")
+                    if name_node is not None and alias_node is not None:
+                        original = _normalize_import_target(_node_text(name_node, source))
+                        alias = _node_text(alias_node, source).strip()
+                        if original and alias:
+                            alias_specs.append((original, alias, not is_module_capture))
             if not modules:
                 module_path = _normalize_import_target(_node_text(parent, source))
             else:
                 module_path = _normalize_import_target(modules[0])
             is_from_import = len(symbols_list) > 0 or "from" in _node_text(parent, source).lower()
             file_imports.append((module_path, symbols_list, is_from_import))
+            if alias_specs:
+                # Tree-sitter exposes each Python `x as y` clause separately.
+                # Multi-import statements cannot be recovered with one terminal
+                # regex without crossing aliases and targets.
+                for original, alias, is_symbol_alias in alias_specs:
+                    target = (
+                        f"{module_path}.{original}"
+                        if is_symbol_alias and module_path
+                        else original
+                    )
+                    if target and alias != target:
+                        file_aliases[alias] = target
+            else:
+                stmt_text = _node_text(parent, source)
+                alias_match = re.search(r"\bas\s+(\w+)\s*$", stmt_text)
+                if alias_match:
+                    alias = alias_match.group(1)
+                    if is_from_import and symbols_list:
+                        # `from pathlib import Path as p` — symbol alias: p IS the
+                        # imported symbol's dotted path (pathlib.Path).
+                        target = f"{module_path}.{_normalize_import_target(symbols_list[0])}"
+                    else:
+                        # `import pyarrow as pa` — module alias: pa IS pyarrow.
+                        target = module_path
+                    if target and alias != target:
+                        file_aliases[alias] = target
 
         # CONTAINS: parent entity → child entity
         parent_stack: list[Entity] = []
@@ -2072,7 +2127,7 @@ class ASTExtractor(abc.ABC):
                         )
                     elif target_id is None:
                         if not _prune_unresolved(ref_to_use, rel_type, file_imports, self._language_name, filepath, prune_enabled, imported_names):
-                            unres = _make_contextual_stub(ref_to_use, line_no, rel_type, caller_scope=source_id)
+                            unres = _make_contextual_stub(ref_to_use, line_no, rel_type, caller_scope=source_id, receiver_aliases=file_aliases)
                             if unres.id not in unresolved_emitted:
                                 unresolved_emitted.add(unres.id)
                                 unresolved_entities.append(unres)
@@ -2135,7 +2190,7 @@ class ASTExtractor(abc.ABC):
                             )
                         elif target_id is None:
                             if not _prune_unresolved(target_ref, rel_type, file_imports, self._language_name, filepath, prune_enabled, imported_names):
-                                unres = _make_contextual_stub(target_ref, line_no, rel_type, caller_scope=source_id)
+                                unres = _make_contextual_stub(target_ref, line_no, rel_type, caller_scope=source_id, receiver_aliases=file_aliases)
                                 if unres.id not in unresolved_emitted:
                                     unresolved_emitted.add(unres.id)
                                     unresolved_entities.append(unres)
@@ -2201,7 +2256,7 @@ class ASTExtractor(abc.ABC):
                         )
                     else:
                         if not _prune_unresolved(ref_to_use, rel_type, file_imports, self._language_name, filepath, prune_enabled, imported_names):
-                            unres = _make_contextual_stub(ref_to_use, line_no, rel_type, caller_scope=source_ent.id)
+                            unres = _make_contextual_stub(ref_to_use, line_no, rel_type, caller_scope=source_ent.id, receiver_aliases=file_aliases)
                             if unres.id not in unresolved_emitted:
                                 unresolved_emitted.add(unres.id)
                                 unresolved_entities.append(unres)
@@ -2316,6 +2371,7 @@ class ASTExtractor(abc.ABC):
         source: bytes,
         filepath: str,
         root_node: Node | None = None,
+        package: PackageMetadata | None = None,
     ) -> list[Entity]:
         """Scan source lines for marker comments and promote each to a
         COMMENT_BLOCK entity carrying ``rationale_kind`` metadata.
@@ -2366,6 +2422,9 @@ class ASTExtractor(abc.ABC):
         ):
             return []
         stem = Path(filepath).stem
+        # Repo-relative module identity for id minting — the absolute
+        # checkout path must never leak into COMMENT_BLOCK ids (63f145f817d4).
+        module_id = generate_hierarchical_id(package, _file_to_descriptors(filepath))
         entities: list[Entity] = []
         offset = 0
         for lineno, raw_line in enumerate(source.split(b"\n"), start=1):
@@ -2465,6 +2524,9 @@ class ASTExtractor(abc.ABC):
                         raw_content=comment_bytes.decode("utf-8", errors="replace").strip(),
                         content_hash=compute_bytes_hash(comment_bytes),
                         is_documentation=True,
+                        # One marker entity per line (first verified hit), so
+                        # module descriptor + line ordinal is stable and unique.
+                        id_override=f"{module_id}::comment@{lineno}",
                     )
                 )
             offset += len(raw_line) + 1

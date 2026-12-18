@@ -3,8 +3,8 @@
 Reads the built artifact (no re-analysis) and emits a structured gap report
 mapping observed deficiencies to rule shapes a generator can write
 deterministically. Runs automatically at the end of `batho build`/`batho
-patch` and is also rendered into `.batho/report/overview.md` (merged with
-`context_overview` so one document serves humans and the skill).
+patch`; the gap list renders into `.batho/review/review.md` (§Gaps) while
+the graph digest renders into `.batho/report/overview.md`.
 """
 
 from __future__ import annotations
@@ -13,9 +13,12 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from batho.modules.enrich.community_review import REVIEW_DIR
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="enrich_gap_report")
+
+_REVIEW_MD_REF = f"`{REVIEW_DIR}/review.md`"
 
 # Noise-path markers — compiled-in fallback for the --no-plugins path. The
 # canonical source is the ``noise-paths`` core pack (spec §5 row 6); when a
@@ -28,6 +31,36 @@ _NOISE_PATH_MARKERS_FALLBACK = (
 )
 _NOISE_SUFFIXES_FALLBACK = (".lock", ".tsbuildinfo", ".min.js", ".map")
 _RATIONALE_PREFIXES = ("WHY:", "NOTE:", "FIXME:", "TODO:", "HACK:", "XXX:")
+
+# Dependency-manager tokens that mark a package-qualified stub id
+# (``unresolved:[<pkg> <manager> <version>] <scope>::<target>``) as an
+# EXTERNAL target — third-party/stdlib, where quarantine is a legitimate
+# disposition. Internal caller scopes never carry these tokens; an
+# unclassifiable stub counts as INTERNAL (the penalty side: degraded
+# classification under-credits quarantine rather than over-crediting it —
+# val_bpb spec VB-4). Pre-lowered at module load; O(1) set lookups.
+_DEPENDENCY_MANAGER_TOKENS = frozenset({
+    "pip", "poetry", "setuptools", "npm", "yarn", "pnpm", "cargo", "go",
+    "maven", "gradle", "gem", "bundler", "composer", "nuget", "pub",
+    "cran", "cabal", "spm", "zigmod", "rebar3", "opam", "luarocks",
+    "cpan", "julia", "agda",
+})
+
+
+def _stub_target_is_external(e: Any) -> bool:
+    """Classify a stub's target: external (third-party/stdlib) vs internal.
+
+    Deterministic and metadata-free: a package-qualified stub id carries a
+    dependency-manager token in its ``[<pkg> <manager> <version>]`` prefix.
+    """
+    text = str(getattr(e, "id", "") or "")
+    if text.startswith("unresolved:"):
+        text = text[len("unresolved:"):]
+    head = text.rsplit("::", 1)[0] if "::" in text else text
+    for token in head.lower().split():
+        if token in _DEPENDENCY_MANAGER_TOKENS:
+            return True
+    return False
 
 
 def _noise_sets() -> tuple[frozenset[str], frozenset[str]]:
@@ -66,6 +99,53 @@ def _pctiles(sorted_vals: list[int], pcts=(50, 95, 99)) -> dict[str, int]:
         idx = min(n - 1, int(n * p / 100)) if n else 0
         out[f"p{p}"] = sorted_vals[idx] if n else 0
     return out
+
+
+def _leaf_top_communities(communities: list[dict], k: int = 5) -> list[dict]:
+    """Spec C1: top-k non-absorbed LEAF communities. Interior rows
+    double-count their descendants' entities, so the leaf partition is the
+    meaningful ranking. Leaf = no other live row is parented to it.
+    Sorted by entity_count desc, tie-break community_id asc; label fallback
+    llm_label ?? heuristic_label ?? name."""
+    live = [c for c in communities if c.get("absorbed_into") is None]
+    interior_ids = {
+        c.get("parent_id") for c in live if c.get("parent_id") is not None
+    }
+    return [
+        {
+            "community_id": c.get("community_id"),
+            "label": c.get("llm_label") or c.get("heuristic_label") or c.get("name"),
+            "entity_count": c.get("entity_count") or 0,
+            "file_count": c.get("file_count") or 0,
+            "level": c.get("level"),
+        }
+        for c in sorted(
+            (c for c in live if c.get("community_id") not in interior_ids),
+            key=lambda r: (-(r.get("entity_count") or 0), r.get("community_id") or 0),
+        )[:k]
+    ]
+
+
+def community_summary_payload(communities: list[dict]) -> dict:
+    """The profile payload's ``communities`` section — extracted so
+    `batho communities apply` can refresh report state from post-decision
+    rows without a full gap-report rebuild.
+
+    Absorbed merge tombstones (``absorbed_into`` set) are excluded from
+    every count — consistent with the review-bundle builder, the CLI
+    list, and the MCP overview; `_cmd_apply` feeds post-merge rows that
+    contain the just-created tombstones by construction."""
+    live = [c for c in communities if c.get("absorbed_into") is None]
+    comm_singletons = sum(
+        1 for c in live
+        if (c.get("entity_count") or 0) <= 1 or c.get("is_singleton")
+    )
+    return {
+        "count": len(live),
+        "singletons": comm_singletons,
+        "singleton_ratio": round(comm_singletons / len(live), 3) if live else None,
+        "top": _leaf_top_communities(live),
+    }
 
 
 def build_gap_report(
@@ -114,8 +194,29 @@ def build_gap_report(
         md = getattr(e, "metadata", None) or {}
         return md.get("stub_resolution_state") == "pending"
 
+    def _is_quarantined(e) -> bool:
+        md = getattr(e, "metadata", None) or {}
+        return bool(md.get("bsg.noise") or md.get("bsg.quarantined"))
+
     type_dist = Counter(str(getattr(e, "type", "?")).split(".")[-1] for e in entities)
-    unresolved = [e for e in entities if _is_stub(e)]
+    unresolved_all = [e for e in entities if _is_stub(e)]
+    # The gap is a work order: it fires on the ACTIONABLE stub subset only —
+    #   not resolved (a resolved contextual stub is not unresolved work),
+    #   not quarantined (quarantining them — the gap's own suggested rule
+    #   shape — closes it),
+    #   not pruned (Phase-4 pruning deliberately classifies common-method-
+    #   on-unknown-receiver stubs as noise; they are unresolvable by design
+    #   and counting them makes the gap permanently uncloseable — pruned
+    #   counts stay visible in the resolution-quality states breakdown).
+    # Pending stubs remain: they are the resolution workload (targeted
+    # import-map rules), not quarantine targets.
+    unresolved = [
+        e
+        for e in unresolved_all
+        if not _is_quarantined(e)
+        and (getattr(e, "metadata", None) or {}).get("stub_resolution_state")
+        not in ("resolved", "pruned")
+    ]
     unresolved_names = Counter(e.name for e in unresolved)
     external = [e for e in entities if "external" in str(getattr(e, "type", "")).lower()]
 
@@ -139,9 +240,32 @@ def build_gap_report(
             stub_self += 1
         elif str(target).startswith("unresolved:"):
             stub_to_stub += 1
+    # Quarantined-stub disposition split (val_bpb VB-4): external quarantine
+    # is a legitimate closure; internal quarantine HIDES work — the `hidden`
+    # pressure axis counts only the internal side.
+    quarantined_internal_stubs = 0
+    quarantined_external_stubs = 0
+    for e in unresolved_all:
+        if not _is_quarantined(e):
+            continue
+        if _stub_target_is_external(e):
+            quarantined_external_stubs += 1
+        else:
+            quarantined_internal_stubs += 1
     dangling_edges = sum(
         1 for r in graph.relationships
         if str(getattr(r, "target_id", "")).startswith("unresolved:")
+    )
+    # Truly-broken edges: target id absent from the entity set entirely —
+    # the corruption signal for the val_bpb integrity gate (VB-5). Edges
+    # targeting unresolved STUBS are unresolved work (the `stub` axis),
+    # not corruption — counting them here would double-count the stub
+    # phenomenon and pin the score on healthy-but-unresolved graphs.
+    entity_ids = set(graph.entities.keys())
+    dangling_edges_broken = sum(
+        1 for r in graph.relationships
+        if not str(getattr(r, "target_id", "")).startswith("unresolved:")
+        and str(getattr(r, "target_id", "")) not in entity_ids
     )
 
     # --- noise-path entities ---
@@ -267,10 +391,6 @@ def build_gap_report(
         ).to_pylist()
     except Exception:
         communities = []
-    comm_singletons = sum(
-        1 for c in communities
-        if (c.get("entity_count") or 0) <= 1 or c.get("is_singleton")
-    )
 
     # --- gap synthesis ---
     gaps = []
@@ -296,11 +416,13 @@ def build_gap_report(
             "gap": "unresolved_stub_density",
             "count": len(unresolved),
             "ratio": round(ratio, 4),
+            "quarantined_stubs": len(unresolved_all) - len(unresolved),
             "top_targets": dict(unresolved_names.most_common(top_n)),
             "samples": _samples(unresolved),
             "suggested_rule_shape": (
-                "entity_types:[external_symbol] + name_patterns:['unresolved:*'] "
-                "-> bsg.quarantined (or targeted name_patterns per top target)"
+                "targeted name_patterns per top target -> import-map "
+                "resolution (pending stubs may still resolve); "
+                "permanently-unresolvable classes -> bsg.quarantined"
             ),
         })
     uncategorized = total - categorized
@@ -339,6 +461,7 @@ def build_gap_report(
             "external_symbols": len(external),
             "quarantined": quarantined,
             "rule_tagged_entities": tagged_rules,
+            "miscategorized_source": miscat_count,
         },
         "resolution_quality": {
             "stub_states": dict(stub_states),
@@ -348,6 +471,12 @@ def build_gap_report(
             "dangling_edge_pct": round(
                 100 * dangling_edges / max(len(graph.relationships), 1), 1
             ),
+            "dangling_edges_broken": dangling_edges_broken,
+            "dangling_edges_broken_pct": round(
+                100 * dangling_edges_broken / max(len(graph.relationships), 1), 1
+            ),
+            "quarantined_internal_stubs": quarantined_internal_stubs,
+            "quarantined_external_stubs": quarantined_external_stubs,
         },
         "entity_type_distribution": dict(type_dist.most_common()),
         "noise": {
@@ -374,30 +503,164 @@ def build_gap_report(
             "detected": manifests_found,
             "top_level_dirs": top_level_dirs,
         },
-        "communities": {
-            "count": len(communities),
-            "singletons": comm_singletons,
-            "singleton_ratio": round(comm_singletons / len(communities), 3) if communities else None,
-        },
+        "communities": community_summary_payload(communities),
         "gaps": gaps,
     }
 
 
-def render_overview_md(report: dict, context_overview: dict | None = None) -> str:
-    """Merged overview.md — context_overview counts + enrich gap profile."""
+def _fmt(n: int | float | None) -> str:
+    """Thousands-separated display for counts (None → em dash)."""
+    return f"{n:,}" if n is not None else "—"
+
+
+def _kfmt(n: int) -> str:
+    """Compact display for large counts (69828 → 69.8k)."""
+    return f"{n / 1000:.1f}k" if n >= 10_000 else f"{n:,}"
+
+
+def _bar(value: float, max_value: float, width: int = 10) -> str:
+    """Proportional block bar for table columns (deterministic)."""
+    if max_value <= 0:
+        return "░" * width
+    filled = round(width * value / max_value)
+    return "█" * filled + "░" * (width - filled)
+
+
+def _pct_bar(pct: float | None, width: int = 10) -> str:
+    """Block bar for a 0-100 percentage."""
+    if pct is None:
+        return "░" * width
+    filled = round(width * pct / 100)
+    return "█" * filled + "░" * (width - filled)
+
+
+def render_gaps_section(report: dict) -> str:
+    """Gaps section — rendered into review.md (report.render_review_md)."""
+    gaps = report["gaps"]
+    lines = ["## Gaps", ""]
+    if not gaps:
+        lines.append("None — graph looks clean.")
+        return "\n".join(lines) + "\n"
+    lines += ["| gap | count | suggested rule shape |", "|---|---|---|"]
+    for g in gaps:
+        count = _fmt(g["count"])
+        if g.get("ratio") is not None:
+            count += f" ({round(100 * g['ratio'], 1)}%)"
+        lines.append(
+            f"| `{g['gap']}` | {count} "
+            f"| `{g.get('suggested_rule_shape', '')}` |"
+        )
+    lines.append("")
+    for i, g in enumerate(gaps, 1):
+        lines += [f"### {i}. {g['gap']}", ""]
+        if g.get("by_top_dir"):
+            by_dir = ", ".join(f"{d} {n}" for d, n in g["by_top_dir"].items())
+            lines += [f"_by dir: {by_dir}_", ""]
+        samples = g.get("samples") or []
+        if samples:
+            if len(samples) > 3:
+                lines += [
+                    f"_samples (3 of {len(samples)} — full set: "
+                    "`enrich_profile.gaps` run artifact):_",
+                    "",
+                ]
+            for s in samples[:3]:
+                lines.append(f"- `{s}`")
+            lines.append("")
+    return "\n".join(lines) + "\n"
+
+
+def render_overview_md(
+    report: dict,
+    context_overview: dict | None = None,
+    score: dict | None = None,
+    community_review: dict | None = None,
+    plugin_md: str = "",
+) -> str:
+    """overview.md — graph digest for humans and agents.
+
+    Canonical layout: docs-local/enrich-report-overview-review/
+    example-overview.md. Gaps are NOT rendered here — they live in
+    review.md (render_gaps_section).
+    """
     t = report["totals"]
+    cov = report["coverage"]
+    comm = report["communities"]
+    stub_pct = round(100 * t["unresolved_stubs"] / max(t["entities"], 1), 1)
+
     lines = [
         "# Graph Overview",
         "",
         f"_run `{report['run_uuid']}` — {report['root']}_",
         "",
-        "## Totals",
+    ]
+
+    tldr = (
+        f"**TL;DR** — {_kfmt(t['entities'])} entities across "
+        f"{_fmt(t['files'])} files · {cov['category_pct']}% categorized"
+    )
+    if comm.get("count") is not None:
+        tldr += f" · {comm['count']} communities"
+    lines += [f"> {tldr}."]
+    actionable = []
+    if report["gaps"]:
+        actionable.append(f"{len(report['gaps'])} gaps")
+    if score and score.get("rules"):
+        revisit = sum(
+            1 for r in score["rules"]
+            if r["verdict"] in ("regenerate", "disable", "stale")
+        )
+        if revisit:
+            actionable.append(f"{revisit} rules to revisit")
+    if community_review and community_review.get("candidates"):
+        actionable.append(
+            f"{community_review['candidates']} community candidates"
+        )
+    if actionable:
+        lines += [
+            f"> Actionables live in {_REVIEW_MD_REF} "
+            f"({' · '.join(actionable)})."
+        ]
+    lines += ["", "---", ""]
+
+    lines += [
+        "## At a Glance",
         "",
-        f"| entities | relationships | files | unresolved stubs | quarantined |",
-        f"|---|---|---|---|---|",
-        f"| {t['entities']} | {t['relationships']} | {t['files']} | {t['unresolved_stubs']} | {t['quarantined']} |",
+        "| entities | relationships | files | unresolved stubs | quarantined |",
+        "|---|---|---|---|---|",
+        f"| {_kfmt(t['entities'])} | {_fmt(t['relationships'])} | {_fmt(t['files'])} "
+        f"| {_fmt(t['unresolved_stubs'])} ({stub_pct}%) | {_fmt(t['quarantined'])} |",
+        "",
+        "---",
         "",
     ]
+
+    top = comm.get("top") or []
+    if top:
+        max_ents = max(c["entity_count"] for c in top) or 1
+        lines += [
+            "## Top Communities",
+            "",
+            "| # | community | entities | files | level | size |",
+            "|---|---|---|---|---|---|",
+        ]
+        for c in top:
+            lines.append(
+                f"| {c['community_id']} | {c['label']} | {_fmt(c['entity_count'])} "
+                f"| {_fmt(c['file_count'])} | L{c['level'] or 0} "
+                f"| {_bar(c['entity_count'], max_ents)} |"
+            )
+        lines += [
+            "",
+            f"_top {len(top)} of {comm['count']} communities by entity count "
+            "— full hierarchy: `batho communities list --tree`_",
+            "",
+            "---",
+            "",
+        ]
+
+    comp: list[str] = []
+    cats_items: list[tuple[str, int | None]] = []
     if context_overview:
         cats = context_overview.get("categories") or {}
         if isinstance(cats, dict):
@@ -410,72 +673,103 @@ def render_overview_md(report: dict, context_overview: dict | None = None) -> st
                 for c in cats if isinstance(c, dict)
             ]
             cats_items.sort(key=lambda kv: -(kv[1] or 0))
-        else:
-            cats_items = []
-        if cats_items:
-            lines += ["## File Categories", ""]
-            for k, v in cats_items[:12]:
-                lines.append(f"- **{k}**{f': {v}' if v is not None else ''}")
-            lines.append("")
+    if cats_items:
+        shown = cats_items[:12]
+        chips = " · ".join(
+            f"`{k}` {_fmt(v)}" if v is not None else f"`{k}`"
+            for k, v in shown
+        )
+        comp += [
+            f"**File Categories** ({len(shown)} of {len(cats_items)})",
+            "",
+            chips,
+            "",
+        ]
+    type_items = list(report["entity_type_distribution"].items())
+    if type_items:
+        shown_types = type_items[:15]
+        half = (len(shown_types) + 1) // 2
+        left, right = shown_types[:half], shown_types[half:]
+        comp += [
+            f"**Entity Types** ({len(shown_types)} of {len(type_items)})",
+            "",
+            "| type | count | type | count |",
+            "|---|---|---|---|",
+        ]
+        for i in range(half):
+            lk, lv = left[i]
+            rk, rv = right[i] if i < len(right) else ("", None)
+            comp.append(
+                f"| {lk} | {_fmt(lv)} | {rk} | {_fmt(rv) if rv is not None else ''} |"
+            )
+        comp.append("")
+    if comp:
+        lines += ["## Composition", "", *comp, "---", ""]
 
-    lines.append("## Entity Types")
-    for k, v in list(report["entity_type_distribution"].items())[:15]:
-        lines.append(f"- `{k}`: {v}")
-    lines.append("")
-
-    cov = report["coverage"]
     lines += [
-        "## Tag Coverage",
+        "## Coverage",
         "",
-        f"- category: {cov['category_pct']}%",
-        f"- domain (bsg.domain): {cov['domain_pct']}%",
-        f"- service tag: {cov['service_tag_pct']}%",
+        "| tag | coverage | |",
+        "|---|---|---|",
+        f"| category | {cov['category_pct']}% | {_pct_bar(cov['category_pct'])} |",
+        f"| domain (bsg.domain) | {cov['domain_pct']}% | {_pct_bar(cov['domain_pct'])} |",
+        f"| service tag | {cov['service_tag_pct']}% | {_pct_bar(cov['service_tag_pct'])} |",
+        "",
+        "---",
         "",
     ]
 
     d = report["degree"]["inbound_histogram"]
-    comm = report["communities"]
-    lines += [
-        "## Degree & Communities",
-        "",
-        f"- fan-in p50/p95/p99/max: {d['p50']}/{d['p95']}/{d['p99']}/{d['max']}",
-        f"- communities: {comm['count']} (singletons: {comm['singletons']})",
-        "",
-    ]
-
-    noise = report["noise"]
     rq = report.get("resolution_quality", {})
+    gap_names = {g["gap"] for g in report["gaps"]}
+    dangling_pct = rq.get("dangling_edge_pct", 0)
+    stub_states = rq.get("stub_states") or {}
+    states_str = " · ".join(f"{k} {_fmt(v)}" for k, v in sorted(stub_states.items()))
+    noise = report["noise"]
+    noise_assessment = (
+        f"→ {_REVIEW_MD_REF} §Gaps"
+        if noise["unquarantined_noise"]
+        else "clean"
+    )
+    stub_assessment = (
+        f"→ {_REVIEW_MD_REF} §Gaps"
+        if "unresolved_stub_density" in gap_names
+        else "—"
+    )
     lines += [
-        "## Noise & Ghosts",
+        "## Structure Health",
         "",
-        f"- entities in noise paths: {noise['entities_in_noise_paths']} "
-        f"(unquarantined: {noise['unquarantined_noise']})",
-        f"- unresolved stubs: {t['unresolved_stubs']} "
-        f"({round(100 * t['unresolved_stubs'] / max(t['entities'], 1), 1)}%)",
+        "| signal | value | assessment |",
+        "|---|---|---|",
+        f"| fan-in p50 / p95 / p99 / max "
+        f"| {d['p50']} / {d['p95']} / {d['p99']} / {_fmt(d['max'])} "
+        f"| {'hub-heavy tail' if d['max'] >= 100 else '—'} |",
+        f"| noise-path entities "
+        f"| {_fmt(noise['entities_in_noise_paths'])} "
+        f"({noise['unquarantined_noise']} unquarantined) "
+        f"| {noise_assessment} |",
+        f"| unresolved stubs "
+        f"| {_fmt(t['unresolved_stubs'])} ({stub_pct}%) "
+        f"| {stub_assessment} |",
+        f"| stub states | {states_str or '—'} | — |",
+        f"| stub→stub / self resolutions "
+        f"| {rq.get('stub_to_stub', 0)} / {rq.get('stub_self', 0)} "
+        f"| {'clean' if not (rq.get('stub_to_stub') or rq.get('stub_self')) else 'polluted'} |",
+        f"| dangling edges "
+        f"| {_fmt(rq.get('dangling_edges', 0))} ({dangling_pct}%) "
+        f"| {'elevated' if dangling_pct >= 20 else '—'} |",
+        "",
+        "---",
         "",
     ]
-    if rq:
-        lines += [
-            "## Resolution Quality",
-            "",
-            f"- stub states: {rq.get('stub_states', {})}",
-            f"- stub→stub / self resolutions: {rq.get('stub_to_stub', 0)} / {rq.get('stub_self', 0)}",
-            f"- dangling edges: {rq.get('dangling_edges', 0)} ({rq.get('dangling_edge_pct', 0)}%)",
-            "",
-        ]
 
-    lines.append("## Gaps")
-    lines.append("")
-    if not report["gaps"]:
-        lines.append("None — graph looks clean.")
-    for g in report["gaps"]:
-        lines.append(f"### {g['gap']} ({g['count']})")
-        lines.append("")
-        lines.append(f"- suggested rule shape: `{g.get('suggested_rule_shape', '')}`")
-        if g.get("by_top_dir"):
-            lines.append(f"- by dir: {g['by_top_dir']}")
-        for s in g.get("samples", [])[:5]:
-            lines.append(f"- e.g. `{s}`")
-        lines.append("")
-
+    if plugin_md:
+        lines += [plugin_md.strip("\n"), "", "---", ""]
+    lines += [
+        "## See Also",
+        "",
+        f"Gaps → {_REVIEW_MD_REF} §Gaps · Rule fitness → {_REVIEW_MD_REF} "
+        "§Rule Fitness · Community review → "
+        f"{_REVIEW_MD_REF} §Community Review",
+    ]
     return "\n".join(lines) + "\n"

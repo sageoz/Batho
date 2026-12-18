@@ -178,11 +178,13 @@ def test_patch_community_rebuild_respects_persisted_metadata(tmp_path: Path):
     reload_config()
 
 
-def test_patch_preserves_llm_community_labels(tmp_path: Path, monkeypatch):
+def test_patch_preserves_agent_community_labels(tmp_path: Path, monkeypatch):
     """ORC-02: rebuild serializes fresh Community rows with empty llm_* —
     carry_forward_labels must re-stamp labels whose card input is unchanged
     (keyed on card_input_hash, not detection-order community_id)."""
-    from batho.modules.graph.community_labels import llm_label_communities
+    from batho.modules.graph.community_labels import (
+        build_community_card, card_input_hash, community_edge_profiles,
+    )
     from batho.modules.storage.arrow_bundle.bundle import (
         BathoBundle, resolve_bundle_dir,
     )
@@ -196,14 +198,13 @@ def test_patch_preserves_llm_community_labels(tmp_path: Path, monkeypatch):
     # raise the card budget so long tmp paths + bsg metadata don't trim
     # top_entities (digest must match the patch-side carry-forward)
     (tmp_path / "batho.yaml").write_text(
-        "community_detection:\n  enabled: true\n"
-        "  llm:\n    enabled: true\n    max_card_tokens: 4000\n",
+        "community_detection:\n  enabled: true\n  domain_grouping: false\n"
+        "  max_card_tokens: 4000\n",
         encoding="utf-8",
     )
     res = run_build(BuildOptions(root=tmp_path, force_full=True))
     assert res.success, res.warnings
 
-    monkeypatch.setenv("BATHO_LLM_API_KEY", "k")
     db = BathoBundle(tmp_path)
     rows = load_communities(db._artifact_dir)
     assert rows, "build wrote no communities"
@@ -212,20 +213,27 @@ def test_patch_preserves_llm_community_labels(tmp_path: Path, monkeypatch):
         db, db.get_run_internal_id(run_uuid), tmp_path
     )
 
-    def fake_labeler(card):
-        # label tokens must be >=3 chars to survive _card_terms — use the
-        # first name segment (alpha_fn -> "alpha")
-        name = ((card.get("top_entities") or [{}])[0].get("name") or "x")
-        name = name.split("_")[0]
-        return {"label": name, "description": "d", "key_terms": [name]}
-
-    stats = llm_label_communities(
-        rows, graph,
-        {"enabled": True, "provider": "mock", "model": "m1",
-         "max_card_tokens": 4000},
-        labeler=fake_labeler,
-    )
-    assert stats["labeled"] >= 1, f"labeling produced nothing: {stats}"
+    # stamp labels exactly the way the agent-driven applier does
+    # (batho communities apply): llm_label + agent provenance + the card
+    # digest carry_forward_labels keys on.
+    edge_profiles = community_edge_profiles(graph, rows)
+    by_id = {r.get("community_id"): r for r in rows}
+    ordered = sorted(rows, key=lambda r: (r.get("level") or 0, r.get("community_id", 0)))
+    stamped = 0
+    for row in ordered:
+        parent = by_id.get(row.get("parent_id"))
+        parent_label = (parent or {}).get("llm_label") or (parent or {}).get("heuristic_label")
+        card = build_community_card(
+            row, graph, parent_label, 4000,
+            edge_profile=edge_profiles.get(row.get("community_id")),
+        )
+        name = ((card.get("top_entities") or [{}])[0].get("name") or "x").split("_")[0]
+        row["llm_label"] = name
+        row["label_source"] = "agent:test"
+        row["label_model"] = "m1"
+        row["label_input_hash"] = card_input_hash(card)
+        stamped += 1
+    assert stamped >= 1
     comm_path = resolve_bundle_dir(tmp_path) / "communities.ipc"
     write_simple_ipc(rows, COMMUNITIES_SCHEMA, comm_path)
 
@@ -239,8 +247,8 @@ def test_patch_preserves_llm_community_labels(tmp_path: Path, monkeypatch):
 
     post = _community_rows(tmp_path)
     assert any(
-        r.get("llm_label") and r.get("label_source") == "llm" for r in post
-    ), f"llm labels wiped by patch rebuild: {post}"
+        r.get("llm_label") and r.get("label_source") == "agent:test" for r in post
+    ), f"agent labels wiped by patch rebuild: {post}"
 
 
 def test_reset_caches_before_graph_build(tmp_path: Path, monkeypatch):
@@ -712,3 +720,141 @@ def test_patch_deleted_file_changelog_keeps_file_path(tmp_path: Path):
     kinds = {r["change_kind"] for r in hist2}
     assert "removed" in kinds and "added" in kinds
     assert len(hist2) > len(hist)
+
+
+def test_patch_creates_agent_layout(tmp_path: Path):
+    """Spec-03 §9: `.batho/agent/{decisions,plugins}/` exists after any
+    patch — recreated best-effort even if removed between runs."""
+    (tmp_path / "a.py").write_text("def fa():\n    return 1\n")
+    assert run_build(BuildOptions(root=tmp_path, force_full=True)).success
+
+    import shutil
+
+    shutil.rmtree(tmp_path / ".batho" / "agent", ignore_errors=True)
+    (tmp_path / "a.py").write_text("def fa():\n    return 2\n")
+    res = run_patch(PatchOptions(root=tmp_path, verbose=False))
+    assert res.success, res.warnings
+    assert (tmp_path / ".batho" / "agent" / "decisions").is_dir()
+    assert (tmp_path / ".batho" / "agent" / "plugins").is_dir()
+
+
+def test_patch_completion_pass_hits_merge_into_plugin_hits(tmp_path: Path, monkeypatch):
+    """cb9d4831d713 (patch half, lockstep with build): completion-pass hits
+    aggregate into plugin_hits; per_rule stays worker-time-only."""
+    from batho.modules.graph.builder.codegraph import CodeGraphIndexer
+    from batho.modules.storage.arrow_bundle import get_bundle
+
+    (tmp_path / "a.py").write_text("def fa():\n    return 1\n")
+    assert run_build(BuildOptions(root=tmp_path, force_full=True)).success
+
+    real_build_graph = CodeGraphIndexer.build_graph
+
+    def _wrapped(self, *args, **kwargs):
+        graph = real_build_graph(self, *args, **kwargs)
+        rules_stats = self.build_stats.setdefault("rules", {})
+        rules_stats.setdefault("rule_stats_payload", {
+            "schema_version": "rule-stats.v1",
+            "rules_fingerprint": "test-fingerprint",
+            "rules_loaded": 1,
+            "rules_loaded_names": ["quarantine-pruned-stubs"],
+            "entities_updated": 0,
+            "rule_hits": {},
+            "plugin_hits": {},
+            "rule_perf": {},
+            "interception_totals": {},
+            "plugin_files": {},
+            "per_rule": [],
+        })
+        self.rule_completion_stats = {
+            "evaluated": 2,
+            "hits": {"quarantine-pruned-stubs": 2},
+            "plugins": {"quarantine-pruned-stubs": "custom_dir:quarantine.yaml"},
+        }
+        return graph
+
+    monkeypatch.setattr(CodeGraphIndexer, "build_graph", _wrapped)
+    (tmp_path / "a.py").write_text("def fa():\n    return 2\n")
+    res = run_patch(PatchOptions(root=tmp_path, verbose=False))
+    assert res.success, res.warnings
+
+    db = get_bundle(tmp_path)
+    rid = db.get_latest_run_id()
+    arts = db.get_run_artifacts(db.get_run_internal_id(rid)) or {}
+    rs = arts.get("rule_stats") or {}
+    assert rs.get("run_kind") == "patch"
+    assert (rs.get("rule_hits") or {}).get("quarantine-pruned-stubs") == 2
+    perf = (rs.get("rule_perf") or {}).get("quarantine-pruned-stubs") or {}
+    assert perf.get("hits") == 2
+    assert perf.get("plugin") == "custom_dir:quarantine.yaml"
+    assert (rs.get("plugin_hits") or {}).get("custom_dir:quarantine.yaml") == 2
+    assert not any(
+        r.get("rule") == "quarantine-pruned-stubs"
+        for r in (rs.get("per_rule") or [])
+    )
+
+
+def test_patch_detection_disabled_clears_stale_communities(tmp_path: Path):
+    """c77c8646a036 (disabled half): a patch run with
+    `community_detection.enabled: false` truncates communities.ipc to an
+    empty table — stale rows from the detection-enabled build cannot
+    masquerade as the current state."""
+    import json as _json
+
+    from batho.core.config.loader import reload_config
+
+    _w(tmp_path, "a.py", "def fa():\n    return 1\n")
+    _w(tmp_path, "b.py", "import a\n\ndef fb():\n    return a.fa()\n")
+    res = run_build(BuildOptions(root=tmp_path, force_full=True))
+    assert res.success, res.warnings
+    rows = _community_rows(tmp_path)
+    assert rows, "fixture produced no communities"
+
+    _w(tmp_path, "batho.yaml", "community_detection:\n  enabled: false\n")
+    reload_config()
+    _w(tmp_path, "a.py", "def fa():\n    return 2\n")
+    pres = run_patch(PatchOptions(root=tmp_path, verbose=False))
+    assert pres.success, pres.warnings
+
+    assert _community_rows(tmp_path) == [], (
+        "detection-disabled patch left stale community rows"
+    )
+    stats_path = tmp_path / ".batho" / "review" / "stats.json"
+    stats = _json.loads(stats_path.read_text(encoding="utf-8"))
+    assert stats.get("communities") == 0
+    reload_config()
+
+
+def test_patch_detection_failure_retains_file_and_zeroes_review(
+    tmp_path: Path, monkeypatch
+):
+    """c77c8646a036 (failure half): a detection exception retains the old
+    communities.ipc (label carry-forward on transient failure) but the
+    review bundle regenerates as zero-state — no fresh stats over stale
+    rows."""
+    import json as _json
+
+    import batho.modules.graph.community as community_mod
+
+    _w(tmp_path, "a.py", "def fa():\n    return 1\n")
+    _w(tmp_path, "b.py", "import a\n\ndef fb():\n    return a.fa()\n")
+    res = run_build(BuildOptions(root=tmp_path, force_full=True))
+    assert res.success, res.warnings
+    rows_before = _community_rows(tmp_path)
+    assert rows_before, "fixture produced no communities"
+
+    def _boom(graph, cfg):
+        raise RuntimeError("simulated detection failure")
+
+    monkeypatch.setattr(community_mod, "detect_communities", _boom)
+    _w(tmp_path, "a.py", "def fa():\n    return 2\n")
+    pres = run_patch(PatchOptions(root=tmp_path, verbose=False))
+    assert pres.success, pres.warnings
+
+    assert _community_rows(tmp_path) == rows_before, (
+        "detection failure must retain the old communities.ipc rows"
+    )
+    stats_path = tmp_path / ".batho" / "review" / "stats.json"
+    stats = _json.loads(stats_path.read_text(encoding="utf-8"))
+    assert stats.get("communities") == 0, (
+        "review bundle presented stale communities as fresh"
+    )

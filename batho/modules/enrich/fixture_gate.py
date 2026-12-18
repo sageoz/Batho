@@ -3,7 +3,9 @@
 Loads a deterministic sample of real entities from the built artifact, applies
 the candidate rules via `apply_rule_plugins(trace=True)`, and verifies each
 rule:
-  - ≥1 intended hit
+  - hit signal: zero hits is a WARNING (sparse-target false-negative mode —
+    strided sampling can miss clustered targets; escalate --entities-sample),
+    not a hard failure
   - selectivity: hits < selectivity% of sampled entities
   - non-empty metadata delta (beyond the bsg.rules stamp)
 Plus: no conflicts against the effective builtin rule set.
@@ -316,8 +318,18 @@ def fixture_gate(
                     "zero hits on sampled entities (core class — covered by golden tests)"
                 )
             else:
-                verdict = "fail"
-                reasons.append("zero hits on sampled entities")
+                # Sparse-target false-negative mode: the evenly-strided
+                # sample can miss a valid rule whose few real targets
+                # cluster off-stride (demonstrated by the repo's own
+                # noise_fixtures.yaml). Zero hits is a warning with an
+                # escalation path, not a hard failure.
+                verdict = "warn"
+                reasons.append(
+                    "zero hits on sampled entities — possibly a sparse-target "
+                    "false negative (strided sampling misses rules whose few "
+                    "targets cluster off-stride); escalate with "
+                    "--entities-sample to confirm"
+                )
         elif hit_pct >= selectivity_pct and not core_class:
             verdict = "fail"
             reasons.append(

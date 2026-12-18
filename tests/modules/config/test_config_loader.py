@@ -257,7 +257,10 @@ class TestMemoryConfig:
             "community_detection:\n"
             "  enabled: true\n"
             "  skip_threshold: 50000\n"
-            "  sample_threshold: 25000\n",
+            "  sample_threshold: 25000\n"
+            "  algorithm: louvain\n"
+            "  seed: 42\n"
+            "  max_cluster_size: 80\n",
             encoding="utf-8",
         )
 
@@ -266,6 +269,17 @@ class TestMemoryConfig:
         assert cfg["community_detection"]["enabled"] is True
         assert cfg["community_detection"]["skip_threshold"] == 50000
         assert cfg["community_detection"]["sample_threshold"] == 25000
+        assert cfg["community_detection"]["algorithm"] == "louvain"
+        assert cfg["community_detection"]["seed"] == 42
+        assert cfg["community_detection"]["max_cluster_size"] == 80
+
+    def test_community_detection_algorithm_rejected(self, tmp_path: Path):
+        """An unknown algorithm value fails fast on contract violation."""
+        from batho.core.config.models import CommunityDetectionConfig
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            CommunityDetectionConfig(algorithm="spectral")
 
     def test_memory_env_overrides(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         """Environment variables override memory config values."""

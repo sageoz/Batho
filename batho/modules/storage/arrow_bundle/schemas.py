@@ -123,6 +123,9 @@ RUN_ARTIFACTS_SCHEMA: pa.Schema = pa.schema([
     pa.field("rule_stats_json", pa.large_utf8(), nullable=True),
     pa.field("enrich_profile_json", pa.large_utf8(), nullable=True),
     pa.field("enrich_score_json", pa.large_utf8(), nullable=True),
+    # Nullable: rows written before this column existed read back as null.
+    pa.field("community_review_json", pa.large_utf8(), nullable=True),
+    pa.field("plugin_report_json", pa.large_utf8(), nullable=True),
     pa.field("created_at", pa.utf8(), nullable=False),
 ])
 
@@ -138,11 +141,15 @@ COMMUNITIES_SCHEMA: pa.Schema = pa.schema([
     # T4: flag means "below community_detection.min_community_entities and
     # unmergeable" (kept as a flagged small community), not "exactly 1 member".
     pa.field("is_singleton", pa.bool_(), nullable=False),
+    # Level-1/Level-2: id of the community this row was merged into. Always
+    # None in deterministic detection output (absorbed small communities
+    # emit no row); populated by the `batho communities apply` applier.
+    pa.field("absorbed_into", pa.int32(), nullable=True),
     pa.field("heuristic_label", pa.utf8(), nullable=True),  # T4
     # T15: hierarchy — nullable adds; missing on old bundles → None/0
     pa.field("parent_id", pa.int32(), nullable=True),
     pa.field("level", pa.int8(), nullable=True),
-    # T16: optional LLM labels — written post-build by `batho communities label`
+    # Optional labels — written post-build by `batho communities apply` (agent decisions)
     pa.field("llm_label", pa.utf8(), nullable=True),
     pa.field("label_source", pa.utf8(), nullable=True),
     pa.field("label_input_hash", pa.utf8(), nullable=True),

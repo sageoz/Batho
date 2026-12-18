@@ -2,8 +2,18 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+from unittest.mock import MagicMock
+
 from batho.modules.graph.community import Community
-from batho.modules.graph.community_labels import _clean_name, label_communities
+from batho.modules.graph.community_labels import (
+    _clean_name,
+    build_community_card,
+    card_input_hash,
+    display_path,
+    label_communities,
+)
 
 
 class _Ent:
@@ -195,3 +205,74 @@ def test_degenerate_separator_affix_labels_via_fallback():
     # 'first'/'second' share no c-TF-IDF term → hub-name fallback names
     # the community after the highest-degree member.
     assert "first" in labels[0].lower() or labels[0].startswith("Community")
+
+
+# ----------------------------------------------------------------------
+# 74b331ff58a9: card machine-independence — root-strip before truncation
+# ----------------------------------------------------------------------
+
+
+def _stub_graph():
+    g = MagicMock()
+    g.entities = {}
+    g.relationships = []
+    g.degree_by_endpoint = lambda eid: 0
+    return g
+
+
+def _card_row(root: str) -> dict:
+    """Same community under different checkout roots — absolute
+    file_paths, including the shallow dir (`<root>/batho/core`, 2
+    repo-relative segments) that leaked the checkout name pre-fix."""
+    return {
+        "community_id": 0,
+        "level": 0,
+        "entity_count": 3,
+        "file_count": 3,
+        "file_paths": [
+            f"{root}/batho/core/a.py",
+            f"{root}/batho/core/b.py",
+            f"{root}/batho/modules/graph/c.py",
+        ],
+        "member_entity_ids": ["e1", "e2", "e3"],
+        "heuristic_label": "Core",
+    }
+
+
+class TestCardMachineIndependence:
+    def test_card_and_hash_byte_identical_across_checkout_roots(self, monkeypatch):
+        from batho.core.config import loader
+
+        cards, hashes = [], []
+        for root in ("/Users/alice/batho-v1.1.0", "/home/ci/work/batho"):
+            monkeypatch.setattr(
+                loader, "get_active_root", lambda root=root: Path(root)
+            )
+            card = build_community_card(_card_row(root), _stub_graph())
+            cards.append(card)
+            hashes.append(card_input_hash(card))
+        assert cards[0] == cards[1], f"cards diverge across roots: {cards}"
+        assert hashes[0] == hashes[1], "card_input_hash must be root-independent"
+        assert cards[0]["dominant_dirs"] == [
+            "batho/core",  # shallow dir — pre-fix kept the checkout name
+            "batho/modules/graph",
+        ]
+        blob = json.dumps(cards[0])
+        assert "batho-v1.1.0" not in blob and "/Users" not in blob
+
+    def test_display_path_normalization(self, monkeypatch):
+        from batho.core.config import loader
+
+        monkeypatch.setattr(
+            loader, "get_active_root", lambda: Path("/Users/alice/repo")
+        )
+        # absolute under root → relative, then tail-truncated
+        assert display_path("/Users/alice/repo/batho/core") == "batho/core"
+        assert (
+            display_path("/Users/alice/repo/a/b/c/d.py") == "b/c/d.py"
+        )
+        # outside root → graceful fallback: keep form, tail-truncate only
+        assert display_path("/var/external/libs/x.py") == "external/libs/x.py"
+        # already-relative → unchanged (up to tail truncation)
+        assert display_path("src/auth.py") == "src/auth.py"
+        assert display_path("") == ""

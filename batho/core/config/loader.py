@@ -108,14 +108,55 @@ def _safe_set_nested(d: dict[str, Any], keys: list[str], val: Any) -> None:
     curr[keys[-1]] = val
 
 
+def global_config_path() -> Path:
+    """User-level config layer (CF-1): ``$BATHO_CONFIG`` or the XDG default."""
+    override = os.getenv("BATHO_CONFIG")
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".config" / "batho" / "batho.yaml"
+
+
+def _load_global_config() -> dict[str, Any]:
+    """Load the global user config layer. Absent file = no-op (model
+    defaults apply); the loader never creates it implicitly. Parse/read
+    errors fail loudly — a silently-ignored global file would degrade
+    safety settings the user believes are active (CF-1)."""
+    path = global_config_path()
+    if not path.exists():
+        return {}
+    try:
+        return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        raise RuntimeError(
+            f"Failed to parse global configuration file {path}: {exc}"
+        ) from exc
+    except OSError as exc:
+        raise RuntimeError(
+            f"Failed to read global configuration file {path}: {exc}"
+        ) from exc
+
+
 def get_config_with_root(root_dir: Path, auto_create: bool = False) -> dict[str, Any]:
     """Return validated config as a plain dict, loading batho.yaml from root_dir.
+
+    Resolution chain (CF-1): built-in model defaults ← global user config
+    (``~/.config/batho/batho.yaml`` / ``$BATHO_CONFIG``) ← repo
+    ``batho.yaml`` ← ``BATHO_*`` env overrides. Deep merge at every layer.
 
     If batho.yaml does not exist and auto_create is True, it is created with
     default configuration options. Otherwise, the default config is returned
     without writing to disk.
     """
     base_cfg: dict[str, Any] = Config().model_dump()
+
+    global_cfg = _load_global_config()
+    if global_cfg:
+        base_cfg = _merge_config(base_cfg, global_cfg)
+    global_refinement = (
+        global_cfg.get("refinement_loop")
+        if isinstance(global_cfg.get("refinement_loop"), dict)
+        else {}
+    )
 
     cfg_path = root_dir / "batho.yaml"
 
@@ -468,24 +509,13 @@ def get_config_with_root(root_dir: Path, auto_create: bool = False) -> dict[str,
     _safe_set_nested(
         base_cfg,
         ["community_detection", "domain_grouping"],
-        _env_bool("BATHO_COMMUNITY_DOMAIN_GROUPING", _safe_get_nested(base_cfg, ["community_detection", "domain_grouping"], False)),
+        _env_bool("BATHO_COMMUNITY_DOMAIN_GROUPING", _safe_get_nested(base_cfg, ["community_detection", "domain_grouping"], True)),
     )
-    # T16: optional LLM community labeling (off by default)
+    # Community card token budget (review bundle + carry-forward evidence surface)
     _safe_set_nested(
         base_cfg,
-        ["community_detection", "llm", "enabled"],
-        _env_bool("BATHO_COMMUNITY_LLM_ENABLED", _safe_get_nested(base_cfg, ["community_detection", "llm", "enabled"], False)),
-    )
-    env_llm_provider = os.getenv("BATHO_COMMUNITY_LLM_PROVIDER")
-    if env_llm_provider:
-        _safe_set_nested(base_cfg, ["community_detection", "llm", "provider"], env_llm_provider)
-    env_llm_model = os.getenv("BATHO_COMMUNITY_LLM_MODEL")
-    if env_llm_model:
-        _safe_set_nested(base_cfg, ["community_detection", "llm", "model"], env_llm_model)
-    _safe_set_nested(
-        base_cfg,
-        ["community_detection", "llm", "max_card_tokens"],
-        _env_int("BATHO_COMMUNITY_LLM_MAX_CARD_TOKENS", _safe_get_nested(base_cfg, ["community_detection", "llm", "max_card_tokens"], 200)),
+        ["community_detection", "max_card_tokens"],
+        _env_int("BATHO_COMMUNITY_MAX_CARD_TOKENS", _safe_get_nested(base_cfg, ["community_detection", "max_card_tokens"], 200)),
     )
 
     # MCP overrides
@@ -567,6 +597,47 @@ def get_config_with_root(root_dir: Path, auto_create: bool = False) -> dict[str,
         ["bsg", "bidirectional", "storage_view"],
         _env_bool("BATHO_BSG_BIDIRECTIONAL_STORAGE_VIEW", _safe_get_nested(base_cfg, ["bsg", "bidirectional", "storage_view"], False)),
     )
+
+    # Refinement-loop env overrides (session-level, highest — CF-1).
+    env_refine_mode = _env("BATHO_REFINEMENT_MODE")
+    if env_refine_mode is not None:
+        if env_refine_mode in ("shadow", "apply"):
+            _safe_set_nested(base_cfg, ["refinement_loop", "mode"], env_refine_mode)
+        else:
+            # Invalid env value must not reach Pydantic validation (same
+            # posture as the graph-backend env guard above).
+            _get_logger().warning(
+                "invalid_refinement_mode_env_ignored",
+                value=env_refine_mode,
+                valid=["shadow", "apply"],
+            )
+    env_refine_unattended = os.getenv("BATHO_REFINEMENT_UNATTENDED")
+    if env_refine_unattended is not None:
+        _safe_set_nested(
+            base_cfg,
+            ["refinement_loop", "unattended_enabled"],
+            env_refine_unattended.lower() in {"1", "true", "yes", "on"},
+        )
+
+    # CF-3 safety guard: ``mode``/``unattended_enabled`` may be narrowed by
+    # any layer but widened only by env. Repo files arrive from checkouts —
+    # the least-trusted layer — so a repo cannot re-enable unattended
+    # mutation a user's global config disabled. Effective mode = strictest
+    # of (global, repo) when env did not set it; unattended = AND of both.
+    if env_refine_mode is None:
+        repo_mode = _safe_get_nested(base_cfg, ["refinement_loop", "mode"], "shadow")
+        if global_refinement.get("mode") == "shadow" or repo_mode == "shadow":
+            _safe_set_nested(base_cfg, ["refinement_loop", "mode"], "shadow")
+    if env_refine_unattended is None:
+        repo_unattended = _safe_get_nested(
+            base_cfg, ["refinement_loop", "unattended_enabled"], False
+        )
+        if global_refinement.get("unattended_enabled") is False or (
+            repo_unattended is False
+        ):
+            _safe_set_nested(
+                base_cfg, ["refinement_loop", "unattended_enabled"], False
+            )
 
     try:
         cfg = Config.model_validate(base_cfg)

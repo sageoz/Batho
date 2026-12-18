@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import gc
 import json
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -133,11 +134,99 @@ class BuildResult:
 # ---------------------------------------------------------------------------
 
 
+def _run_rule_completion_pass(
+    graph: Any,
+    cfg: dict[str, Any],
+    root: Path,
+    stub_meta_channel: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Compatibility wrapper over
+    ``batho.modules.graph.rule_completion.run_rule_completion_pass`` — loads
+    effective rules from ``cfg`` then delegates. Production builds no longer
+    call this: the pass runs inside ``build_graph`` pre-compact (post-compact
+    Arrow is read-only; post-hoc evaluation raised on every write-back and
+    per-file isolation swallowed it — hits counted, stamps lost). Retained
+    for tests and direct embedders working with mutable graphs.
+    """
+    empty = {"evaluated": 0, "hits": {}, "plugins": {}}
+    try:
+        rules_cfg = cfg.get("rules", {})
+        if hasattr(rules_cfg, "model_dump"):
+            rules_cfg = rules_cfg.model_dump()
+        if not rules_cfg.get("enabled", False):
+            return empty
+        from batho_plugin.rule_engine import (
+            effective_rules_config,
+            load_effective_rules,
+        )
+        from batho.modules.graph.rule_completion import run_rule_completion_pass
+
+        all_rules, _stats = load_effective_rules(effective_rules_config(cfg), root)
+        return run_rule_completion_pass(graph, all_rules, root, stub_meta_channel)
+    except Exception as exc:
+        LOGGER.warning("rule_completion_pass_skipped", error=str(exc))
+        return empty
+
+
 def _generate_run_id() -> str:
     """Generate a unique run ID (timestamp + short uuid)."""
     ts = int(time.time())
     short = uuid.uuid4().hex[:8]
     return f"build_{ts}_{short}"
+
+
+def _ensure_agent_layout_best_effort(root: Path) -> None:
+    """Spec-03 §9: `.batho/agent/{decisions,plugins}/` exists after any
+    build/patch/apply. Best-effort — layout init failure degrades to a
+    warning, never fails the run (enrichment degradation posture)."""
+    try:
+        from batho.modules.agent_layer import ensure_agent_layout
+
+        ensure_agent_layout(root)
+    except Exception as exc:
+        LOGGER.warning("agent_layout_init_failed", error=str(exc))
+
+
+def _clear_communities_ipc(bundle_dir: Path, db: Any) -> None:
+    """Community detection disabled — truncate communities.ipc to an empty
+    table via tmp+rename so downstream consumers observe the true
+    zero-community state instead of rows from an earlier detection-enabled
+    run. Best-effort: a clear failure logs and leaves the old file in
+    place."""
+    final_path = bundle_dir / "communities.ipc"
+    if not final_path.exists():
+        return
+    try:
+        from batho.modules.storage.arrow_bundle.schemas import COMMUNITIES_SCHEMA
+        from batho.modules.storage.arrow_bundle.writer import write_simple_ipc
+
+        tmp_path = bundle_dir / "communities.disabled.tmp.ipc"
+        write_simple_ipc([], COMMUNITIES_SCHEMA, tmp_path)
+        tmp_path.replace(final_path)
+        db.register_simple_file("communities", final_path.name)
+        LOGGER.info(
+            "communities_cleared_detection_disabled", path=str(final_path)
+        )
+    except Exception as exc:
+        LOGGER.warning("communities_clear_failed", error=str(exc))
+
+
+def _stale_community_review_payload(db: Any, root: Path) -> dict | None:
+    """Detection failed this run — communities.ipc is retained for label
+    carry-forward, but its rows are stale. Rewrite the review bundle from an
+    empty row set so freshly-written stats never present stale rows as
+    current; .batho/review/review.md renders the zero-community state. None
+    on failure — review.md then renders its clearly-marked unavailable
+    stub."""
+    try:
+        from batho.modules.enrich.community_review import (
+            build_community_review_bundle,
+        )
+
+        return build_community_review_bundle(root, db=db, rows=[])
+    except Exception as exc:
+        LOGGER.warning("community_review_stale_override_failed", error=str(exc))
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -171,12 +260,36 @@ def _estimate_batch_size_bytes(batch_item: dict) -> int:
         return size
 
 
+def _apply_no_plugins_env(no_plugins: bool) -> None:
+    """``--no-plugins`` must unload the rule engine too, not just the plugin
+    host: ``rules.custom_rules_dir`` and the builtin packs load through
+    ``load_effective_rules``, which reads ``rules.*`` config independently in
+    this process and in every spawn worker — the ``no_plugins`` flag never
+    reached it, so a "no-plugins" build still ran 200+ rules.
+
+    ``BATHO_RULES_ENABLED`` is honored by the config loader at construction
+    time and inherited by spawned workers via the environment, so setting it
+    here — before any config consumer runs — disables rule enrichment
+    everywhere. An explicit ``BATHO_RULES_ENABLED`` in the environment wins.
+    """
+    if not no_plugins:
+        return
+    if "BATHO_RULES_ENABLED" not in os.environ:
+        os.environ["BATHO_RULES_ENABLED"] = "false"
+    LOGGER.warning(
+        "build_no_plugins_rules_disabled",
+        detail="rule engine unloaded (rules.enabled=false via "
+        "BATHO_RULES_ENABLED); bsg.* rule enrichment absent",
+    )
+
+
 def run_build(options: BuildOptions) -> BuildResult:
     """Execute a full index build for a working directory.
 
     If the database already exists and force_full is False, returns early
     with success=True and a warning indicating patch should be used.
     """
+    _apply_no_plugins_env(options.no_plugins)
     from batho.modules.storage.arrow_bundle import resolve_bundle_dir, BathoBundle
     t0 = time.monotonic()
     root = options.root.resolve()
@@ -535,6 +648,11 @@ def run_build(options: BuildOptions) -> BuildResult:
 
                     # --- Community Detection ---
                     community_cfg = cfg.get("community_detection", {})
+                    # Stale-marker: set when detection failed but a prior
+                    # communities.ipc survived — the review bundle must not
+                    # regenerate fresh stats over stale rows (zero-state
+                    # override at the enrich collect below).
+                    communities_stale = False
                     if community_cfg.get("enabled", True):
                         ph_graph = progress_engine.open_phase("graph", unit="communities")
                         try:
@@ -558,7 +676,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                                     if final_comm_path.exists() else []
                                 )
                                 _max_card = int(
-                                    (community_cfg.get("llm") or {}).get("max_card_tokens", 200)
+                                    community_cfg.get("max_card_tokens", 200)
                                 )
                                 _carried = carry_forward_labels(
                                     comm_rows, _prev_rows, graph, _max_card
@@ -567,6 +685,15 @@ def run_build(options: BuildOptions) -> BuildResult:
                                     LOGGER.info("community_labels_carried", carried=_carried)
                             except Exception as exc:
                                 LOGGER.warning("community_labels_carry_failed", error=str(exc))
+
+                            # Spec-03: replay the agent refinement journal —
+                            # merges/splits/labels survive rebuilds by
+                            # membership-digest matching, per-community.
+                            try:
+                                from batho.modules.graph.community_replay import replay_from_journal
+                                replay_from_journal(comm_rows, bundle_dir, community_cfg, graph)
+                            except Exception as exc:
+                                LOGGER.warning("refinement_replay_wiring_failed", error=str(exc))
 
                             comm_path = bundle_dir / "communities.tmp.ipc"
                             write_simple_ipc(comm_rows, COMMUNITIES_SCHEMA, comm_path)
@@ -580,7 +707,25 @@ def run_build(options: BuildOptions) -> BuildResult:
                             )
                         except Exception as exc:
                             LOGGER.warning("community_detection_failed", error=str(exc))
+                            # Keep the old file — it is valuable for label
+                            # carry-forward on transient failure — but name
+                            # the staleness: the review bundle must not
+                            # present those rows as fresh.
+                            communities_stale = (
+                                bundle_dir / "communities.ipc"
+                            ).exists()
+                            if communities_stale:
+                                LOGGER.warning(
+                                    "communities_ipc_stale",
+                                    path=str(bundle_dir / "communities.ipc"),
+                                    reason="community_detection_failed",
+                                )
                         ph_graph.close()
+                    else:
+                        # Detection disabled: clear rows from an earlier
+                        # detection-enabled run so downstream observes the
+                        # true zero-community state.
+                        _clear_communities_ipc(bundle_dir, db)
 
                     # Bidirectional rules pass removed to avoid main-thread loading latency
                     bidi_stats = None
@@ -646,6 +791,13 @@ def run_build(options: BuildOptions) -> BuildResult:
                     # store_files: all files that need Arrow scratch accumulation (includes precompiled)
                     store_files = all_file_paths
 
+                    # Post-extraction rule completion pass runs inside
+                    # build_graph pre-compact (post-compact Arrow is read-only
+                    # — evaluating here raised on every write-back and the
+                    # per-file isolation swallowed it: hits counted, stamps
+                    # silently lost). Stats read from the indexer at the
+                    # telemetry merge below.
+
                     # Append synthesized module entities (minted during
                     # _register_module_entities, post-extraction) to their
                     # files' agent views. Precompiled worker blobs were written
@@ -672,6 +824,11 @@ def run_build(options: BuildOptions) -> BuildResult:
                                 "fqn": _ent.fqn,
                                 "signature": _ent.signature,
                                 "is_exported": False,
+                                # Rule stamps (bsg.*) + extraction keys — the
+                                # writer projection bounds what persists; a
+                                # bare dict here silently dropped every rule
+                                # hit on module entities.
+                                "metadata": dict(_ent.metadata or {}),
                             }]},
                             "storage_delta_data": {"entities": []},
                             "relationships_data": [],
@@ -815,6 +972,11 @@ def run_build(options: BuildOptions) -> BuildResult:
                                     "end_line": e_dict.get("end_line"),
                                     "signature": e_dict.get("signature"),
                                     "content_hash": e.content_hash if hasattr(e, "content_hash") else e_dict.get("content_hash", ""),
+                                    # metadata carries rule stamps (bsg.*) —
+                                    # dropping it here silently undid worker
+                                    # rule evaluation for legacy-path files
+                                    # (writer projection bounds what persists).
+                                    "metadata": e_dict.get("metadata"),
                                 })
 
                             delta_entities = []
@@ -1024,12 +1186,73 @@ def run_build(options: BuildOptions) -> BuildResult:
 
                     # T05: rule-stats.v1 payload — per-rule telemetry for
                     # longitudinal fitness scoring; null when rules disabled.
+                    _completion_result = (
+                        getattr(indexer, "rule_completion_stats", None)
+                        if indexer is not None else None
+                    )
                     _rules_section = bsg_build_stats.get("rules") or {}
                     _rule_stats_payload = _rules_section.get("rule_stats_payload")
                     if _rule_stats_payload:
                         _rule_stats_payload = {
                             **_rule_stats_payload, "run_kind": "build"
                         }
+                        # Merge completion-pass hits: entities stamped by the
+                        # post-extraction pass are invisible to worker
+                        # telemetry — without this, rules hitting primarily
+                        # through the completion pass (post-pass-key rules,
+                        # noise rules on module entities) show phantom
+                        # zero-hit fitness at build. plugin_hits is defined
+                        # as the per-rule hit sum, so completion hits must
+                        # aggregate into it too — otherwise the payload is
+                        # internally inconsistent (rule present in rule_hits,
+                        # its plugin absent from plugin_hits). per_rule
+                        # remains worker-time-only by contract: completion-
+                        # pass-only rules get no per_rule row, their hits
+                        # visible via rule_hits / rule_perf / plugin_hits.
+                        _cp_hits = (_completion_result or {}).get("hits") or {}
+                        if _cp_hits:
+                            _cp_plugins = (_completion_result or {}).get("plugins") or {}
+                            _merged_rule_hits = dict(
+                                _rule_stats_payload.get("rule_hits") or {}
+                            )
+                            _merged_perf = {
+                                k: dict(v)
+                                for k, v in (
+                                    _rule_stats_payload.get("rule_perf") or {}
+                                ).items()
+                            }
+                            _merged_plugin_hits = dict(
+                                _rule_stats_payload.get("plugin_hits") or {}
+                            )
+                            for _rn, _cnt in _cp_hits.items():
+                                _merged_rule_hits[_rn] = (
+                                    _merged_rule_hits.get(_rn, 0) + _cnt
+                                )
+                                _row = _merged_perf.setdefault(
+                                    _rn,
+                                    {
+                                        "plugin": _cp_plugins.get(_rn, ""),
+                                        "hits": 0,
+                                        "match_calls": 0,
+                                        "total_ns": 0,
+                                        "avg_ns": 0,
+                                    },
+                                )
+                                if not _row.get("plugin"):
+                                    _row["plugin"] = _cp_plugins.get(_rn, "")
+                                _row["hits"] = int(_row.get("hits") or 0) + _cnt
+                                _cp_plugin_id = _cp_plugins.get(_rn, "")
+                                if _cp_plugin_id:
+                                    _merged_plugin_hits[_cp_plugin_id] = (
+                                        _merged_plugin_hits.get(_cp_plugin_id, 0)
+                                        + _cnt
+                                    )
+                            _rule_stats_payload = {
+                                **_rule_stats_payload,
+                                "rule_hits": _merged_rule_hits,
+                                "rule_perf": _merged_perf,
+                                "plugin_hits": _merged_plugin_hits,
+                            }
 
                     # enrich_profile + enrich_score — gap report + rule fitness
                     # written into the same run-artifacts row (best-effort).
@@ -1044,7 +1267,23 @@ def run_build(options: BuildOptions) -> BuildResult:
                             "total_entities"
                         ),
                     )
+                    # Stale communities.ipc (detection failed) must not
+                    # masquerade as fresh review stats — rewrite the bundle
+                    # as zero-state so consumers see the honest "no current
+                    # communities" view.
+                    if communities_stale:
+                        _enrich["community_review"] = (
+                            _stale_community_review_payload(db, root)
+                        )
 
+                    # Persisted as a run artifact so `plugins apply` (which
+                    # runs no hook plugins itself) can re-render the same
+                    # Plugins section instead of silently dropping it.
+                    _plugin_report = (
+                        _plugin_report_payload(plugin_host, telemetry)
+                        if plugin_host is not None
+                        else None
+                    )
                     db.finalize_run_artifacts(
                         run_internal_id,
                         artifacts={
@@ -1055,6 +1294,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                             "artifact_payload": metrics["artifact_payload"],
                             "delta_stats": None,
                             "rule_stats": _rule_stats_payload,
+                            "plugin_report": _plugin_report,
                             **_enrich,
                         },
                         blob_config=artifact_blobs_cfg,
@@ -1063,13 +1303,14 @@ def run_build(options: BuildOptions) -> BuildResult:
                         root,
                         profile=_enrich.get("enrich_profile"),
                         score=_enrich.get("enrich_score"),
+                        community_review=_enrich.get("community_review"),
                         context_overview=metrics.get("context_overview"),
-                        plugin_report=(
-                            _plugin_report_payload(plugin_host, telemetry)
-                            if plugin_host is not None
-                            else None
-                        ),
+                        plugin_report=_plugin_report,
+                        refinement_score=_enrich.get("refinement_score"),
                     )
+                    # Spec-03 §9: `.batho/agent/{decisions,plugins}/` exists
+                    # after any build — best-effort, never fails the run.
+                    _ensure_agent_layout_best_effort(root)
                     LOGGER.info(
                         "build_complete",
                         run_id=run_id,

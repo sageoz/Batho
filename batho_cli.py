@@ -33,6 +33,7 @@ def _build_parser() -> argparse.ArgumentParser:
     from batho.cli.install import register_install_parser
     from batho.cli.plugins import register_doctor_parser, register_plugins_parser
     from batho.cli.communities import register_communities_parser
+    from batho.cli.refine import register_refine_parser
 
     register_build_parser(subparsers)
     register_patch_parser(subparsers)
@@ -46,6 +47,7 @@ def _build_parser() -> argparse.ArgumentParser:
     register_plugins_parser(subparsers)
     register_doctor_parser(subparsers)
     register_communities_parser(subparsers)
+    register_refine_parser(subparsers)
 
     return parser
 

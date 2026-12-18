@@ -37,7 +37,7 @@ class PluginTelemetry:
             self._errors[key] = self._errors.get(key, 0) + 1
 
     def snapshot(self) -> dict[str, Any]:
-        """Deterministic stats payload for run_artifacts / score.md."""
+        """Deterministic stats payload for run_artifacts / review.md."""
         plugins: dict[str, dict[str, int]] = {}
         for key in sorted(self._calls):
             plugin_id, stage = key.split("@", 1)

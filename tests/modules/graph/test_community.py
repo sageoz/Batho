@@ -64,7 +64,7 @@ def test_sample_graph_by_files_keeps_whole_files_under_threshold():
 def test_detect_communities_disabled_by_config():
     """When enabled is False, detect_communities returns an empty list."""
     graph = _make_graph({"a.py": ["a1"]}, [])
-    result = detect_communities(graph, {"enabled": False})
+    result = detect_communities(graph, {"domain_grouping": False, "enabled": False})
     assert result == []
 
 
@@ -72,7 +72,7 @@ def test_detect_communities_skips_above_threshold():
     """Graphs with more entities than skip_threshold should not run community detection."""
     files = {f"f{i}.py": [f"e{i}"] for i in range(10)}
     graph = _make_graph(files, [])
-    result = detect_communities(graph, {"skip_threshold": 5, "sample_threshold": 2})
+    result = detect_communities(graph, {"domain_grouping": False, "skip_threshold": 5, "sample_threshold": 2})
     assert result == []
 
 
@@ -99,7 +99,7 @@ def test_detect_communities_samples_between_thresholds(monkeypatch):
     # Mock out networkx so the test does not depend on optional deps
     monkeypatch.setitem(__import__("sys").modules, "networkx", MagicMock())
 
-    detect_communities(graph, {"skip_threshold": 10, "sample_threshold": 2})
+    detect_communities(graph, {"domain_grouping": False, "skip_threshold": 10, "sample_threshold": 2})
     assert called["sampled"]
 
 
@@ -120,7 +120,7 @@ def test_sampled_path_scans_relationships_once():
 
     graph.relationships = _CountingRels(graph.relationships)
 
-    detect_communities(graph, {"skip_threshold": 100, "sample_threshold": 3})
+    detect_communities(graph, {"domain_grouping": False, "skip_threshold": 100, "sample_threshold": 3})
 
     assert graph.relationships.iter_count == 1
 
@@ -132,7 +132,7 @@ def test_sampled_path_drops_stub_edges():
     rels = [("a1", "unresolved:x"), ("a1", "a2")]
     graph = _make_graph(files, rels)
     communities = detect_communities(
-        graph, {"skip_threshold": 100, "sample_threshold": 3}
+        graph, {"domain_grouping": False, "skip_threshold": 100, "sample_threshold": 3}
     )
     all_members = {e for c in communities for e in c.member_entity_ids}
     assert "unresolved:x" not in all_members
@@ -150,7 +150,7 @@ def test_annotation_edges_excluded_from_clustering_input():
         ("a1", "b1", RelationshipType.RATIONALE_FOR),
     ]
     graph = _make_graph(files, rels)
-    communities = detect_communities(graph, {"skip_threshold": 1000, "sample_threshold": 1000})
+    communities = detect_communities(graph, {"domain_grouping": False, "skip_threshold": 1000, "sample_threshold": 1000})
     for comm in communities:
         members = set(comm.member_entity_ids)
         # the annotation bridge must not merge the two structural pairs
@@ -158,9 +158,15 @@ def test_annotation_edges_excluded_from_clustering_input():
 
 
 def test_annotation_only_graph_yields_no_communities():
+    """RATIONALE_FOR must not shape clustering. Post-6cd12f7be244 the coverage
+    invariant still materializes the isolates as singleton rows (no
+    multi-member community may form from an annotation bridge)."""
     files = {"a.py": ["a1"], "b.py": ["b1"]}
     graph = _make_graph(files, [("a1", "b1", RelationshipType.RATIONALE_FOR)])
-    assert detect_communities(graph, {}) == []
+    communities = detect_communities(graph, {"domain_grouping": False, })
+    assert communities, "coverage invariant: isolates materialize as singleton rows"
+    assert all(c.is_singleton for c in communities)
+    assert all(len(c.member_entity_ids) == 1 for c in communities)
 
 
 def test_sample_graph_drops_annotation_edges():
@@ -181,18 +187,27 @@ def test_sample_graph_drops_annotation_edges():
 
 
 def test_zero_weight_edges_excluded_from_input():
-    """CONTAINS (default weight 0) must not create clustering edges."""
+    """CONTAINS (default weight 0) must not create clustering edges: no
+    multi-member community may form from a zero-weight kind. Post-6cd12f7be244
+    the coverage invariant still materializes each isolate as a singleton
+    row (previously the partition returned None and dropped them)."""
     files = {"a.py": ["a1"], "b.py": ["b1"]}
     graph = _make_graph(files, [("a1", "b1", RelationshipType.CONTAINS)])
-    assert detect_communities(graph, {}) == []
+    communities = detect_communities(graph, {"domain_grouping": False, })
+    assert communities, "coverage invariant: isolates materialize as singleton rows"
+    assert all(len(c.member_entity_ids) == 1 and c.is_singleton for c in communities)
 
 
 def test_weight_override_excludes_kind():
-    """Config edge_weights can zero out an otherwise-structural kind."""
+    """Config edge_weights can zero out an otherwise-structural kind: no
+    clustering structure forms. Post-6cd12f7be244 the coverage invariant
+    still materializes the isolates as singleton rows."""
     files = {"a.py": ["a1"], "b.py": ["b1"]}
     graph = _make_graph(files, [("a1", "b1", RelationshipType.CALLS)])
-    cfg = {"edge_weights": {"CALLS": 0.0}}
-    assert detect_communities(graph, cfg) == []
+    cfg = {"edge_weights": {"CALLS": 0.0}, "domain_grouping": False}
+    communities = detect_communities(graph, cfg)
+    assert communities, "coverage invariant: isolates materialize as singleton rows"
+    assert all(len(c.member_entity_ids) == 1 and c.is_singleton for c in communities)
 
 
 def test_isolate_attached_to_file_community():
@@ -203,20 +218,25 @@ def test_isolate_attached_to_file_community():
         ("b1", "b2", RelationshipType.CALLS),
     ]
     graph = _make_graph(files, rels)
-    communities = detect_communities(graph, {"min_community_entities": 2})
+    communities = detect_communities(graph, {"domain_grouping": False, "min_community_entities": 2})
     members = [set(c.member_entity_ids) for c in communities]
     assert any("i1" in m for m in members)
     # i1 attaches to the community that owns the rest of x.py
     assert any({"a1", "a2", "i1"} <= m for m in members)
 
 
-def test_unattached_isolate_stays_out():
-    """An isolate in a file with no clustered members stays unattached."""
+def test_unattached_isolate_materializes_as_singleton():
+    """An isolate in a file with no clustered members can no longer vanish:
+    6cd12f7be244's coverage invariant materializes it as its own singleton
+    row when file/dir majority attachment fails (previously it was silently
+    dropped from every community)."""
     files = {"x.py": ["a1", "a2"], "solo.py": ["i9"]}
     graph = _make_graph(files, [("a1", "a2", RelationshipType.CALLS)])
-    communities = detect_communities(graph, {"min_community_entities": 2})
-    all_members = {e for c in communities for e in c.member_entity_ids}
-    assert "i9" not in all_members
+    communities = detect_communities(graph, {"domain_grouping": False, "min_community_entities": 2})
+    rows = {tuple(sorted(c.member_entity_ids)): c for c in communities}
+    assert ("i9",) in rows
+    assert rows[("i9",)].is_singleton
+    assert {e for c in communities for e in c.member_entity_ids} == {"a1", "a2", "i9"}
 
 
 def test_superhub_dropped_and_reattached():
@@ -234,7 +254,7 @@ def test_superhub_dropped_and_reattached():
     graph = _make_graph(files, rels)
     communities = detect_communities(
         graph,
-        {"min_community_entities": 2, "superhub_degree_percentile": 50},
+        {"domain_grouping": False, "min_community_entities": 2, "superhub_degree_percentile": 50},
     )
     members = [set(c.member_entity_ids) for c in communities]
     assert len(members) == 2
@@ -251,7 +271,7 @@ def test_small_community_merges_into_strongest_neighbor():
         ("a1", "b1", RelationshipType.CALLS),
     ]
     graph = _make_graph(files, rels)
-    communities = detect_communities(graph, {"min_community_entities": 3})
+    communities = detect_communities(graph, {"domain_grouping": False, "min_community_entities": 3})
     merged = [set(c.member_entity_ids) for c in communities]
     # the 2-node community merges into the 3-node one via a1-b1
     assert len(merged) == 1
@@ -266,18 +286,22 @@ def test_unmergeable_small_community_flagged_singleton():
         ("b2", "b3", RelationshipType.CALLS),
     ]
     graph = _make_graph(files, rels)
-    communities = detect_communities(graph, {"min_community_entities": 3})
+    communities = detect_communities(graph, {"domain_grouping": False, "min_community_entities": 3})
     singletons = [c for c in communities if c.is_singleton]
     assert len(singletons) == 1
     assert set(singletons[0].member_entity_ids) == {"a1", "a2"}
 
 
-def _naive_merge_reference(
-    split_sets: list[set[str]], pair_weight: dict[tuple[str, str], float],
+def _naive_absorb_reference(
+    split_sets: list[set[str]],
+    pair_weight: dict[tuple[str, str], float],
     min_size: int,
+    file_of: dict[str, str],
 ) -> list[set[str]]:
-    """Pre-fix O(S×F×E) merge semantics, kept as the equivalence oracle for
-    the indexed implementation (issue bed09fd99815)."""
+    """Level-1 v2 absorption semantics as a naive O(S²×E) oracle: every leaf
+    starts active, smallest-first relative-density absorption over ALL
+    active targets (chaining upward), then file- then dir-majority
+    fallback. The indexed implementation must match this exactly."""
 
     def shared(a: set[str], b: set[str]) -> float:
         return sum(
@@ -286,27 +310,77 @@ def _naive_merge_reference(
             if (x in a and y in b) or (x in b and y in a)
         )
 
-    large = [c for c in split_sets if len(c) >= min_size]
-    small = sorted((c for c in split_sets if len(c) < min_size), key=len)
-    final = [set(c) for c in large]
-    singles: list[set[str]] = []
-    for comm in small:
-        best_idx, best_w = -1, 0.0
-        for i, target in enumerate(final):
-            w = shared(comm, target)
-            if w > best_w:
-                best_w, best_idx = w, i
-        if best_idx >= 0:
-            final[best_idx] |= comm
-        else:
-            singles.append(comm)
-    final.extend(singles)
-    return final
+    final = [set(c) for c in split_sets]
+    active = set(range(len(final)))
+    member_of: dict[str, int] = {}
+    for i, s in enumerate(final):
+        for e in s:
+            member_of[e] = i
+    file_members: dict[str, list[str]] = {}
+    dir_members: dict[str, list[str]] = {}
+    for e, f in file_of.items():
+        file_members.setdefault(f, []).append(e)
+        dir_members.setdefault(f.rsplit("/", 1)[0], []).append(e)
+
+    def majority(candidates: list[str], self_idx: int) -> int | None:
+        counts: dict[int, int] = {}
+        for cid in candidates:
+            idx = member_of.get(cid)
+            if idx is None or idx == self_idx or idx not in active:
+                continue
+            counts[idx] = counts.get(idx, 0) + 1
+        if not counts:
+            return None
+        return max(counts.items(), key=lambda kv: (kv[1], -kv[0]))[0]
+
+    order = sorted(
+        (i for i in range(len(final)) if len(final[i]) < min_size),
+        key=lambda i: (len(final[i]), i),
+    )
+    for si in order:
+        if si not in active or len(final[si]) >= min_size:
+            continue
+        comm = final[si]
+        scores: dict[int, float] = {}
+        for m in comm:
+            for (x, y), w in pair_weight.items():
+                other = y if x == m else (x if y == m else None)
+                if other is None:
+                    continue
+                idx = member_of.get(other)
+                if idx is not None and idx != si and idx in active:
+                    scores[idx] = scores.get(idx, 0.0) + w
+        best: int | None = None
+        if scores:
+            best = max(
+                scores.items(),
+                key=lambda kv: (kv[1] / (len(comm) * len(final[kv[0]])), -kv[0]),
+            )[0]
+        if best is None:
+            best = majority(
+                [c for m in comm for c in file_members.get(file_of[m], [])], si
+            )
+        if best is None:
+            best = majority(
+                [
+                    c
+                    for m in comm
+                    for c in dir_members.get(file_of[m].rsplit("/", 1)[0], [])
+                ],
+                si,
+            )
+        if best is not None:
+            final[best] |= comm
+            active.discard(si)
+            for e in comm:
+                member_of[e] = best
+    return [final[i] for i in sorted(active)]
 
 
-def test_merge_matches_naive_shared_weight_reference(monkeypatch):
-    """The indexed merge must produce identical communities to the naive
-    pairwise scan, including smallest-first ordering and merge chaining."""
+def test_absorb_matches_naive_relative_density_reference(monkeypatch):
+    """The indexed absorption must produce identical communities to the
+    naive relative-density oracle, including smallest-first ordering,
+    small→small chaining, and the file/dir fallback chain."""
     import networkx as nx
 
     files = {
@@ -344,9 +418,10 @@ def test_merge_matches_naive_shared_weight_reference(monkeypatch):
     )
 
     cfg = {
+        "algorithm": "greedy_modularity",
         "min_community_entities": 3,
         "superhub_degree_percentile": 100,
-        "max_community_fraction": 1.0,
+        "domain_grouping": False,
     }
     communities = detect_communities(graph, cfg)
 
@@ -363,17 +438,19 @@ def test_merge_matches_naive_shared_weight_reference(monkeypatch):
         if key[0] > key[1]:
             key = (key[1], key[0])
         pair_weight[key] = pair_weight.get(key, 0.0) + kind_w
-    expected = _naive_merge_reference(partition, pair_weight, 3)
+    file_of = {eid: f for f, eids in files.items() for eid in eids}
+    expected = _naive_absorb_reference(partition, pair_weight, 3, file_of)
 
     got = sorted(
         frozenset(c.member_entity_ids) for c in communities
     )
     want = sorted(frozenset(s) for s in expected)
     assert got == want
-    # q1 is unmergeable (its only neighbor r1 is small and processed later)
-    # → flagged singleton, matching the reference ordering semantics.
+    # q1's only neighbor r1 sits in the small {r1, r2} leaf — under the v2
+    # semantics q1 (size 1, processed first) absorbs into r's leaf via
+    # relative density (3 / (1×2)), chaining r's leaf up to min_size.
     singles = [c for c in communities if c.is_singleton]
-    assert [sorted(c.member_entity_ids) for c in singles] == [["q1"]]
+    assert singles == []
 
 
 def test_merge_pass_scales_with_edges_not_pairs():
@@ -402,7 +479,7 @@ def test_merge_pass_scales_with_edges_not_pairs():
 
     graph = _make_graph(files, rels)
     start = time.monotonic()
-    communities = detect_communities(graph, {"min_community_entities": 3})
+    communities = detect_communities(graph, {"domain_grouping": False, "min_community_entities": 3})
     elapsed = time.monotonic() - start
     assert communities
     assert elapsed < 20.0
@@ -422,8 +499,8 @@ def test_detection_deterministic_same_input():
     ]
     g1 = _make_graph(files, rels)
     g2 = _make_graph(files, rels)
-    c1 = detect_communities(g1, {"min_community_entities": 2})
-    c2 = detect_communities(g2, {"min_community_entities": 2})
+    c1 = detect_communities(g1, {"domain_grouping": False, "min_community_entities": 2})
+    c2 = detect_communities(g2, {"domain_grouping": False, "min_community_entities": 2})
     sig1 = [(sorted(c.member_entity_ids), c.heuristic_label) for c in c1]
     sig2 = [(sorted(c.member_entity_ids), c.heuristic_label) for c in c2]
     assert sig1 == sig2
@@ -463,7 +540,7 @@ def test_chained_superhub_follows_reattached_hub():
     ]
     graph = _make_graph(files, rels)
     communities = detect_communities(
-        graph, {"min_community_entities": 2, "superhub_degree_percentile": 73}
+        graph, {"domain_grouping": False, "min_community_entities": 2, "superhub_degree_percentile": 73}
     )
     members = [set(c.member_entity_ids) for c in communities]
     h1_comm = next(m for m in members if "h1" in m)
@@ -484,7 +561,7 @@ def test_isolate_attaches_to_singleton_file_community():
         ("x2", "x3", RelationshipType.CALLS),
     ]
     graph = _make_graph(files, rels)
-    communities = detect_communities(graph, {"min_community_entities": 3})
+    communities = detect_communities(graph, {"domain_grouping": False, "min_community_entities": 3})
     members = [set(c.member_entity_ids) for c in communities]
     assert {"s1", "s2", "i1"} in members
 
@@ -522,7 +599,7 @@ class TestEdgeConfidenceSemantics:
         from batho.modules.graph import detect_communities
 
         g, ents = self._graph(conf=0.0)
-        comms = detect_communities(g, {"min_community_entities": 2})
+        comms = detect_communities(g, {"domain_grouping": False, "min_community_entities": 2})
         for c in comms:
             # the isolate must not ride a zero-weight edge into the trio
             if ents[3].id in c.member_entity_ids:
@@ -534,7 +611,7 @@ class TestEdgeConfidenceSemantics:
         from batho.modules.graph import detect_communities
 
         g, ents = self._graph(conf=1.0)
-        comms = detect_communities(g, {"min_community_entities": 2})
+        comms = detect_communities(g, {"domain_grouping": False, "min_community_entities": 2})
         joined = any(ents[3].id in c.member_entity_ids for c in comms
                      if len(c.member_entity_ids) > 1)
         assert joined, "full-weight edge should attach the isolate"
@@ -566,7 +643,7 @@ class TestGenericDirBlocklist:
         from batho.modules.graph import detect_communities
 
         g = self._graph()
-        comms = detect_communities(g, {
+        comms = detect_communities(g, {"domain_grouping": False, 
             "min_community_entities": 2,
             "generic_dir_blocklist": [],
         })
@@ -577,6 +654,215 @@ class TestGenericDirBlocklist:
         from batho.modules.graph import detect_communities
 
         g = self._graph()
-        comms = detect_communities(g, {"min_community_entities": 2})
+        comms = detect_communities(g, {"domain_grouping": False, "min_community_entities": 2})
         labels = [c.heuristic_label for c in comms]
         assert "Src" not in labels
+
+
+# ---------------------------------------------------------------------------
+# Level-1 v2: stranding fix, absorption policy, algorithm dispatch
+# ---------------------------------------------------------------------------
+
+
+def test_stranded_pair_follows_reattached_hub():
+    """Level-1 stranding fix: s1/s2 are weakly linked to each other and
+    strongly to a superhub. The old order (merge before hub reattachment)
+    froze the s-pair as a 2-entity singleton because the hub had no
+    member_of entry yet; v2 reattaches hubs first, so the s-pair follows
+    it via absorption."""
+    files = {
+        "a.py": ["a1", "a2", "a3"],
+        "b.py": ["b1", "b2", "b3"],
+        "h.py": ["hub"],
+        "s.py": ["s1", "s2"],
+    }
+    rels = [
+        ("a1", "a2"), ("a2", "a3"), ("a1", "a3"),
+        ("b1", "b2"), ("b2", "b3"), ("b1", "b3"),
+        ("hub", "a1"), ("hub", "a2"), ("hub", "a3"),
+        ("hub", "b1"), ("hub", "b2"), ("hub", "b3"),
+        ("s1", "s2"), ("s1", "hub"), ("s2", "hub"),
+    ]
+    graph = _make_graph(files, rels)
+    communities = detect_communities(
+        graph, {"domain_grouping": False, "superhub_degree_percentile": 80, "min_community_entities": 3}
+    )
+    members = [set(c.member_entity_ids) for c in communities]
+    assert not any(len(m) == 1 for m in members), "1-entity row emitted"
+    assert any({"s1", "s2"} <= m and "hub" in m for m in members), (
+        "stranded pair did not follow its reattached hub"
+    )
+
+
+def test_small_comm_absorbs_by_file_majority():
+    """A small leaf with no weighted neighbors outside itself absorbs into
+    the community owning the majority of its file-mates (fallback chain
+    step 2), instead of being flagged as an unmergeable singleton."""
+    files = {
+        "x.py": ["a1", "a2", "a3", "p1", "p2"],
+        "y.py": ["b1", "b2", "b3"],
+    }
+    rels = [
+        ("a1", "a2"), ("a2", "a3"), ("a1", "a3"),
+        ("b1", "b2"), ("b2", "b3"), ("b1", "b3"),
+        ("p1", "p2"),
+    ]
+    graph = _make_graph(files, rels)
+    communities = detect_communities(graph, {"domain_grouping": False, "min_community_entities": 3})
+    members = [set(c.member_entity_ids) for c in communities]
+    assert {"a1", "a2", "a3", "p1", "p2"} in members
+    assert not any(c.is_singleton for c in communities)
+
+
+def test_absorption_uses_relative_density_not_raw_weight(monkeypatch):
+    """Relative density Σw/(|comm|×|target|) must pick the small dense
+    target over the big sparse one — the old raw-shared-weight rule picked
+    the big target purely for its size."""
+    import networkx as nx
+
+    big = [f"g{i}" for i in range(10)]
+    files = {
+        "big.py": big,
+        "small.py": ["h1", "h2", "h3"],
+        "s.py": ["s1", "s2"],
+    }
+    rels = (
+        [(big[i], big[j]) for i in range(10) for j in range(i + 1, 10)]
+        + [("h1", "h2"), ("h2", "h3"), ("h1", "h3")]
+        + [("s1", "s2"), ("s1", "g0"), ("s2", "g0"), ("s1", "h1")]
+    )
+    graph = _make_graph(files, rels)
+    partition = [set(big), {"h1", "h2", "h3"}, {"s1", "s2"}]
+    monkeypatch.setattr(
+        nx.community,
+        "greedy_modularity_communities",
+        lambda g, weight=None: partition,
+    )
+    communities = detect_communities(graph, {"domain_grouping": False, 
+        "algorithm": "greedy_modularity",
+        "min_community_entities": 3,
+        "superhub_degree_percentile": 100,
+    })
+    members = [set(c.member_entity_ids) for c in communities]
+    # shared weight: big=6 (density 6/(2×10)=0.3), small=3 (density
+    # 3/(2×3)=0.5) → the s-pair must land with the small target.
+    assert {"h1", "h2", "h3", "s1", "s2"} in members
+    assert not any({"s1", "s2"} <= m and "g0" in m for m in members)
+
+
+def test_golden_byte_identical_rows():
+    """AGENTS.md invariant: same input ⇒ byte-identical output — the full
+    row dicts (ids, order, labels, hierarchy) must match across runs."""
+    files = {
+        "x.py": ["a1", "a2", "a3"],
+        "y.py": ["b1", "b2", "b3"],
+        "z.py": ["c1", "c2"],
+    }
+    rels = [
+        ("a1", "a2"), ("a2", "a3"), ("a1", "a3"),
+        ("b1", "b2"), ("b2", "b3"), ("b1", "b3"),
+        ("c1", "c2"), ("a3", "b1"), ("c2", "a1"),
+    ]
+    sig1 = [c.to_dict() for c in detect_communities(_make_graph(files, rels), {})]
+    sig2 = [c.to_dict() for c in detect_communities(_make_graph(files, rels), {})]
+    assert sig1 == sig2
+
+
+def test_all_algorithms_run():
+    """Algorithm parity: leiden (graspologic-native), louvain (networkx
+    core), and greedy_modularity (legacy) all partition the same fixture."""
+    files = {
+        "x.py": ["a1", "a2", "a3"],
+        "y.py": ["b1", "b2", "b3"],
+    }
+    rels = [
+        ("a1", "a2"), ("a2", "a3"), ("a1", "a3"),
+        ("b1", "b2"), ("b2", "b3"), ("b1", "b3"),
+    ]
+    for algorithm in ("leiden", "louvain", "greedy_modularity"):
+        graph = _make_graph(files, rels)
+        communities = detect_communities(graph, {"domain_grouping": False, "algorithm": algorithm})
+        assert communities, f"{algorithm} produced no communities"
+        covered = {e for c in communities for e in c.member_entity_ids}
+        assert covered == {"a1", "a2", "a3", "b1", "b2", "b3"}
+
+
+def test_leiden_fallback_to_louvain_on_missing_extra(monkeypatch):
+    """When graspologic-native is absent, algorithm='leiden' degrades to the
+    louvain path with a warning — never crashes the build."""
+    import batho.modules.graph.community as community_mod
+
+    def _raise(edges, seed):
+        raise ImportError("graspologic_native not installed")
+
+    monkeypatch.setattr(community_mod, "_leiden_clusters", _raise)
+    files = {
+        "x.py": ["a1", "a2", "a3"],
+        "y.py": ["b1", "b2", "b3"],
+    }
+    rels = [
+        ("a1", "a2"), ("a2", "a3"), ("a1", "a3"),
+        ("b1", "b2"), ("b2", "b3"), ("b1", "b3"),
+    ]
+    graph = _make_graph(files, rels)
+    communities = detect_communities(graph, {"domain_grouping": False, "algorithm": "leiden"})
+    assert communities
+    covered = {e for c in communities for e in c.member_entity_ids}
+    assert covered == {"a1", "a2", "a3", "b1", "b2", "b3"}
+
+
+def test_repair_disconnected_splits_components():
+    """Louvain post-pass: an internally-disconnected community splits into
+    its connected components (Leiden's guarantee, reproduced)."""
+    from batho.modules.graph.community import _repair_disconnected
+
+    adjacency = {
+        "a1": {"a2": 3.0}, "a2": {"a1": 3.0},
+        "b1": {"b2": 3.0}, "b2": {"b1": 3.0},
+    }
+    out = _repair_disconnected([{"a1", "a2", "b1", "b2"}], adjacency)
+    assert sorted(map(sorted, out)) == [["a1", "a2"], ["b1", "b2"]]
+    # connected input passes through untouched
+    out2 = _repair_disconnected([{"a1", "a2"}], adjacency)
+    assert out2 == [{"a1", "a2"}]
+
+
+def test_poisoned_entities_do_not_abort_detection():
+    """Per-unit isolation: pathological entities (file=None, metadata=None,
+    unknown type) must not abort detection — the healthy entities still
+    cluster and the poison is either quarantined out or harmlessly attached."""
+    from unittest.mock import MagicMock
+
+    class _PoisonEntity:
+        def __init__(self, eid: str):
+            self.id = eid
+            self.name = eid
+            self.file = None          # no file → ent_file "" → no attach
+            self.metadata = None      # quarantine check must tolerate
+            self.type = None          # unknown type → not EXTERNAL_SYMBOL
+
+    graph = MagicMock()
+    entities = {
+        "a1": _SimpleEntity("a1", "x.py"),
+        "a2": _SimpleEntity("a2", "x.py"),
+        "b1": _SimpleEntity("b1", "y.py"),
+        "b2": _SimpleEntity("b2", "y.py"),
+        "p1": _PoisonEntity("p1"),
+        "p2": _PoisonEntity("p2"),
+    }
+    graph.entities = entities
+    graph.relationships = [
+        _SimpleRel("a1", "a2"),
+        _SimpleRel("b1", "b2"),
+        _SimpleRel("p1", "p2"),  # poison pair — must not crash the pipeline
+    ]
+    graph._rels_by_endpoint = {}
+    for rel in graph.relationships:
+        graph._rels_by_endpoint.setdefault(rel.source_id, []).append(rel)
+        graph._rels_by_endpoint.setdefault(rel.target_id, []).append(rel)
+    graph.degree_by_endpoint = lambda eid: len(graph._rels_by_endpoint.get(eid, []))
+
+    communities = detect_communities(graph, {"domain_grouping": False, "min_community_entities": 2})
+    members = [set(c.member_entity_ids) for c in communities]
+    assert {"a1", "a2"} in members, "healthy cluster lost to poisoned entities"
+    assert {"b1", "b2"} in members, "healthy cluster lost to poisoned entities"

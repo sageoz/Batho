@@ -122,3 +122,82 @@ def test_alias_deprecation_warns():
         warnings.simplefilter("always")
         assert re_mod._plugin_alias("graph_foundation") == "graph_foundation"
     assert not [w for w in caught if issubclass(w.category, DeprecationWarning)]
+
+
+def _minimal_plugin(plugin_id: str, rule_id: str, marker_key: str) -> str:
+    return (
+        "schema_version: bsg-plugin.v2\n"
+        f"plugin_id: {plugin_id}\n"
+        f"name: {plugin_id}\n"
+        "version: 1.0.0\n"
+        "enabled: true\n"
+        "rules:\n"
+        f"  - rule_id: {rule_id}\n"
+        f"    name: {rule_id}\n"
+        "    description: dual-home test\n"
+        "    severity: info\n"
+        "    priority: 10\n"
+        "    enabled: true\n"
+        "    matchers:\n"
+        "      file_patterns: [\"**/*.py\"]\n"
+        "    actions:\n"
+        "      metadata:\n"
+        f"        {marker_key}: true\n"
+    )
+
+
+def test_agent_plugins_dual_home_precedence(tmp_path) -> None:
+    """Spec-03 A4 (ratified deviation, finding 3578e6bccd29): rule-id
+    precedence — same-stem files with DISJOINT rule ids co-load; on rule-id
+    conflict the agent-layer definition wins with a ``rule_shadowed``
+    warning naming the id. Full matrix: test_dual_home_precedence.py."""
+    repo_dir = tmp_path / "batho-plugins"
+    repo_dir.mkdir()
+    agent_dir = tmp_path / ".batho" / "agent" / "plugins"
+    agent_dir.mkdir(parents=True)
+    # repo-only plugin — loads
+    (repo_dir / "repo_only.yaml").write_text(
+        _minimal_plugin("repo_only", "repo-only-rule", "bsg.repo_only")
+    )
+    # same stem, disjoint rule ids — BOTH load (stem shadowing dropped)
+    (repo_dir / "conflict.yaml").write_text(
+        _minimal_plugin("conflict_repo", "repo-version-rule", "bsg.repo_version")
+    )
+    (agent_dir / "conflict.yaml").write_text(
+        _minimal_plugin("conflict_agent", "agent-version-rule", "bsg.agent_version")
+    )
+    # rule-id conflict — agent version wins
+    (repo_dir / "shared.yaml").write_text(
+        _minimal_plugin("shared_repo", "shared-rule", "bsg.repo_version")
+    )
+    (agent_dir / "shared.yaml").write_text(
+        _minimal_plugin("shared_agent", "shared-rule", "bsg.agent_version")
+    )
+    cfg = effective_rules_config({"rules": {"enabled": True, "custom_rules_dir": "batho-plugins"}})
+    from structlog.testing import capture_logs
+
+    with capture_logs() as logs:
+        rules, stats = load_effective_rules(cfg, tmp_path, quiet=True)
+    ids = {r.rule_id for r in rules}
+    assert "repo-only-rule" in ids
+    assert "agent-version-rule" in ids, "agent-layer plugin must load"
+    assert "repo-version-rule" in ids, "disjoint same-stem repo rules co-load"
+    shared = [r for r in rules if r.rule_id == "shared-rule"]
+    assert len(shared) == 1
+    assert "bsg.agent_version" in (shared[0].actions.metadata or {})
+    shadow_events = [l for l in logs if l.get("event") == "rule_shadowed"]
+    # shadow warnings are logged pre-cache — always present
+    assert shadow_events, f"shadow warning must be logged: {logs}"
+    assert shadow_events[0].get("rule_id") == "shared-rule"
+
+
+def test_agent_plugins_absent_is_noop(tmp_path) -> None:
+    """No agent plugins dir → identical behavior to pre-A4."""
+    repo_dir = tmp_path / "batho-plugins"
+    repo_dir.mkdir()
+    (repo_dir / "solo.yaml").write_text(
+        _minimal_plugin("solo", "solo-rule", "bsg.solo")
+    )
+    cfg = effective_rules_config({"rules": {"enabled": True, "custom_rules_dir": "batho-plugins"}})
+    rules, stats = load_effective_rules(cfg, tmp_path, quiet=True)
+    assert "solo-rule" in {r.rule_id for r in rules}

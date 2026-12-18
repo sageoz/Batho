@@ -22,7 +22,33 @@ LOGGER = structlog.get_logger(__name__)
 
 DEFAULT_CONFIG_PATH = Path.home() / ".batho" / "mcp-repos.json"
 
-REGISTRY_SCHEMA_VERSION = 3
+REGISTRY_SCHEMA_VERSION = 4
+
+# Sentinel for save(): "preserve the document's existing default field".
+_UNSET = object()
+
+# Resolution-via labels for the default-repo ladder (SPEC_MCP_DEFAULT_REPO DR-1).
+VIA_STICKY = "sticky"
+VIA_SOLE_ARTIFACT = "sole_artifact"
+VIA_MOST_RECENT = "most_recent"
+VIA_NONE = "none"
+
+
+def _parse_ts(value: str | None) -> float:
+    """Tolerant ISO-8601 → epoch seconds for deterministic recency tie-breaks.
+
+    Unparseable/missing values sort as 0.0 (oldest) so a malformed timestamp
+    never crashes resolution — it just loses the tie-break.
+    """
+    if not value:
+        return 0.0
+    text = str(value).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text).timestamp()
+    except (ValueError, TypeError):
+        return 0.0
 
 
 @dataclass
@@ -83,17 +109,23 @@ class RepoRegistry:
         except (ValueError, TypeError):
             return None
 
-    def load(self) -> list[RepoEntry]:
-        """Load entries from the JSON config file. Returns empty list if file doesn't exist."""
+    def _load_doc(self) -> tuple[list[RepoEntry], str | None, bool]:
+        """Load the registry document: (entries, sticky default name, migrated).
+
+        The sticky default is a document-level field (v4). An unknown or
+        dangling name degrades to None with a warning — never a load failure.
+        """
         if not self.config_path.exists():
-            return []
+            return [], None, False
         try:
             data = json.loads(self.config_path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError) as exc:
             LOGGER.warning("registry_load_error", path=str(self.config_path), error=str(exc))
-            return []
-        
+            return [], None, False
+
         repos = data.get("repos", []) if isinstance(data, dict) else []
+        default_name = data.get("default") if isinstance(data, dict) else None
+        default_name = str(default_name) if default_name is not None else None
         entries: list[RepoEntry] = []
         migrated = False
         for r in repos:
@@ -171,6 +203,16 @@ class RepoRegistry:
                 )
             entries.append(entry)
 
+        # v4: a sticky default naming an unregistered repo degrades to None
+        # (DS-1) — warned, never fatal; the next save() drops it.
+        if default_name is not None and default_name not in {e.name for e in entries}:
+            LOGGER.warning("default_cleared", reason="unknown repo", default=default_name)
+            default_name = None
+        return entries, default_name, migrated
+
+    def load(self) -> list[RepoEntry]:
+        """Load entries from the JSON config file. Returns empty list if file doesn't exist."""
+        entries, default_name, migrated = self._load_doc()
         # Persist the migration so ids/statuses are stable across processes
         # (MCP server, sidecar, CLI all load this file). Acquire the lock so a
         # concurrent writer (add/update/remove) cannot interleave its own
@@ -178,16 +220,20 @@ class RepoRegistry:
         if migrated:
             with self._lock:
                 try:
-                    self.save(entries)
+                    self._save_doc(entries, default_name)
                     LOGGER.info("registry_migrated_v3", path=str(self.config_path), count=len(entries))
                 except OSError as exc:
                     LOGGER.warning("registry_migration_save_failed", error=str(exc))
         return entries
 
-    def save(self, entries: list[RepoEntry]) -> None:
-        """Write entries to the JSON config file atomically. Creates parent dirs if needed."""
+    def _save_doc(self, entries: list[RepoEntry], default_name: str | None) -> None:
+        """Write the registry document atomically. Creates parent dirs if needed."""
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
-        data = {"version": REGISTRY_SCHEMA_VERSION, "repos": [asdict(e) for e in entries]}
+        data = {
+            "version": REGISTRY_SCHEMA_VERSION,
+            "default": default_name,
+            "repos": [asdict(e) for e in entries],
+        }
         fd, tmp_path = tempfile.mkstemp(dir=self.config_path.parent, prefix="mcp-repos.", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -199,6 +245,70 @@ class RepoRegistry:
             except OSError:
                 pass
             raise
+
+    def save(self, entries: list[RepoEntry], default: Any = _UNSET) -> None:
+        """Write entries atomically, preserving the sticky default unless given.
+
+        ``default=_UNSET`` (the default) re-reads the document's current
+        ``default`` field so mutators (add/update/remove) never wipe it; pass
+        ``default=None`` explicitly to clear, or a name to set.
+        """
+        if default is _UNSET:
+            default = self._load_doc()[1]
+        self._save_doc(entries, default)
+
+    def default_name(self) -> str | None:
+        """The stored sticky default, validated against registered entries."""
+        return self._load_doc()[1]
+
+    def set_default(self, name: str) -> RepoEntry | None:
+        """Pin the sticky default to a registered repo (DR-2). Returns the entry.
+
+        Unknown names return None (caller renders the teaching error). The
+        target is NOT required to have an artifact yet — pinning intent to
+        build later is legitimate; the resolution ladder re-checks
+        has_artifact at every resolution.
+        """
+        with self._lock:
+            entries = self.load()
+            target = next((e for e in entries if e.name == name), None)
+            if target is None:
+                return None
+            self._save_doc(entries, name)
+            LOGGER.info("registry_set_default", name=name)
+            return target
+
+    def resolve_default(self) -> tuple[RepoEntry | None, str]:
+        """Artifact-aware default-repo ladder (SPEC_MCP_DEFAULT_REPO DR-1).
+
+        L1 sticky default (if set AND the entry still has an artifact)
+        L2 the ONLY registered entry with an artifact — regardless of order
+        L3 most recent last_built_at (tie: last_synced, then name asc)
+        L4/L5 (--root fallback / teaching error) live in tools.py — this
+        returns (None, "none") when no registered entry has an artifact.
+
+        Returns (entry, via) with via in {sticky, sole_artifact,
+        most_recent, none}. Gate is has_artifact() (filesystem truth),
+        re-checked per call; sync_state never gates (a patching repo stays
+        readable — verified live).
+        """
+        entries, sticky, _ = self._load_doc()
+        with_artifact = [e for e in entries if self.has_artifact(e)]
+        if not with_artifact:
+            return None, VIA_NONE
+        if sticky is not None:
+            sticky_entry = next((e for e in with_artifact if e.name == sticky), None)
+            if sticky_entry is not None:
+                return sticky_entry, VIA_STICKY
+        if len(with_artifact) == 1:
+            return with_artifact[0], VIA_SOLE_ARTIFACT
+        # DR-3 deterministic tie-breaks: last_built_at desc → last_synced
+        # desc → name asc. ISO timestamps parse to epoch (unparseable → 0.0).
+        best = min(
+            with_artifact,
+            key=lambda e: (-_parse_ts(e.last_built_at), -_parse_ts(e.last_synced), e.name),
+        )
+        return best, VIA_MOST_RECENT
 
     def add(
         self,
@@ -269,13 +379,20 @@ class RepoRegistry:
             return target_entry
 
     def remove(self, name: str) -> bool:
-        """Remove a repo entry by name. Returns True if removed, False if not found."""
+        """Remove a repo entry by name. Returns True if removed, False if not found.
+
+        Clears the sticky default when it pointed at the removed repo (DR-8);
+        the next resolution falls through the ladder.
+        """
         with self._lock:
-            entries = self.load()
+            entries, default_name, _ = self._load_doc()
             filtered = [e for e in entries if e.name != name]
             if len(filtered) == len(entries):
                 return False
-            self.save(filtered)
+            new_default = default_name if default_name != name else None
+            if new_default != default_name:
+                LOGGER.info("default_cleared", reason="repo removed", default=name)
+            self._save_doc(filtered, new_default)
             LOGGER.info("registry_remove", name=name)
             return True
 

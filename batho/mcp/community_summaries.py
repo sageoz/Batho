@@ -103,6 +103,7 @@ def format_communities_for_overview(
             c
             for c in communities
             if not c.get("is_singleton", False)
+            and c.get("absorbed_into") is None
             and c.get("entity_count", 0) >= 2
             and c.get("community_id") not in has_children
         ),

@@ -148,13 +148,9 @@ class GraphConfig(BaseModel):
     )
 
 
-class CommunityLLMConfig(BaseModel):
-    """T16: `batho communities label` — optional post-build LLM labeling."""
-    enabled: bool = Field(default=False)
-    provider: str = Field(default="anthropic")
-    model: str = Field(default="claude-haiku-4-5-20251001")
-    # Cap on card content (~200 tokens ≈ ~800 chars target).
-    max_card_tokens: int = Field(default=200, ge=50)
+class RefinementReplayConfig(BaseModel):
+    enabled: bool = Field(default=True)
+    overlap_threshold: float = Field(default=1.0, ge=0.5, le=1.0)
 
 
 class CommunityDetectionConfig(BaseModel):
@@ -175,15 +171,46 @@ class CommunityDetectionConfig(BaseModel):
             "CONTAINS": 0.0,
         }
     )
-    # Communities smaller than this merge into their strongest neighbor;
-    # unmergeable ones are flagged is_singleton and hidden from overview.
+    # Level-1 v2: clustering algorithm. "leiden" runs graspologic-native
+    # with a fixed seed; when the extra is
+    # absent it degrades to "louvain" with a warning event. "louvain" is the
+    # zero-dependency path (networkx core, seeded) plus a deterministic
+    # connectivity-repair split. "greedy_modularity" is the legacy CNM path.
+    algorithm: str = Field(default="leiden")
+    # Fixed RNG seed for leiden/louvain — same input ⇒ byte-identical
+    # partition (golden-test anchor; GraphRAG ships a default seed for the
+    # same reason).
+    seed: int = Field(default=0xDEADBEEF)
+    # Communities larger than this are re-clustered recursively (depth cap 2)
+    # until every leaf fits — replaces the never-firing max_community_fraction
+    # split (measured: cap 4,697 vs largest community 729 on this repo).
+    max_cluster_size: int = Field(default=50, ge=2)
+    # Communities smaller than this are absorbed into their strongest
+    # neighbor (relative density, then file/dir majority); only genuinely
+    # unattachable ones are flagged is_singleton and hidden from overview.
     min_community_entities: int = Field(default=3, ge=1)
-    # A community larger than this fraction of clustered entities is split by
-    # a recursive clustering pass on its induced subgraph (depth cap 2).
-    max_community_fraction: float = Field(default=0.25, gt=0, le=1.0)
+    # Spec-04: ownership coarsening. Collapse each same-file ownership tree
+    # (outermost class/struct/etc. plus everything it transitively contains)
+    # into one indivisible atom before clustering input is built — methods
+    # can no longer be torn from their owning class by coupling drift.
+    # Markup/config containment trees (SECTION/SETTING/DOCUMENT) and module
+    # layout are never stapled. Disable only as an escape hatch or for A/B
+    # measurement.
+    ownership_coarsening: bool = Field(default=True)
+    # Spec-03: refinement replay. After every regeneration, re-apply the
+    # agent decisions journal (.batho/agent/journal.jsonl) onto fresh rows
+    # by membership-digest matching — merges/splits/labels survive rebuilds.
+    # overlap_threshold < 1.0 enables fuzzy label replay (Jaccard of member
+    # sets); merges/splits always require exact membership regardless.
+    refinement_replay: "RefinementReplayConfig" = Field(
+        default_factory=lambda: RefinementReplayConfig()
+    )
+
     # Entities above this degree percentile are dropped before detection
     # (god-nodes like utils/loggers) and reattached to the neighboring
-    # community with maximum shared edge weight.
+    # community with maximum shared edge weight. Reattachment now runs
+    # BEFORE small-community absorption so stranded nodes can follow their
+    # hub into its community.
     superhub_degree_percentile: float = Field(default=99.0, ge=50.0, le=100.0)
     # Directory names too generic to label a community (labeling tier 1).
     generic_dir_blocklist: list[str] = Field(
@@ -198,11 +225,82 @@ class CommunityDetectionConfig(BaseModel):
     # bsg.* metadata (bsg.domain → bsg.service_tag → bsg.category priority,
     # untagged → "(untagged)") and structural clustering runs within each
     # domain group, producing domain → community → sub-community trees.
-    domain_grouping: bool = Field(default=False)
-    # T16: optional post-build LLM labeler (`batho communities label`).
-    # Disabled by default — never runs in the query path; labels persist to
-    # communities.ipc so later reads are deterministic and LLM-free.
-    llm: CommunityLLMConfig = Field(default_factory=lambda: CommunityLLMConfig())
+    domain_grouping: bool = Field(default=True)
+    # Card content budget (~200 tokens ≈ ~800 chars) for community cards —
+    # used by the review bundle, label carry-forward, and the agent-driven
+    # refinement workflow (cards are the evidence surface agents adjudicate).
+    max_card_tokens: int = Field(default=200, ge=50)
+
+    @field_validator("algorithm")
+    @classmethod
+    def _validate_algorithm(cls, v: str) -> str:
+        if v not in ("leiden", "louvain", "greedy_modularity"):
+            raise ValueError(
+                "community_detection.algorithm must be 'leiden', "
+                "'louvain', or 'greedy_modularity'"
+            )
+        return v
+
+
+class RefinementIntegrityConfig(BaseModel):
+    """Integrity-gate thresholds (val_bpb spec VB-5)."""
+
+    dangling_edge_pct: float = Field(default=5.0, ge=0.0)
+
+
+class RefinementStallConfig(BaseModel):
+    """Stall-detector tuning for the refinement loop (val_bpb spec WF-4)."""
+
+    drift_k: int = Field(default=3, ge=1)
+
+
+DEFAULT_REFINEMENT_SCORE_WEIGHTS: dict[str, float] = {
+    "stub": 0.30,
+    "hidden": 0.10,
+    "noise": 0.15,
+    "miscat": 0.10,
+    "taxonomy": 0.15,
+    "fitness": 0.10,
+    "community": 0.10,
+}
+
+
+class RefinementLoopConfig(BaseModel):
+    """Supervised refinement loop (``refinement_loop``, val_bpb spec §7).
+
+    These fields are the built-in floor. ``~/.config/batho/batho.yaml``
+    (or ``$BATHO_CONFIG``) carries user-level defaults and repo
+    ``batho.yaml`` overrides per repo — deep merge, so partial maps inherit
+    the rest. ``mode``/``unattended_enabled`` are safety keys: the loader
+    guard (CF-3) lets any layer narrow them but only ``BATHO_*`` env widen.
+
+    ``score_weights`` are renormalized over the active components at score
+    time (partial per-layer maps may not sum to 1.0 after a deep merge —
+    the sum invariant holds on the effective value, not per layer).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["shadow", "apply"] = Field(default="shadow")
+    unattended_enabled: bool = Field(default=False)
+    budget_minutes: float = Field(default=45.0, ge=1.0)
+    recovery_budget_pct: float = Field(default=10.0, ge=0.0, le=50.0)
+    adjudication_call_budget: int = Field(default=50, ge=0)
+    min_delta: float = Field(default=0.005, ge=0.0)
+    protected_metrics: list[str] = Field(
+        default_factory=lambda: ["hidden", "noise", "integrity"]
+    )
+    score_weights: dict[str, float] = Field(
+        default_factory=lambda: dict(DEFAULT_REFINEMENT_SCORE_WEIGHTS)
+    )
+    integrity_thresholds: RefinementIntegrityConfig = Field(
+        default_factory=RefinementIntegrityConfig
+    )
+    stall: RefinementStallConfig = Field(default_factory=RefinementStallConfig)
+    ci_require: Literal["none", "converged", "residuals_ok"] = Field(
+        default="none"
+    )
+    strict_comparability: bool = Field(default=False)
 
 
 class MemoryConfig(BaseModel):
@@ -258,7 +356,18 @@ class RulesConfig(BaseModel):
     )
     disabled_rules: list[str] = Field(default_factory=list)
     custom_rules_path: str | None = Field(default=None)
-    custom_rules_dir: str | None = Field(default=".batho/plugins")
+    custom_rules_dir: str | None = Field(
+        default=None,
+        description=(
+            "Repo-specific rule-plugin home. Unset/null means the agent "
+            "layer's plugins dir, derived dynamically from "
+            "paths.artifact_dir (default layout .batho/agent/plugins — "
+            "survives rebuilds, may be committed); when absent, the engine "
+            "falls back to the 2.0.x home (batho-plugins/) then the legacy "
+            ".batho/plugins/. Empty string disables directory scanning "
+            "entirely (repo home and agent home)."
+        ),
+    )
     custom_rules_inline: list[dict[str, Any]] = Field(default_factory=list)
     strict_validation: bool = Field(default=False)
     cache_ttl: int = Field(default=3600, ge=0)
@@ -353,6 +462,8 @@ class RunArtifactBlobsConfig(BaseModel):
     rule_stats: bool = Field(default=True)
     enrich_profile: bool = Field(default=True)
     enrich_score: bool = Field(default=True)
+    community_review: bool = Field(default=True)
+    plugin_report: bool = Field(default=True)
 
 
 class ArtifactBlobsConfig(BaseModel):
@@ -563,6 +674,9 @@ class Config(BaseModel):
     project: ProjectConfig | None = Field(default=None)
     community_detection: CommunityDetectionConfig = Field(
         default_factory=CommunityDetectionConfig
+    )
+    refinement_loop: RefinementLoopConfig = Field(
+        default_factory=RefinementLoopConfig
     )
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
 

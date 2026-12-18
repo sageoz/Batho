@@ -63,7 +63,7 @@ def test_all_descriptions_have_use_marker(app):
     otherwise a description that lost its positive USE clause still passes.
     """
     tools = asyncio.run(app.list_tools())
-    assert len(tools) == 20
+    assert len(tools) == 27
     for tool in tools:
         desc = tool.description or ""
         positive = desc.replace("DO NOT USE", "")
@@ -194,7 +194,7 @@ def test_toolsets_defined_and_partitioned():
         overlap = all_members & members
         assert not overlap, f"Toolset {name} overlaps with earlier sets: {overlap}"
         all_members |= members
-    assert len(all_members) == 20
+    assert len(all_members) == 27
 
 
 def test_toolsets_default_disabled_unchanged():

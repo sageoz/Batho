@@ -74,10 +74,11 @@ class TestHierarchy:
         files, rels = _dumbbell()
         graph = _make_graph(files, rels)
         _forced_split(monkeypatch)
-        comms = detect_communities(graph, {
+        comms = detect_communities(graph, {"domain_grouping": False, 
             "enabled": True,
             "min_community_entities": 3,
-            "max_community_fraction": 0.1,  # split_cap = 1 → always split
+            "algorithm": "greedy_modularity",
+            "max_cluster_size": 1,  # always split
             "superhub_degree_percentile": 100.0,
         })
         assert len(comms) == 3
@@ -99,9 +100,10 @@ class TestHierarchy:
             nx.community, "greedy_modularity_communities",
             lambda g, weight="weight": [{"a1", "a2", "a3"}],
         )
-        comms = detect_communities(graph, {
+        comms = detect_communities(graph, {"domain_grouping": False, 
             "enabled": True, "min_community_entities": 3,
-            "max_community_fraction": 0.5,  # split_cap=1 but only 1 part anyway
+            "algorithm": "greedy_modularity",
+            "max_cluster_size": 50,  # no split — single part anyway
             "superhub_degree_percentile": 100.0,
         })
         assert len(comms) == 1
@@ -114,9 +116,10 @@ class TestHierarchy:
         sigs = []
         for _ in range(2):
             _forced_split(monkeypatch)
-            comms = detect_communities(graph, {
+            comms = detect_communities(graph, {"domain_grouping": False, 
                 "enabled": True, "min_community_entities": 3,
-                "max_community_fraction": 0.1,
+                "algorithm": "greedy_modularity",
+                "max_cluster_size": 1,
                 "superhub_degree_percentile": 100.0,
             })
             sigs.append(tuple(sorted(
@@ -166,12 +169,25 @@ class TestDomainGrouping:
         untagged = next(c for c in comms if c.name == "(untagged)")
         assert untagged.level == 0
 
-    def test_no_domain_config_is_flat(self, monkeypatch):
+    def test_no_domain_config_groups_by_domain(self, monkeypatch):
+        """Default contract (domain_grouping=True): omitted key groups by
+        bsg.domain at L0."""
         files, rels, metadata = self._domain_graph()
         graph = _make_graph(files, rels, metadata)
         comms = detect_communities(graph, {
             "enabled": True, "min_community_entities": 3,
             "superhub_degree_percentile": 100.0,
+        })
+        assert any(c.name == "auth" for c in comms)
+
+    def test_domain_grouping_false_is_flat(self, monkeypatch):
+        """Explicit False keeps the flat single-tier partition."""
+        files, rels, metadata = self._domain_graph()
+        graph = _make_graph(files, rels, metadata)
+        comms = detect_communities(graph, {
+            "enabled": True, "min_community_entities": 3,
+            "superhub_degree_percentile": 100.0,
+            "domain_grouping": False,
         })
         assert all(c.level == 0 for c in comms)
         assert all(c.parent_id is None for c in comms)
@@ -265,9 +281,10 @@ class TestEmptyPartitionAndCrossSubtreeMerge:
             nx.community, "greedy_modularity_communities",
             lambda g, weight="weight": next(calls),
         )
-        comms = detect_communities(graph, {
+        comms = detect_communities(graph, {"domain_grouping": False, 
             "enabled": True, "min_community_entities": 3,
-            "max_community_fraction": 0.1,  # split_cap = 1 → always split
+            "algorithm": "greedy_modularity",
+            "max_cluster_size": 1,  # always split
             "superhub_degree_percentile": 100.0,
         })
         by_id = {cm.id: cm for cm in comms}
@@ -288,3 +305,75 @@ class TestEmptyPartitionAndCrossSubtreeMerge:
         # Root still covers everyone.
         root = next(cm for cm in comms if cm.parent_id is None)
         assert set(root.member_entity_ids) == big
+
+
+class TestEdgelessDomainCollapse:
+    """COM-01 restored for the domain tier: a domain partition with no
+    clusterable (nonzero-weight) edges collapses to ONE community — the
+    residual per-atom path emitted one singleton per entity for edge-less
+    domains (project_metadata 202 + cicd 254 = the 925-community pathology)."""
+
+    @staticmethod
+    def _edgeless_graph():
+        """Three domains; one has code edges, two have only CONTAINS
+        (weight 0) — the clustering input excludes CONTAINS."""
+        files = {
+            "a/x.py": ["ent|FUNC|a/x.py|1"],
+            "a/y.py": ["ent|FUNC|a/y.py|1"],
+            "b/meta.md": ["ent|DOC|b/meta.md|1", "ent|DOC|b/meta.md|2"],
+            "b/other.md": ["ent|DOC|b/other.md|1", "ent|DOC|b/other.md|2"],
+            "c/ci.yml": ["ent|YAML|c/ci.yml|1", "ent|YAML|c/ci.yml|2"],
+        }
+        rels = [
+            # real coupling inside domain code
+            ("ent|FUNC|a/x.py|1", "ent|FUNC|a/y.py|1", RelationshipType.CALLS),
+            # CONTAINS-only structure (weight 0 — no coupling)
+            ("ent|DOC|b/meta.md|1", "ent|DOC|b/meta.md|2", RelationshipType.CONTAINS),
+            ("ent|DOC|b/other.md|1", "ent|DOC|b/other.md|2", RelationshipType.CONTAINS),
+            ("ent|YAML|c/ci.yml|1", "ent|YAML|c/ci.yml|2", RelationshipType.CONTAINS),
+        ]
+        metadata = {
+            "ent|FUNC|a/x.py|1": {"bsg.domain": "code"},
+            "ent|FUNC|a/y.py|1": {"bsg.domain": "code"},
+            "ent|DOC|b/meta.md|1": {"bsg.domain": "metadata"},
+            "ent|DOC|b/meta.md|2": {"bsg.domain": "metadata"},
+            "ent|DOC|b/other.md|1": {"bsg.domain": "metadata"},
+            "ent|DOC|b/other.md|2": {"bsg.domain": "metadata"},
+            "ent|YAML|c/ci.yml|1": {"bsg.domain": "cicd"},
+            "ent|YAML|c/ci.yml|2": {"bsg.domain": "cicd"},
+        }
+        return files, rels, metadata
+
+    def test_edgeless_domain_is_one_community(self):
+        files, rels, metadata = self._edgeless_graph()
+        graph = _make_graph(files, rels, metadata)
+        comms = detect_communities(graph, {
+            "enabled": True, "min_community_entities": 3,
+            "superhub_degree_percentile": 100.0,
+            "domain_grouping": True,
+        })
+        meta_rows = [c for c in comms if c.name == "metadata"]
+        assert meta_rows, "metadata domain row must exist"
+        # The metadata domain collapses: its members live in the domain row
+        # itself — no singleton children.
+        meta_ids = {c.id for c in meta_rows}
+        kids = [c for c in comms if c.parent_id in meta_ids]
+        assert not kids, (
+            f"edge-less domain must not emit singleton children: "
+            f"{[(c.community_id, c.entity_count) for c in kids]}")
+        total_meta_members = sum(c.entity_count for c in meta_rows)
+        assert total_meta_members == 4, f"all 4 metadata entities covered, got {total_meta_members}"
+
+    def test_flat_mode_keeps_residual_rows(self):
+        """The flat case keeps the residual per-atom contract (no collapse)."""
+        files, rels, metadata = self._edgeless_graph()
+        graph = _make_graph(files, rels, metadata)
+        comms = detect_communities(graph, {
+            "enabled": True, "min_community_entities": 3,
+            "superhub_degree_percentile": 100.0,
+            "domain_grouping": False,
+        })
+        # Flat: no domain rows; the doc/ci entities still get rows (residual
+        # materialization — coverage is never dropped in flat mode).
+        assert all(c.parent_id is None for c in comms)
+        assert sum(c.entity_count for c in comms) >= 8

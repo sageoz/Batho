@@ -145,3 +145,32 @@ def test_dep_symbols_register_dot_aliases():
         info = sm.resolve_symbol_dotpath("Try.Tiny.try")
         assert info is not None, "dep symbol unreachable via dot alias"
         assert "Try::Tiny" in info.symbol_id
+
+
+def test_receiver_aliases_multi_import_statements():
+    """Every `x as y` clause is paired with its own target — a terminal
+    statement regex previously mapped only the last alias to the first target."""
+    from batho.modules.extraction.submodules.parser_factory.factory import (
+        get_extractor,
+    )
+
+    source = (
+        b"from pyarrow import array as arr, table as tbl\n"
+        b"import numpy as np, pandas as pd\n\n"
+        b"def f():\n"
+        b"    arr.x()\n"
+        b"    tbl.y()\n"
+        b"    np.z()\n"
+        b"    pd.q()\n"
+    )
+    entities, _ = get_extractor("python").parse_file("x.py", source)
+    aliased = [
+        (e.metadata or {}).get("receiver_aliases")
+        for e in entities
+        if (e.metadata or {}).get("receiver_aliases")
+    ]
+    assert aliased
+    assert aliased[0]["arr"] == "pyarrow.array"
+    assert aliased[0]["tbl"] == "pyarrow.table"
+    assert aliased[0]["np"] == "numpy"
+    assert aliased[0]["pd"] == "pandas"

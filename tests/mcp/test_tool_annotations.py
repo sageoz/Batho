@@ -63,7 +63,7 @@ MUTATING_TOOLS = [
 def test_all_tools_have_annotations(app):
     """Verify every registered tool has annotations set."""
     tools = asyncio.run(app.list_tools())
-    assert len(tools) == 20, f"Expected 20 tools, got {len(tools)}"
+    assert len(tools) == 27, f"Expected 27 tools, got {len(tools)}"
 
     for tool in tools:
         assert tool.annotations is not None, f"Tool {tool.name} has no annotations"

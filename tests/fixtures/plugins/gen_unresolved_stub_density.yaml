@@ -1,0 +1,152 @@
+schema_version: bsg-plugin.v2
+plugin_id: gen_unresolved_stub_density
+name: Generated Unresolved Stub Disposition
+version: 1.0.0
+enabled: true
+description: Quarantines permanently external unresolved stub symbols while preserving first-party pending-resolution targets.
+rules:
+  - rule_id: stub-quarantine-python-builtins
+    name: Quarantine unresolved Python builtin ghosts
+    description: Builtin functions observed as unresolved stubs cannot resolve to in-repo definitions.
+    severity: info
+    priority: 90
+    enabled: true
+    matchers:
+      entity_types:
+        - external_symbol
+      metadata_conditions:
+        - key: stub_resolution_state
+          operator: eq
+          value: pending
+      name_patterns:
+        - sorted
+        - round
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "unresolved stub density — Python builtins cannot resolve in-repo"
+        bsg.quarantined: true
+      add_usn_tags:
+        - ExternalGhost
+  - rule_id: stub-quarantine-path-method-ghosts
+    name: Quarantine unresolved path method ghosts
+    description: Path-like receiver methods observed in unresolved stubs are external filesystem operations.
+    severity: info
+    priority: 90
+    enabled: true
+    matchers:
+      entity_types:
+        - external_symbol
+      metadata_conditions:
+        - key: stub_resolution_state
+          operator: eq
+          value: pending
+      name_patterns:
+        - write_text
+        - '*.write_text'
+        - mkdir
+        - '*.mkdir'
+        - exists
+        - '*.exists'
+        - resolve
+        - '*.resolve'
+        - unlink
+        - '*.unlink'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "unresolved stub density — external path receiver methods cannot resolve in-repo"
+        bsg.quarantined: true
+      add_usn_tags:
+        - ExternalGhost
+  - rule_id: stub-quarantine-data-object-method-ghosts
+    name: Quarantine unresolved data object method ghosts
+    description: String, table, and regex receiver methods observed in unresolved stubs are external object operations.
+    severity: info
+    priority: 90
+    enabled: true
+    matchers:
+      entity_types:
+        - external_symbol
+      metadata_conditions:
+        - key: stub_resolution_state
+          operator: eq
+          value: pending
+      name_patterns:
+        - startswith
+        - '*.startswith'
+        - lower
+        - '*.lower'
+        - to_pylist
+        - '*.to_pylist'
+        - column
+        - '*.column'
+        - m.group
+        - match.group
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "unresolved stub density — external data object methods cannot resolve in-repo"
+        bsg.quarantined: true
+      add_usn_tags:
+        - ExternalGhost
+  - rule_id: stub-quarantine-framework-ghosts
+    name: Quarantine unresolved framework ghosts
+    description: FastMCP and pytest fixture symbols observed as unresolved stubs are external framework entry points.
+    severity: info
+    priority: 90
+    enabled: true
+    matchers:
+      entity_types:
+        - external_symbol
+      metadata_conditions:
+        - key: stub_resolution_state
+          operator: eq
+          value: pending
+      name_patterns:
+        - app.call_tool
+        - mcp_app.call_tool
+        - monkeypatch.setattr
+        - monkeypatch.undo
+        - fastmcp.FastMCP
+        - fastmcp.tools.ToolResult
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "unresolved stub density — external framework symbols cannot resolve in-repo"
+        bsg.quarantined: true
+      add_usn_tags:
+        - ExternalGhost
+  - rule_id: stub-quarantine-logger-method-ghosts
+    name: Quarantine unresolved module logger method ghosts
+    description: Module-level logger methods observed as unresolved stubs are external logging calls; self.* logger targets remain pending-resolution workload.
+    severity: info
+    priority: 90
+    enabled: true
+    matchers:
+      entity_types:
+        - external_symbol
+      metadata_conditions:
+        - key: stub_resolution_state
+          operator: eq
+          value: pending
+      name_patterns:
+        - LOGGER.warning
+        - logger.warning
+        - _logger.warning
+        - _LOGGER.warning
+        - LOGGER.info
+        - logger.info
+        - _logger.info
+        - _LOGGER.info
+        - LOGGER.debug
+        - logger.debug
+        - _logger.debug
+        - _LOGGER.debug
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "unresolved stub density — external module logger methods cannot resolve in-repo"
+        bsg.quarantined: true
+      add_usn_tags:
+        - ExternalGhost

@@ -236,7 +236,13 @@ class ScopeManager:
                 name=name, symbol_id=symbol_id,
             )
             return
-        self._invalidate_resolution_indexes()
+        # Module-suffix index contract: the lazily-built index maps dotted
+        # suffixes of FIRST-PARTY MODULE symbols only (build_module_suffix_index
+        # filters is_external and symbol_type != "MODULE"). Non-module defines
+        # cannot change it — invalidating on every define defeated the cache
+        # and forced a full global-table rescan per stub during resolution.
+        if symbol_type == "MODULE":
+            self._invalidate_resolution_indexes()
         current_scope = self.get_current_scope()
         symbol_info = SymbolInfo(
             symbol_id=symbol_id,
@@ -330,8 +336,13 @@ class ScopeManager:
         flat key so later third-party registrations of the same bare name
         (common for re-exports) are rejected instead of shadowing the
         stdlib symbol.
+
+        No index invalidation here: externals are excluded from the
+        module-suffix index by construction (build_module_suffix_index filters
+        ``is_external``), and dotpath synthesis registers synthesized externals
+        per resolved stub — invalidating on each would rebuild the index once
+        per stub (the module-suffix rebuild storm).
         """
-        self._invalidate_resolution_indexes()
         if not stdlib:
             with self._stdlib_lock:
                 if name in self._stdlib_flat_keys:
@@ -483,9 +494,19 @@ class ScopeManager:
                 prefix_info = self.resolve_symbol(prefix, lang_hint)
                 if prefix_info and prefix_info.is_external:
                     # Synthesize SymbolInfo for the sub-symbol
-                    # We assume it exists if the parent module is external
+                    # We assume it exists if the parent module is external.
+                    # Separator guard (f6ae6dea546c): a prefix synthesized for
+                    # an intermediate module (e.g. `pyarrow/compute`) carries
+                    # no trailing delimiter — without the guard the member
+                    # append corrupts to `pyarrow/computeequal` depending on
+                    # registration order.
+                    sep = (
+                        ""
+                        if prefix_info.symbol_id.endswith(("/", "."))
+                        else "."
+                    )
                     return SymbolInfo(
-                        symbol_id=f"{prefix_info.symbol_id}{'.'.join(parts[i:])}",
+                        symbol_id=f"{prefix_info.symbol_id}{sep}{'.'.join(parts[i:])}",
                         symbol_type="external",
                         scope_path=prefix_info.scope_path,
                         is_external=True
@@ -502,8 +523,12 @@ class ScopeManager:
                 prefix = "/".join(parts[:i])
                 prefix_info = self.resolve_symbol(prefix, lang_hint)
                 if prefix_info and prefix_info.is_external:
+                    # Same separator guard as the dotpath branch
+                    # (f6ae6dea546c): `pkg/sub` + `x` must not become
+                    # `pkg/subx` when the intermediate prefix was synthesized.
+                    sep = "" if prefix_info.symbol_id.endswith("/") else "/"
                     return SymbolInfo(
-                        symbol_id=f"{prefix_info.symbol_id}{'/'.join(parts[i:])}",
+                        symbol_id=f"{prefix_info.symbol_id}{sep}{'/'.join(parts[i:])}",
                         symbol_type="external",
                         scope_path=prefix_info.scope_path,
                         is_external=True,
@@ -585,4 +610,5 @@ class ScopeManager:
                         )
                         for name, info in symbols_map.items()
                     }
+        self._invalidate_resolution_indexes()
 

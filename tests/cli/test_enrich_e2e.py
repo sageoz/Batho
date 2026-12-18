@@ -98,6 +98,10 @@ async def test_enrich_e2e_build_profile_validate_apply_score(repo, tmp_path):
     assert "noise_path_entities_not_quarantined" in gap_names
     # build wrote the report files + enrich columns itself
     assert (repo / ".batho" / "report" / "overview.md").exists()
+    assert (repo / ".batho" / "review" / "review.md").exists()
+    assert sorted(
+        p.name for p in (repo / ".batho" / "report").iterdir()
+    ) == ["overview.md"]
 
     # --- write plugin into .batho/plugins (fixture gate requires the plugin
     # path to resolve under the repo root — path-sandboxed) ---

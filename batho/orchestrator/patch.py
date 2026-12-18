@@ -23,7 +23,12 @@ from batho.utils.memory_monitor import get_rss_mb, should_flush_for_memory
 from batho.modules.compression.bsg_map import BSGMap
 from batho.modules.graph.builder.codegraph import InMemoryGraph
 from batho.utils.hash import compute_file_hash
-from batho.orchestrator.build import _decode_precompiled_batch
+from batho.orchestrator.build import (
+    _clear_communities_ipc,
+    _decode_precompiled_batch,
+    _ensure_agent_layout_best_effort,
+    _stale_community_review_payload,
+)
 
 LOGGER = get_logger(__name__, component="orchestrator.patch")
 
@@ -299,6 +304,9 @@ def _estimate_batch_size_bytes(batch_item: dict) -> int:
 
 def run_patch(options: PatchOptions) -> PatchResult:
     """Incremental patch of an existing .batho artifact bundle."""
+    from batho.orchestrator.build import _apply_no_plugins_env
+
+    _apply_no_plugins_env(getattr(options, "no_plugins", False))
     from batho.modules.storage.arrow_bundle import resolve_bundle_dir, get_bundle
     from batho.modules.storage.arrow_bundle.incremental import IncrementalEngine, FileChangeType
 
@@ -360,6 +368,8 @@ def run_patch(options: PatchOptions) -> PatchResult:
 
         base_run_internal_id = db.get_run_internal_id(base_run_uuid)
         cfg = get_config_cached()
+        _cp_hits_total: dict = {}
+        _cp_plugins: dict = {}
         memory_cfg = cfg.get("memory", {})
         community_cfg = cfg.get("community_detection", {})
         rss_flush_threshold_mb = float(memory_cfg.get("rss_flush_threshold_mb", 1000.0))
@@ -871,6 +881,14 @@ def run_patch(options: PatchOptions) -> PatchResult:
                         # Build BSGMap as fallback for files not in precompiled blobs
                         bsg_map_batch = BSGMap.build(batch_graph, str(root))
 
+                        # Post-extraction rule completion pass ran inside
+                        # build_graph pre-compact (post-compact Arrow is
+                        # read-only — see build.py). Accumulate its telemetry.
+                        _cp_result = getattr(indexer, "rule_completion_stats", None) or {}
+                        for _rn, _cnt in (_cp_result.get("hits") or {}).items():
+                            _cp_hits_total[_rn] = _cp_hits_total.get(_rn, 0) + _cnt
+                        _cp_plugins.update(_cp_result.get("plugins") or {})
+
                         for change in valid_changes:
                             file_rel = change.path
                             decoded = decoded_by_file.get(file_rel)
@@ -919,6 +937,9 @@ def run_patch(options: PatchOptions) -> PatchResult:
                                         "end_line": e_dict.get("end_line"),
                                         "signature": e_dict.get("signature"),
                                         "content_hash": e.content_hash if hasattr(e, "content_hash") else e_dict.get("content_hash", ""),
+                                        # metadata carries rule stamps (bsg.*) —
+                                        # matches the precompiled-blob path.
+                                        "metadata": e_dict.get("metadata"),
                                     })
 
                                 delta_entities = []
@@ -967,6 +988,10 @@ def run_patch(options: PatchOptions) -> PatchResult:
                                         "signature": _ent.signature,
                                         "fqn": _ent.fqn,
                                         "is_exported": False,
+                                        # bsg.* rule stamps — writer projection
+                                        # bounds what persists; a bare dict
+                                        # silently dropped module-entity rule hits.
+                                        "metadata": dict(_ent.metadata or {}),
                                     })
 
                             rels_list = relationships_data
@@ -1199,6 +1224,8 @@ def run_patch(options: PatchOptions) -> PatchResult:
         # Runs BEFORE the enrich collect so the gap profile's community
         # stats reflect this run, not the previous one.
         community_cfg = cfg.get("community_detection", {})
+        # Stale-marker — see build.py (zero-state review override below).
+        communities_stale = False
         if community_cfg.get("enabled", True):
             try:
                 from batho.modules.graph.community import detect_communities, communities_to_rows
@@ -1291,7 +1318,7 @@ def run_patch(options: PatchOptions) -> PatchResult:
                         if final_comm_path.exists() else []
                     )
                     _max_card = int(
-                        (community_cfg.get("llm") or {}).get("max_card_tokens", 200)
+                        community_cfg.get("max_card_tokens", 200)
                     )
                     _carried = carry_forward_labels(
                         comm_rows, _prev_rows, graph, _max_card
@@ -1300,6 +1327,13 @@ def run_patch(options: PatchOptions) -> PatchResult:
                         LOGGER.info("community_labels_carried", carried=_carried)
                 except Exception as exc:
                     LOGGER.warning("community_labels_carry_failed", error=str(exc))
+
+                # Spec-03: replay the agent refinement journal (see build.py).
+                try:
+                    from batho.modules.graph.community_replay import replay_from_journal
+                    replay_from_journal(comm_rows, bundle_dir, community_cfg, graph)
+                except Exception as exc:
+                    LOGGER.warning("refinement_replay_wiring_failed", error=str(exc))
 
                 comm_path = bundle_dir / "communities.tmp.ipc"
                 write_simple_ipc(comm_rows, COMMUNITIES_SCHEMA, comm_path)
@@ -1313,6 +1347,28 @@ def run_patch(options: PatchOptions) -> PatchResult:
                 )
             except Exception as exc:
                 LOGGER.warning("community_detection_rebuild_failed", error=str(exc))
+                # Keep the old file (label carry-forward on transient
+                # failure) but name the staleness — the review bundle must
+                # not present those rows as fresh.
+                from batho.modules.storage.arrow_bundle import (
+                    resolve_bundle_dir as _resolve_bundle_dir,
+                )
+                communities_stale = (
+                    _resolve_bundle_dir(root) / "communities.ipc"
+                ).exists()
+                if communities_stale:
+                    LOGGER.warning(
+                        "communities_ipc_stale",
+                        path=str(_resolve_bundle_dir(root) / "communities.ipc"),
+                        reason="community_detection_rebuild_failed",
+                    )
+        else:
+            # Detection disabled: clear rows from an earlier
+            # detection-enabled run so downstream observes the true
+            # zero-community state.
+            from batho.modules.storage.arrow_bundle import resolve_bundle_dir
+
+            _clear_communities_ipc(resolve_bundle_dir(root), db)
 
         artifact_blobs_cfg = cfg.get("artifact_blobs", {})
 
@@ -1322,6 +1378,47 @@ def run_patch(options: PatchOptions) -> PatchResult:
         _rule_stats_payload = _rules_section.get("rule_stats_payload")
         if _rule_stats_payload:
             _rule_stats_payload = {**_rule_stats_payload, "run_kind": "patch"}
+            # Merge completion-pass hits — see build.py for rationale.
+            # plugin_hits is defined as the per-rule hit sum, so completion
+            # hits must aggregate into it too; per_rule remains
+            # worker-time-only by contract (completion-pass-only rules get
+            # no per_rule row, their hits visible via rule_hits / rule_perf
+            # / plugin_hits). Keep in lockstep with build.py.
+            if _cp_hits_total:
+                _merged_rule_hits = dict(_rule_stats_payload.get("rule_hits") or {})
+                _merged_perf = {
+                    k: dict(v)
+                    for k, v in (_rule_stats_payload.get("rule_perf") or {}).items()
+                }
+                _merged_plugin_hits = dict(
+                    _rule_stats_payload.get("plugin_hits") or {}
+                )
+                for _rn, _cnt in _cp_hits_total.items():
+                    _merged_rule_hits[_rn] = _merged_rule_hits.get(_rn, 0) + _cnt
+                    _row = _merged_perf.setdefault(
+                        _rn,
+                        {
+                            "plugin": _cp_plugins.get(_rn, ""),
+                            "hits": 0,
+                            "match_calls": 0,
+                            "total_ns": 0,
+                            "avg_ns": 0,
+                        },
+                    )
+                    if not _row.get("plugin"):
+                        _row["plugin"] = _cp_plugins.get(_rn, "")
+                    _row["hits"] = int(_row.get("hits") or 0) + _cnt
+                    _cp_plugin_id = _cp_plugins.get(_rn, "")
+                    if _cp_plugin_id:
+                        _merged_plugin_hits[_cp_plugin_id] = (
+                            _merged_plugin_hits.get(_cp_plugin_id, 0) + _cnt
+                        )
+                _rule_stats_payload = {
+                    **_rule_stats_payload,
+                    "rule_hits": _merged_rule_hits,
+                    "rule_perf": _merged_perf,
+                    "plugin_hits": _merged_plugin_hits,
+                }
 
         # Security audit: reuse the interception stats merged during worker
         # extraction (same source build uses); empty skeleton when rules are
@@ -1348,7 +1445,17 @@ def run_patch(options: PatchOptions) -> PatchResult:
             rule_stats_payload=_rule_stats_payload,
             entity_count=total_entities,
         )
+        # Stale communities.ipc (detection failed) must not masquerade as
+        # fresh review stats — rewrite the bundle as zero-state so
+        # consumers see the honest "no current communities" view.
+        if communities_stale:
+            _enrich["community_review"] = _stale_community_review_payload(db, root)
 
+        _plugin_report = (
+            _plugin_report_payload(plugin_host, telemetry)
+            if plugin_host is not None
+            else None
+        )
         db.finalize_run_artifacts(
             run_internal_id,
             artifacts={
@@ -1359,6 +1466,7 @@ def run_patch(options: PatchOptions) -> PatchResult:
                 "artifact_payload": metrics["artifact_payload"],
                 "delta_stats": delta_stats,
                 "rule_stats": _rule_stats_payload,
+                "plugin_report": _plugin_report,
                 **_enrich,
             },
             blob_config=artifact_blobs_cfg
@@ -1367,13 +1475,14 @@ def run_patch(options: PatchOptions) -> PatchResult:
             root,
             profile=_enrich.get("enrich_profile"),
             score=_enrich.get("enrich_score"),
+            community_review=_enrich.get("community_review"),
             context_overview=metrics.get("context_overview"),
-            plugin_report=(
-                _plugin_report_payload(plugin_host, telemetry)
-                if plugin_host is not None
-                else None
-            ),
+            plugin_report=_plugin_report,
+            refinement_score=_enrich.get("refinement_score"),
         )
+        # Spec-03 §9: `.batho/agent/{decisions,plugins}/` exists after any
+        # patch — best-effort, never fails the run.
+        _ensure_agent_layout_best_effort(root)
 
         LOGGER.info(
             "patch_complete",

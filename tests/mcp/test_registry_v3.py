@@ -84,7 +84,7 @@ class TestV2ToV3Migration:
         first = reg.load()[0]
 
         data = json.loads(cfg.read_text(encoding="utf-8"))
-        assert data["version"] == 3
+        assert data["version"] == 4
         assert data["repos"][0]["id"] == first.id
 
         # Second load returns the SAME id (not regenerated)
@@ -120,7 +120,7 @@ class TestV2ToV3Migration:
         assert e.last_built_at is not None
         assert len(e.id) == 32
 
-    def test_v2_resaved_as_v3_on_mutation(self, tmp_path: Path):
+    def test_v2_resaved_as_v4_on_mutation(self, tmp_path: Path):
         cfg = tmp_path / "mcp-repos.json"
         _write_v2_fixture(cfg)
 
@@ -128,7 +128,7 @@ class TestV2ToV3Migration:
         reg.update_sync_state("legacy-repo", "idle")
 
         data = json.loads(cfg.read_text(encoding="utf-8"))
-        assert data["version"] == 3
+        assert data["version"] == 4
         r = data["repos"][0]
         assert len(r["id"]) == 32
         assert r["mode"] == "local"

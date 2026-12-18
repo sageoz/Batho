@@ -275,7 +275,13 @@ TOOLSETS: dict[str, set[str]] = {
         "get_file_graph", "file_connectivity", "search_entities", "get_delta",
     },
     "diagnostics": {"batho_status", "batho_list_runs", "batho_history"},
-    "registry": {"list_repos", "add_repo", "remove_repo"},
+    "registry": {"list_repos", "add_repo", "remove_repo", "set_default_repo"},
+    "refinement": {
+        # The batho-refine loop surface (docs-local/tasks/task-16): hosts
+        # with tool-count limits can enable just this group.
+        "refine_report", "get_communities", "profile_entities",
+        "refine_trial", "refine_apply", "read_artifact_table",
+    },
     "admin": {
         "batho_build", "batho_patch", "batho_export",
         "batho_gc", "batho_fix", "batho_load",
@@ -568,71 +574,99 @@ def _with_repo_lock(root_path: str, fn: Any) -> Any:
         return fn()
 
 
-def _resolve_repo(repo: str | None, default_root: str | None) -> tuple[str, BathoBundleReader]:
-    """Resolve repo name to (repo_name, reader).
+def _repo_ladder_error(registry: RepoRegistry | None) -> ValueError:
+    """DR-4 teaching error: no registered repo has a Batho artifact.
 
-    Priority: explicit repo arg > registry default (first entry) > --root fallback.
-    Returns (repo_name_or_root, reader).
+    Renders every registered repo with artifact status and the three fixes,
+    reusing the message shape of _check_artifact_for_repo.
     """
-    global _pool
-    if _pool is None:
-        _pool = _ReaderPool()
+    lines = ["Repo resolution failed: no registered repo has a Batho artifact."]
+    if registry is not None:
+        for entry in registry.list_all():
+            state = "present" if RepoRegistry.has_artifact(entry) else "MISSING"
+            lines.append(f"  - {entry.name} ({entry.path}) — artifact: {state}")
+    lines.append(
+        'Fix: pass repo="<name>", call set_default_repo("<name>"), '
+        "or run `batho build` in a repo root and add_repo it."
+    )
+    return ValueError("\n".join(lines))
 
-    # Explicit repo name provided
+
+def _resolve_repo_target(
+    repo: str | None,
+    registry: RepoRegistry | None,
+    default_root: str | None,
+) -> tuple[str, str]:
+    """DR-1 default-repo ladder decision (SPEC_MCP_DEFAULT_REPO).
+
+    Returns (repo_name_or_root, resolved_via) where resolved_via is one of
+    ``explicit | sticky | sole_artifact | most_recent | root_fallback``.
+    Raises the DR-4 teaching error when nothing resolvable exists. Shared by
+    _resolve_repo and _resolve_root_path so both paths agree by construction.
+    """
     if repo:
-        if _pool._registry and _pool._registry.get(repo):
-            return repo, _pool.get_by_repo(repo)
+        if registry and registry.get(repo):
+            return repo, "explicit"
         raise ValueError(
-            f"Repo '{repo}' not found in registry. "
-            f"Available: {[e.name for e in _pool._registry.list_all()] if _pool._registry else 'no registry'}"
+            f"Repo '{repo}' is not registered in the MCP registry. "
+            f"Available: {[e.name for e in registry.list_all()] if registry else 'no registry'}"
         )
-
-    # No repo arg — try registry default (first entry)
-    if _pool._registry:
-        entries = _pool._registry.list_all()
-        if entries:
-            return entries[0].name, _pool.get_by_repo(entries[0].name)
-
-    # Fallback to --root (backward compat)
+    if registry:
+        entry, via = registry.resolve_default()
+        if entry is not None:
+            return entry.name, via
+        # L4: --root fallback (backward compat) before the L5 teaching error.
+        if default_root:
+            return str(Path(default_root).resolve()), "root_fallback"
+        raise _repo_ladder_error(registry)
     if default_root:
-        root = str(Path(default_root).resolve())
-        return root, _pool.get_by_root(root)
-
+        return str(Path(default_root).resolve()), "root_fallback"
     raise ValueError(
         "No repo specified and no registry entries found. "
         "Call list_repos to see registered repos or pass repo parameter."
     )
 
 
+def _resolve_repo(repo: str | None, default_root: str | None) -> tuple[str, BathoBundleReader, str]:
+    """Resolve repo name to (repo_name, reader, resolved_via).
+
+    Priority (DR-1 ladder): explicit repo arg > sticky default > sole repo
+    with an artifact > most recently built repo with an artifact (deterministic
+    tie-breaks) > --root fallback > teaching error. See
+    docs-local/SPEC_MCP_DEFAULT_REPO.md.
+    """
+    global _pool
+    if _pool is None:
+        _pool = _ReaderPool()
+
+    target, resolved_via = _resolve_repo_target(repo, _pool._registry, default_root)
+    if _pool._registry and _pool._registry.get(target):
+        return target, _pool.get_by_repo(target), resolved_via
+    return target, _pool.get_by_root(target), resolved_via
+
+
 def _resolve_root_path(repo: str | None, default_root: str | None, registry: RepoRegistry | None) -> str:
     """Resolve repository filesystem root path securely.
 
     Resolution order (trust is anchored in the registry / --root CLI flag,
-    never in untrusted client-supplied paths):
+    never in untrusted client-supplied paths) — the DR-1 ladder shared with
+    _resolve_repo via _resolve_repo_target, so both paths agree by
+    construction:
       1. ``repo`` matches a registered entry → that entry's validated path.
-      2. ``repo`` omitted + registry has entries → first entry's path.
-      3. ``repo`` omitted + ``default_root`` set (server --root flag) → that path.
-      4. Otherwise → ValueError.
+      2. ``repo`` omitted → sticky default → sole/most-recent artifact repo.
+      3. ``repo`` omitted, no artifact repo, ``default_root`` set → that path.
+      4. Otherwise → teaching error.
 
     Unregistered ``repo`` strings are rejected so an MCP client cannot target
     arbitrary filesystem locations.
     """
     try:
-        if repo and registry:
-            entry = registry.get(repo)
+        target, _via = _resolve_repo_target(repo, registry, default_root)
+        if registry:
+            entry = registry.get(target)
             if entry:
                 return str(sanitize_path(entry.path, allow_absolute=True))
-            raise ValueError(
-                f"Repo '{repo}' is not registered in the MCP registry. "
-                f"Registered repos: {[e.name for e in registry.list_all()]}"
-            )
-        if registry:
-            entries = registry.list_all()
-            if entries:
-                return str(sanitize_path(entries[0].path, allow_absolute=True))
-        if default_root:
-            return str(sanitize_path(default_root, allow_absolute=True))
-        raise ValueError("Cannot resolve repository root path.")
+        return str(sanitize_path(target, allow_absolute=True))
     except PathSecurityError as exc:
         raise ValueError(f"Invalid path: {exc}") from exc
 
@@ -809,12 +843,14 @@ def register_tools(
         disabled_tools = set(DEFAULT_DISABLED_TOOLS)
     disabled_tools = disabled_tools or set()
 
-    # All 20 tool names — used to compute the removal set when an allowlist
+    # All 26 tool names — used to compute the removal set when an allowlist
     # is specified (remove everything NOT in the allowlist).
     _ALL_TOOL_NAMES = {
-        "list_repos", "add_repo", "remove_repo",
+        "list_repos", "add_repo", "remove_repo", "set_default_repo",
         "graph_overview", "graph_query", "get_entity", "trace_path",
         "get_file_graph", "file_connectivity", "search_entities", "get_delta",
+        "refine_report", "get_communities", "profile_entities",
+        "refine_trial", "refine_apply", "read_artifact_table",
         "batho_status", "batho_list_runs", "batho_history",
         "batho_build", "batho_patch", "batho_export",
         "batho_gc", "batho_fix", "batho_load",
@@ -861,6 +897,8 @@ def register_tools(
         if not entries:
             return _err("No repos registered.",
                          error_type=CLIENT_ERROR, hint="Call add_repo(name, path) to register a repo. The repo must have a .batho artifact (run 'batho build' first).")
+        resolved_default, resolved_via = registry.resolve_default()
+        sticky_default = registry.default_name()
         lines = ["## Registered Repos", ""]
         structured_repos = []
         for entry in entries:
@@ -874,7 +912,9 @@ def register_tools(
                     entity_count = agent_table.num_rows
                 except Exception:
                     pass
-            lines.append(f"- **{entry.name}** — {entry.path} ({status}, {entity_count} entities, watch: {entry.watch})")
+            is_default = resolved_default is not None and entry.name == resolved_default.name
+            marker = " — ← default" if is_default else ""
+            lines.append(f"- **{entry.name}** — {entry.path} ({status}, {entity_count} entities, watch: {entry.watch}){marker}")
             structured_repos.append({
                 "name": entry.name,
                 "path": entry.path,
@@ -882,8 +922,14 @@ def register_tools(
                 "entity_count": entity_count,
                 "watch": entry.watch,
                 "sync_state": entry.sync_state,
+                "default": is_default,
             })
-        structured = {"repos": structured_repos, "total": len(structured_repos)}
+        structured = {
+            "repos": structured_repos,
+            "total": len(structured_repos),
+            "sticky_default": sticky_default,
+            "resolved_via": resolved_via,
+        }
         return ToolResult(content=[TextContent(type="text", text="\n".join(lines))], structured_content=structured)
 
     @app.tool(annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True))
@@ -953,7 +999,8 @@ def register_tools(
         except Exception:
             entity_count = 0
         watch_str = "✓ enabled" if watch else "✗ disabled"
-        markdown = f"## Repo Registered\n\n- **{name}** — {resolved}\n- Entities: {entity_count}\n- Artifact: ✓ ready\n- Watch: {watch_str} (mode: {entry.watch_mode})"
+        sticky_default = registry.default_name()
+        markdown = f"## Repo Registered\n\n- **{name}** — {resolved}\n- Entities: {entity_count}\n- Artifact: ✓ ready\n- Watch: {watch_str} (mode: {entry.watch_mode})\n- Sticky default: {sticky_default or 'none'} (unchanged)"
         structured = {
             "name": name,
             "path": resolved,
@@ -965,6 +1012,7 @@ def register_tools(
             "max_file_size_kb": max_file_size_kb,
             "entity_count": entity_count,
             "has_artifact": True,
+            "sticky_default": sticky_default,
         }
         return ToolResult(content=[TextContent(type="text", text=markdown)], structured_content=structured)
 
@@ -993,8 +1041,54 @@ def register_tools(
         if watcher:
             watcher.unwatch(name)
         _pool.invalidate(name)
-        markdown = f"## Repo Removed\n\n- **{name}** — removed from registry"
-        structured = {"name": name, "removed": True}
+        sticky_default = registry.default_name()
+        markdown = f"## Repo Removed\n\n- **{name}** — removed from registry\n- Sticky default: {sticky_default or 'none'}"
+        structured = {"name": name, "removed": True, "sticky_default": sticky_default}
+        return ToolResult(content=[TextContent(type="text", text=markdown)], structured_content=structured)
+
+    @app.tool(annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=False, idempotentHint=True))
+    def set_default_repo(name: str) -> ToolResult:
+        """Register the sticky default repo used when a tool call omits `repo`.
+
+        USE when multiple registered repos have artifacts and zero-arg tool
+        calls should target a specific one (Graphify's set_workspace pattern).
+        DO NOT USE for querying (use list_repos / batho_status to inspect the
+        current default). The pin persists in the registry document (v4) and
+        survives server restarts; it is a preference, not an override — if the
+        pinned repo's artifact disappears, resolution falls through the
+        artifact-aware ladder (sticky → sole artifact repo → most recently
+        built). Pinning a repo without an artifact is allowed (intent to
+        build later) but the ladder will skip it until one exists. Returns
+        the pinned repo, the current sticky default, and the ladder
+        resolution (resolved_via + resolved repo).
+
+        Args:
+            name: Name of a registered repo (see list_repos).
+        """
+        if not registry:
+            return _err("No registry configured.",
+                         error_type=CLIENT_ERROR, hint="Start the server with 'batho mcp --root /path/to/repo' instead.")
+        entry = registry.set_default(name)
+        if entry is None:
+            available = [e.name for e in registry.list_all()]
+            return _err(f"Repo '{name}' not found in registry.",
+                         error_type=CLIENT_ERROR,
+                         hint=f"Available repos: {available}. Call list_repos first.")
+        has_art = RepoRegistry.has_artifact(entry)
+        resolved, via = registry.resolve_default()
+        warn = "" if has_art else "\n- ⚠️ No artifact yet — the ladder will skip this default until one exists."
+        markdown = (
+            f"## Default Repo Set\n\n"
+            f"- **{name}** — pinned as sticky default{warn}\n"
+            f"- Resolves now via: {via} → {resolved.name if resolved else 'none'}"
+        )
+        structured = {
+            "name": name,
+            "sticky_default": registry.default_name(),
+            "has_artifact": has_art,
+            "resolved_via": via,
+            "resolved_repo": resolved.name if resolved else None,
+        }
         return ToolResult(content=[TextContent(type="text", text=markdown)], structured_content=structured)
 
     @app.tool(
@@ -1016,12 +1110,12 @@ def register_tools(
         summary plus structured stats and community summaries.
 
         Args:
-            repo: Name of the registered repo. If None, uses the default (first registered) repo.
+            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder: sticky default (set_default_repo) → sole repo with an artifact → most recently built repo with an artifact (deterministic). See batho_status.
             response_format: Output verbosity: 'summary' (default, ~200 tokens), 'concise', or 'detailed'.
             max_tokens: Maximum tokens for the content field. Default: 25000.
         """
         try:
-            repo_name, reader = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
             return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
         entry = registry.get(repo_name) if registry else None
@@ -1211,6 +1305,7 @@ def register_tools(
                 "tokens_used": estimate_tokens(markdown),
                 "token_budget": max_tokens,
                 "truncated": truncated,
+                "resolved_via": resolved_via,
             },
         }
         res = ToolResult(content=[TextContent(type="text", text=markdown)], structured_content=structured)
@@ -1247,7 +1342,7 @@ def register_tools(
         graph.nodes + graph.edges plus meta with totals and applied_filters.
 
         Args:
-            repo: Name of the registered repo. If None, uses the default repo.
+            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status).
             file_path: Filter to entities in a specific file (forward slashes).
             entity_types: Filter to specific entity types (e.g. ['FUNCTION', 'CLASS']).
             entity_categories: Filter by entity category (expands to member types).
@@ -1289,7 +1384,7 @@ def register_tools(
         if relation_types:
             relation_types = [rt.upper() for rt in relation_types]
         try:
-            repo_name, reader = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
             return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
 
@@ -1510,6 +1605,7 @@ def register_tools(
             applied_filters=applied_filters or None,
             resolver=get_resolver(reader),
         )
+        structured.setdefault("meta", {})["resolved_via"] = resolved_via
         # Report quarantine suppression the way search_entities does — nothing
         # in the output otherwise states how many nodes were hidden.
         if unresolved_suppressed or quarantined_suppressed:
@@ -1551,12 +1647,12 @@ def register_tools(
 
         Args:
             entity_id: Entity ID or display name from search_entities or graph_query results.
-            repo: Name of the registered repo. If None, uses the default repo.
+            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status).
             include_source: If True, includes source code from storage_views. Default: False.
             response_format: 'detailed' (default), 'concise'.
         """
         try:
-            repo_name, reader = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
             return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
 
@@ -1645,6 +1741,7 @@ def register_tools(
             artifact_generation=gen,
             resolver=get_resolver(reader),
         )
+        structured.setdefault("meta", {})["resolved_via"] = resolved_via
         if stub_refs_merged:
             structured.setdefault("meta", {})["stub_refs_merged"] = stub_refs_merged
         res = ToolResult(content=[TextContent(type="text", text=markdown)], structured_content=structured)
@@ -1690,7 +1787,7 @@ def register_tools(
         Args:
             source_entity_id: Entity ID or display name of the starting point.
             target_entity_id: Entity ID or display name of the destination.
-            repo: Name of the registered repo. If None, uses the default repo.
+            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status).
             max_depth: Maximum BFS depth. Default: 5. Maximum: 20.
             relation_types: Filter to specific relation types (e.g. ['CALLS']).
             symbol_roles: Filter relationships by symbol role (e.g. ['Import']).
@@ -1710,7 +1807,7 @@ def register_tools(
         if validation_err is not None:
             return validation_err
         try:
-            repo_name, reader = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
             return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
 
@@ -1977,6 +2074,7 @@ def register_tools(
                 "artifact_generation": _manifest_gen(reader),
                 "edge_priority": edge_priority_meta,
                 **({"applied_filters": trace_applied_filters} if trace_applied_filters else {}),
+                "resolved_via": resolved_via,
             },
         }
         res = ToolResult(content=[TextContent(type="text", text="\n".join(lines))], structured_content=structured)
@@ -2003,13 +2101,13 @@ def register_tools(
 
         Args:
             file_path: Path to the file (relative to repo root, forward slashes).
-            repo: Name of the registered repo. If None, uses the default repo.
+            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status).
             include_cross_file_refs: If True (default), includes stub entities from cross-file references.
             response_format: 'concise' (default), 'detailed'.
             max_tokens: Maximum tokens for content field. Default: 25000.
         """
         try:
-            repo_name, reader = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
             return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
 
@@ -2096,6 +2194,7 @@ def register_tools(
             artifact_generation=gen,
             resolver=resolver,
         )
+        structured.setdefault("meta", {})["resolved_via"] = resolved_via
         structured["file_dependencies"] = file_dependencies
         res = ToolResult(content=[TextContent(type="text", text=markdown)], structured_content=structured)
         return _inject_banner(res, repo_name, file_path=norm_fp)
@@ -2125,7 +2224,7 @@ def register_tools(
 
         Args:
             file_path: Path to the file (relative to repo root, forward slashes).
-            repo: Name of the registered repo. If None, uses the default repo.
+            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status).
             direction: 'outgoing' (files this file depends on), 'incoming'
                 (files that depend on it), or 'both' (default).
             include_external: If True, includes stdlib/external references. Default: False.
@@ -2137,7 +2236,7 @@ def register_tools(
         if validation_err is not None:
             return validation_err
         try:
-            repo_name, reader = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
             return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
 
@@ -2252,6 +2351,7 @@ def register_tools(
                 tokens_used=estimate_tokens(truncated_md), token_budget=max_tokens,
             ),
         }
+        structured["meta"]["resolved_via"] = resolved_via
         res = ToolResult(content=[TextContent(type="text", text=truncated_md)], structured_content=structured)
         return _inject_banner(res, repo_name, file_path=norm_fp)
 
@@ -2293,7 +2393,7 @@ def register_tools(
 
         Args:
             query: Substring or regex pattern to match entity names.
-            repo: Name of the registered repo. If None, uses the default repo.
+            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status).
             entity_types: Filter to specific types (e.g. ['FUNCTION', 'CLASS']).
             entity_categories: Filter by entity category (expands to member types).
                 Valid categories: 'code', 'external', 'infrastructure', 'markup', 'structural'.
@@ -2318,7 +2418,7 @@ def register_tools(
         if cat_err is not None:
             return cat_err
         try:
-            repo_name, reader = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
             return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
 
@@ -2467,6 +2567,1051 @@ def register_tools(
         res = ToolResult(content=[TextContent(type="text", text="\n".join(lines))], structured_content=structured)
         return _inject_banner(res, repo_name)
 
+    # -------------------------------------------------------------------
+    # Refinement-loop tools (SPEC: docs-local/tasks/task-11, task-12)
+    # -------------------------------------------------------------------
+
+    @app.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True))
+    def get_communities(
+        repo: str | None = None,
+        detail: str = "summary",
+        community_ids: list[int] | None = None,
+        include_absorbed: bool = False,
+        max_tokens: int = 25000,
+    ) -> ToolResult:
+        """Get the community bundle for a repo: summary rows, evidence cards, merge/split candidates, or full member lists.
+
+        USE in refinement Phase 5: detail="summary" for the partition overview
+        + bundle hash + config echo; detail="cards" for the per-community
+        evidence cards (with member_digest anchors) that labelling and merge
+        adjudication read; detail="candidates" for the grey-band/oversized/
+        tiny worklist; detail="members" (with community_ids) for the exact
+        member entity ids that split partitions must cover. DO NOT USE for
+        single-entity lookup (use get_entity) or refinement-loop state (use
+        refine_report). Returns typed sections; member lists and card sets
+        are token-capped with an explicit truncated flag.
+
+        Args:
+            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status).
+            detail: Which view: 'summary' (default), 'cards', 'candidates', or 'members'.
+            community_ids: Optional community-id filter (cards/members). REQUIRED for detail='members'.
+            include_absorbed: Include communities absorbed by merges (default False — live rows only).
+            max_tokens: Maximum tokens for the content field. Default: 25000.
+        """
+        allowed_details = ("summary", "cards", "candidates", "members")
+        if detail not in allowed_details:
+            return _err(
+                f"Unknown detail '{detail}'.",
+                error_type=CLIENT_ERROR,
+                hint=f"Allowed details: {list(allowed_details)}.",
+            )
+        try:
+            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+        except ValueError as e:
+            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        entry = registry.get(repo_name) if registry else None
+        if entry:
+            artifact_err = _check_artifact_for_repo(entry)
+            if artifact_err:
+                return _err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
+        root = Path(entry.path).resolve() if entry else Path(repo_name)
+
+        table = reader._get_table("communities")
+        if table.num_rows == 0:
+            return _err("No communities found in the artifact.",
+                         error_type=EXTERNAL_ERROR, hint="Run 'batho build --root <path>' first — communities are detected at build time.")
+        rows = table.to_pylist()
+        if not include_absorbed:
+            rows = [r for r in rows if r.get("absorbed_into") is None]
+        rows.sort(key=lambda r: (-int(r.get("entity_count") or 0), int(r.get("community_id") or 0)))
+        by_id = {int(r["community_id"]): r for r in rows}
+
+        if community_ids:
+            unknown = [cid for cid in community_ids if int(cid) not in by_id]
+            if unknown:
+                return _err(
+                    f"Unknown community ids: {unknown}.",
+                    error_type=CLIENT_ERROR,
+                    hint=f"Valid ids are 0..{max(by_id)} (live rows; pass include_absorbed=true for absorbed ones).",
+                )
+
+        from batho.modules.graph.community_decisions import compute_member_digest
+
+        def _parent_label(r: dict[str, Any]) -> str | None:
+            pid = r.get("parent_id")
+            if pid is None:
+                return None
+            parent = by_id.get(int(pid))
+            return (parent or {}).get("heuristic_label")
+
+        def _dominant_dirs(r: dict[str, Any], top: int = 3) -> list[str]:
+            counts: dict[str, int] = {}
+            for fp in r.get("file_paths") or []:
+                d = str(fp).replace("\\", "/").rsplit("/", 1)[0]
+                # Repo-relative: strip the checkout prefix when present.
+                if d.startswith(str(root)):
+                    d = d[len(str(root)):] or "/"
+                counts[d] = counts.get(d, 0) + 1
+            return [d for d, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:top]]
+
+        def _bundle_file(name: str) -> list[dict[str, Any]] | None:
+            path = root / ".batho" / "review" / name
+            if not path.is_file():
+                return None
+            out = []
+            try:
+                for line in path.read_text(encoding="utf-8").splitlines():
+                    line = line.strip()
+                    if line:
+                        out.append(json.loads(line))
+            except (OSError, ValueError):
+                return None
+            return out or None
+
+        meta_block = {
+            "repo": repo_name,
+            "resolved_via": resolved_via,
+            "total_live": len(rows),
+            "detail": detail,
+        }
+
+        def _tok_guard(items: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
+            budget = max(1000, max_tokens)
+            kept: list[dict[str, Any]] = []
+            used = 0
+            for item in items:
+                cost = estimate_tokens(json.dumps(item, default=str))
+                if kept and used + cost > budget:
+                    return kept, True
+                kept.append(item)
+                used += cost
+            return kept, False
+
+        if detail == "summary":
+            bundle_cards = _bundle_file("communities.jsonl")
+            digest_by_id = {int(c["community_id"]): c.get("member_digest") for c in bundle_cards} if bundle_cards else {}
+            summary_rows = []
+            for r in rows:
+                cid = int(r["community_id"])
+                digest = digest_by_id.get(cid)
+                if digest is None:
+                    digest = compute_member_digest(r.get("member_entity_ids") or [])
+                summary_rows.append({
+                    "community_id": cid,
+                    "label": r.get("heuristic_label") or r.get("llm_label") or r.get("name"),
+                    "level": r.get("level"),
+                    "parent": _parent_label(r),
+                    "entity_count": int(r.get("entity_count") or 0),
+                    "file_count": int(r.get("file_count") or 0),
+                    "dominant_dirs": _dominant_dirs(r),
+                    "member_digest": digest,
+                })
+            candidate_files = _bundle_file("candidates.jsonl")
+            candidate_counts: dict[str, int] = {}
+            for c in candidate_files or []:
+                kind = str(c.get("kind", "?"))
+                candidate_counts[kind] = candidate_counts.get(kind, 0) + 1
+            config_echo = {}
+            try:
+                from batho.core.config.loader import get_config_with_root
+                cd = (get_config_with_root(root).get("community_detection") or {})
+                if hasattr(cd, "model_dump"):
+                    cd = cd.model_dump()
+                config_echo = {
+                    "algorithm": cd.get("algorithm"),
+                    "seed": cd.get("seed"),
+                    "max_cluster_size": cd.get("max_cluster_size"),
+                    "min_community_entities": cd.get("min_community_entities"),
+                    "domain_grouping": cd.get("domain_grouping"),
+                }
+            except Exception:
+                config_echo = {}
+            runs = reader.get_all_runs()
+            bundle_hash = None
+            if runs:
+                cr_row = reader.get_run_artifacts(runs[-1].get("run_uuid") or "") or {}
+                try:
+                    cr_raw = cr_row.get("community_review_json")
+                    cr = json.loads(cr_raw) if cr_raw else None
+                except (ValueError, TypeError):
+                    cr = None
+                bundle_hash = (cr or {}).get("bundle_hash")
+            if not bundle_hash:
+                # Watcher/apply runs may not carry the community payload —
+                # fall back to the review bundle's stats.json (regenerated at
+                # every lifecycle command).
+                stats_path = root / ".batho" / "review" / "stats.json"
+                if stats_path.is_file():
+                    try:
+                        stats = json.loads(stats_path.read_text(encoding="utf-8"))
+                        bundle_hash = stats.get("bundle_hash")
+                    except (OSError, ValueError):
+                        bundle_hash = None
+            structured = {
+                "communities": summary_rows,
+                "total": len(summary_rows),
+                "bundle_hash": bundle_hash,
+                "config": config_echo,
+                "candidate_counts": candidate_counts,
+                "candidates_available": candidate_files is not None,
+                "meta": {**meta_block, "section": "summary"},
+            }
+            lines = [f"## Communities — {repo_name}", ""]
+            for r in summary_rows[:12]:
+                lines.append(f"- #{r['community_id']} {r['label']} — {r['entity_count']} entities / {r['file_count']} files (L{r['level']})")
+            if len(summary_rows) > 12:
+                lines.append(f"- … {len(summary_rows) - 12} more (structured payload carries all)")
+            lines.append(f"- bundle: `{bundle_hash or '—'}` · candidates: {candidate_counts or 'none'}")
+            res = ToolResult(content=[TextContent(type="text", text="\n".join(lines))], structured_content=structured)
+            return _inject_banner(res, repo_name)
+
+        if detail == "cards":
+            bundle_cards = _bundle_file("communities.jsonl")
+            if bundle_cards is not None:
+                wanted = set(int(c) for c in community_ids) if community_ids else None
+                selected = [c for c in bundle_cards if wanted is None or int(c.get("community_id", -1)) in wanted]
+            else:
+                selected = []
+                for r in rows:
+                    cid = int(r["community_id"])
+                    if community_ids and cid not in set(community_ids):
+                        continue
+                    selected.append({
+                        "community_id": cid,
+                        "heuristic_label": r.get("heuristic_label"),
+                        "level": r.get("level"),
+                        "parent_label": _parent_label(r),
+                        "entity_count": int(r.get("entity_count") or 0),
+                        "file_count": int(r.get("file_count") or 0),
+                        "dominant_dirs": _dominant_dirs(r, top=6),
+                        "file_names": [str(fp).rsplit("/", 1)[-1] for fp in (r.get("file_paths") or [])[:10]],
+                        "top_entities": [{"name": n, "type": None} for n in (r.get("top_entities") or [])[:12]],
+                        "edge_profile": None,
+                        "member_digest": compute_member_digest(r.get("member_entity_ids") or []),
+                        "derived": True,
+                    })
+            selected, truncated = _tok_guard(selected)
+            structured = {
+                "cards": selected,
+                "total": len(selected),
+                "truncated": truncated,
+                "meta": {**meta_block, "section": "cards"},
+            }
+            res = ToolResult(content=[TextContent(type="text", text=f"## Community cards — {len(selected)} (truncated: {truncated})")], structured_content=structured)
+            return _inject_banner(res, repo_name)
+
+        if detail == "candidates":
+            candidate_files = _bundle_file("candidates.jsonl")
+            structured = {
+                "candidates": candidate_files or [],
+                "total": len(candidate_files or []),
+                "candidates_available": candidate_files is not None,
+                "meta": {**meta_block, "section": "candidates"},
+            }
+            note = "" if candidate_files is not None else "\n\nReview bundle not found — run a lifecycle command (build/patch/apply) to regenerate."
+            res = ToolResult(
+                content=[TextContent(type="text", text=f"## Community candidates — {len(candidate_files or [])}{note}")],
+                structured_content=structured,
+            )
+            return _inject_banner(res, repo_name)
+
+        # detail == "members"
+        if not community_ids:
+            return _err("detail='members' requires community_ids.",
+                         error_type=CLIENT_ERROR,
+                         hint="Pass the community ids to partition (never request all members at once).")
+        member_rows = []
+        truncated = False
+        budget = max(1000, max_tokens)
+        used = 0
+        for cid in sorted(set(int(c) for c in community_ids)):
+            ids = list(by_id[cid].get("member_entity_ids") or [])
+            item = {"community_id": cid, "member_count": len(ids), "member_ids": ids}
+            cost = estimate_tokens(json.dumps(item, default=str))
+            if member_rows and used + cost > budget:
+                truncated = True
+                break
+            member_rows.append(item)
+            used += cost
+        structured = {
+            "members": member_rows,
+            "total": len(member_rows),
+            "truncated": truncated,
+            "meta": {**meta_block, "section": "members"},
+        }
+        hint = "Narrow community_ids to fit the token budget." if truncated else None
+        res = ToolResult(content=[TextContent(type="text", text=f"## Community members — {len(member_rows)} communities (truncated: {truncated})")], structured_content=structured)
+        if hint:
+            if isinstance(res.structured_content, dict):
+                res.structured_content.setdefault("meta", {})["hint"] = hint
+        return _inject_banner(res, repo_name)
+
+    @app.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True))
+    def profile_entities(
+        repo: str | None = None,
+        entity_types: list[str] | None = None,
+        file_patterns: list[str] | None = None,
+        name_globs: list[str] | None = None,
+        metadata_filters: list[dict[str, Any]] | None = None,
+        group_by: str | list[str] = "name",
+        top_n: int = 30,
+        include_quarantined: bool = False,
+        preset: str | None = None,
+    ) -> ToolResult:
+        """Analyze entity populations with engine-owned filter semantics: counts grouped by name, name suffix, directory, type, or metadata key — or a decision preset that returns the standard tables in one call.
+
+        USE a preset first for refinement profiling: stub_disposition (the
+        unresolved-stub decision tables: pending by name/dir/state +
+        first-party collision check), domain_coverage (missing bsg.domain by
+        top dir/parent dir/type — sized for file-pattern rules),
+        noise_paths (unquarantined noise-path entities by dir/type, patterns
+        built from the engine's own noise definition), category_coverage
+        (missing bsg.category by dir/type). USE raw parameters for ad-hoc
+        profiling: entity_types=["EXTERNAL_SYMBOL"] + metadata_filters=
+        [{key: "stub_resolution_state", op: "eq", value: "pending"}] grouped
+        by name_last_segment, coverage masses (metadata_filters=[{key:
+        "bsg.category", op: "missing"}] grouped by dir), collision checks
+        (name_globs + group_by name). group_by accepts a LIST of up to 6
+        keys — one shared walk, one section per key. Quarantined entities
+        are excluded by default (include_quarantined to opt in). DO NOT USE
+        for raw row access, single-entity lookup (get_entity), or graph
+        traversal (graph_query); DO NOT combine preset with raw filter
+        parameters. Returns {total_matched, groups: [{value, count}]} for a
+        single group_by, or {sections: [{group_by, total_matched, groups}]}
+        for presets and multi-group_by — sorted deterministically, capped
+        by top_n. Note: metadata keys that are not persisted extraction keys
+        match at query time but may not survive apply-time re-derivation —
+        prefer bsg.* and stub_resolution_state.
+
+        Args:
+            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status).
+            entity_types: Filter to entity types (e.g. ["EXTERNAL_SYMBOL"]).
+            file_patterns: Glob filters on the repo-relative file path (e.g. "batho/install/**").
+            name_globs: Glob filters on the entity name, case-insensitive, with ** directory-style variants (e.g. "*.mkdir").
+            metadata_filters: List of {key, op, value} predicates over entity metadata. op: eq | neq | exists | missing | in | not_in. eq is fail-closed on a missing key; missing matches key absence.
+            group_by: Grouping key or list of up to 6 keys: name | name_last_segment | dir (top-level) | parent_dir | type | file | metadata:<key>.
+            top_n: Maximum groups returned per section (default 30).
+            include_quarantined: Include bsg.noise/bsg.quarantined entities (default excluded).
+            preset: Decision preset returning the standard tables in one call: stub_disposition | domain_coverage | noise_paths | category_coverage. Mutually exclusive with the raw filter parameters.
+        """
+        valid_groups = ("name", "name_last_segment", "dir", "parent_dir", "type", "file")
+
+        def _bad_group_key(k: Any) -> bool:
+            return not isinstance(k, str) or (
+                not k.startswith("metadata:") and k not in valid_groups
+            )
+
+        group_keys: list[str]
+        if isinstance(group_by, list):
+            if not group_by or len(group_by) > 6:
+                return _err(
+                    "group_by list must contain 1-6 keys.",
+                    error_type=CLIENT_ERROR,
+                    hint=f"Allowed keys: {list(valid_groups)} or 'metadata:<key>'.",
+                )
+            bad = [k for k in group_by if _bad_group_key(k)]
+            if bad:
+                return _err(
+                    f"Unknown group_by keys: {bad}.",
+                    error_type=CLIENT_ERROR,
+                    hint=f"Allowed: {list(valid_groups)} or 'metadata:<key>'.",
+                )
+            group_keys = list(group_by)
+        else:
+            if _bad_group_key(group_by):
+                return _err(
+                    f"Unknown group_by '{group_by}'.",
+                    error_type=CLIENT_ERROR,
+                    hint=f"Allowed: {list(valid_groups)} or 'metadata:<key>'.",
+                )
+            group_keys = [group_by]
+
+        preset_specs: list[dict[str, Any]] | None = None
+        if preset is not None:
+            if preset not in ("stub_disposition", "domain_coverage", "noise_paths", "category_coverage"):
+                return _err(
+                    f"Unknown preset '{preset}'.",
+                    error_type=CLIENT_ERROR,
+                    hint="Allowed presets: category_coverage, domain_coverage, "
+                         "noise_paths, stub_disposition. Presets are mutually "
+                         "exclusive with the raw filter parameters.",
+                )
+            if any(p is not None for p in (entity_types, file_patterns, name_globs, metadata_filters)) or group_by != "name":
+                return _err(
+                    "preset is mutually exclusive with entity_types/file_patterns/"
+                    "name_globs/metadata_filters/group_by.",
+                    error_type=CLIENT_ERROR,
+                    hint="Pass either a preset OR raw filter parameters — not both.",
+                )
+        ops_allowed = {"eq", "neq", "exists", "missing", "in", "not_in"}
+        for mf in metadata_filters or []:
+            if not isinstance(mf, dict) or "key" not in mf or mf.get("op") not in ops_allowed:
+                return _err(
+                    f"Invalid metadata filter: {mf!r}.",
+                    error_type=CLIENT_ERROR,
+                    hint="Each filter needs {key, op, value} with op in "
+                         f"{sorted(ops_allowed)} (value required except for exists/missing).",
+                )
+
+        try:
+            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+        except ValueError as e:
+            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        entry = registry.get(repo_name) if registry else None
+        if entry:
+            artifact_err = _check_artifact_for_repo(entry)
+            if artifact_err:
+                return _err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
+
+        table = reader._get_table("agent_views")
+        if table.num_rows == 0:
+            return _err("No entities found in the artifact.",
+                         error_type=EXTERNAL_ERROR, hint="Run 'batho build --root <path>' first.")
+        total_rows = table.num_rows
+
+        # file_id → repo-relative path (server-side join; the agent never
+        # assembles this client-side).
+        root_str = str(Path(entry.path).resolve()) if entry else str(Path(repo_name).resolve())
+        file_by_id: dict[int, str] = {}
+        for fpath, tr in reader.get_all_file_tracking().items():
+            rel = fpath
+            if rel.startswith(root_str):
+                rel = rel[len(root_str) + 1:]
+            file_by_id[int(tr.get("file_id", -1))] = rel
+
+        def _glob_variants(pattern: str) -> list[str]:
+            lowered = pattern.lower()
+            if "**" in lowered:
+                return [lowered, lowered.replace("**/", ""), lowered.replace("**/", "*/")]
+            return [lowered]
+
+        import fnmatch as _fnmatch
+        quarantined_ids = set() if include_quarantined else _quarantined_entity_ids(table)
+
+        # Metadata predicates (fail-closed eq on missing key; missing = absent).
+        def _meta_ok(md: dict[str, Any], mf: dict[str, Any]) -> bool:
+            key, op = str(mf["key"]), str(mf["op"])
+            value = mf.get("value")
+            present = key in md
+            actual = md.get(key)
+            if op == "missing":
+                return not present
+            if op == "exists":
+                return present
+            if not present:
+                return False
+            if op == "eq":
+                return actual == value
+            if op == "neq":
+                return actual != value
+            if op == "in":
+                return actual in (value or [])
+            if op == "not_in":
+                return actual not in (value or [])
+            return False
+
+        # One parameterized walk + one grouping helper serve the single-call,
+        # multi-group_by, and preset shapes with identical engine semantics.
+        def _walk(ets, fps, nglobs, mfilters, incl_quar):
+            working = table
+            if ets:
+                working = working.filter(pc.is_in(working.column("entity_type"),
+                                                  value_set=pa.array([t.upper() for t in ets])))
+            name_variant_lists = [_glob_variants(p) for p in nglobs or []]
+            file_variant_lists = [_glob_variants(p) for p in fps or []]
+            type_by_id: dict[str, str] = {}
+            survivors_full: list[tuple[str, str, int, str | None, dict[str, Any]]] = []
+            for r in working.to_pylist():
+                if not incl_quar and r["entity_id"] in quarantined_ids:
+                    continue
+                name = str(r.get("name") or "")
+                name_lower = name.lower()
+                if name_variant_lists and not any(
+                    _fnmatch.fnmatch(name_lower, v)
+                    for variants in name_variant_lists
+                    for v in variants
+                ):
+                    continue
+                rel_path = file_by_id.get(int(r.get("file_id", -1)))
+                rel_lower = (rel_path or "").lower()
+                if file_variant_lists and not any(
+                    _fnmatch.fnmatch(rel_lower, v)
+                    for variants in file_variant_lists
+                    for v in variants
+                ):
+                    continue
+                type_by_id[r["entity_id"]] = str(r.get("entity_type") or "(unknown)")
+                md = {}
+                raw_md = r.get("metadata_json")
+                if raw_md:
+                    try:
+                        md = json.loads(raw_md)
+                    except (ValueError, TypeError):
+                        md = {}
+                survivors_full.append((r["entity_id"], name, int(r.get("file_id", -1)), rel_path, md))
+            filtered_full = [
+                t for t in survivors_full
+                if all(_meta_ok(t[4], mf) for mf in (mfilters or []))
+            ]
+            return filtered_full, type_by_id
+
+        def _counts(filtered_full, gkey, type_by_id, cap):
+            def _group_key(name: str, rel: str | None, md: dict[str, Any]) -> str:
+                if gkey == "name":
+                    return name
+                if gkey == "name_last_segment":
+                    return name.rsplit(".", 1)[-1] if "." in name else name
+                if gkey == "dir":
+                    rel_norm = (rel or "").replace("\\", "/")
+                    return rel_norm.split("/")[0] if rel_norm else "(no file)"
+                if gkey == "parent_dir":
+                    rel_norm = (rel or "").replace("\\", "/")
+                    return rel_norm.rsplit("/", 1)[0] if "/" in rel_norm else "(root)"
+                if gkey == "file":
+                    return rel or "(no file)"
+                if gkey.startswith("metadata:"):
+                    key = gkey.split(":", 1)[1]
+                    return "(missing)" if key not in md else str(md.get(key))
+                return "(unknown)"
+
+            groups: dict[str, int] = {}
+            for eid, name, fid, rel, md in filtered_full:
+                if gkey == "type":
+                    key = type_by_id.get(eid, "(unknown)")
+                else:
+                    key = _group_key(name, rel, md)
+                groups[key] = groups.get(key, 0) + 1
+            ordered = sorted(groups.items(), key=lambda kv: (-kv[1], kv[0]))
+            truncated = len(ordered) > max(1, cap)
+            ordered = ordered[:max(1, cap)]
+            return len(filtered_full), ordered, len(groups), truncated
+
+        def _section(label, gkey, filtered_full, type_by_id, cap, filters_desc):
+            total_matched, ordered, distinct, truncated = _counts(
+                filtered_full, gkey, type_by_id, cap)
+            out: dict[str, Any] = {
+                "group_by": gkey,
+                "total_matched": total_matched,
+                "groups": [{"value": v, "count": c} for v, c in ordered],
+                "distinct_groups": distinct,
+                "truncated": truncated,
+            }
+            if label:
+                out["label"] = label
+            if filters_desc is not None:
+                out["filters_applied"] = filters_desc
+            return out
+
+        # ---- preset dispatch: the standard decision tables in one call ----
+        if preset is not None:
+            if preset == "stub_disposition":
+                pending: list[dict[str, Any]] = [
+                    {"key": "stub_resolution_state", "op": "eq", "value": "pending"}]
+                preset_specs = [
+                    {"label": "pending_by_name_last_segment", "entity_types": ["EXTERNAL_SYMBOL"],
+                     "metadata_filters": pending, "group_by": "name_last_segment", "top_n": 30},
+                    {"label": "pending_by_dir", "entity_types": ["EXTERNAL_SYMBOL"],
+                     "metadata_filters": pending, "group_by": "dir", "top_n": 15},
+                    {"label": "pending_by_resolution_state", "entity_types": ["EXTERNAL_SYMBOL"],
+                     "group_by": "metadata:stub_resolution_state", "top_n": 10},
+                    {"label": "first_party_collision_check", "entity_types": ["EXTERNAL_SYMBOL"],
+                     "metadata_filters": pending, "name_globs": ["batho.*", "self.*", "db.*"],
+                     "group_by": "name", "top_n": 30},
+                ]
+            elif preset == "domain_coverage":
+                missing_domain: list[dict[str, Any]] = [{"key": "bsg.domain", "op": "missing"}]
+                preset_specs = [
+                    {"label": "missing_domain_by_top_dir", "metadata_filters": missing_domain,
+                     "group_by": "dir", "top_n": 30},
+                    {"label": "missing_domain_by_parent_dir", "metadata_filters": missing_domain,
+                     "group_by": "parent_dir", "top_n": 30},
+                    {"label": "missing_domain_by_type", "metadata_filters": missing_domain,
+                     "group_by": "type", "top_n": 15},
+                ]
+            elif preset == "category_coverage":
+                missing_cat: list[dict[str, Any]] = [{"key": "bsg.category", "op": "missing"}]
+                preset_specs = [
+                    {"label": "missing_category_by_dir", "metadata_filters": missing_cat,
+                     "group_by": "dir", "top_n": 30},
+                    {"label": "missing_category_by_type", "metadata_filters": missing_cat,
+                     "group_by": "type", "top_n": 15},
+                ]
+            else:  # noise_paths — patterns built from the engine's own definition
+                try:
+                    from batho.modules.enrich.gap_report import _noise_sets
+                    markers, suffixes = _noise_sets()
+                except Exception:
+                    markers, suffixes = (), ()
+                noise_pats = [f"*{m}*" if m.endswith("/") else f"*{m}" for m in markers]
+                noise_pats += [f"*{s}" for s in suffixes]
+                preset_specs = [
+                    {"label": "noise_unquarantined_by_dir", "file_patterns": noise_pats,
+                     "group_by": "dir", "top_n": 15},
+                    {"label": "noise_unquarantined_by_type", "file_patterns": noise_pats,
+                     "group_by": "type", "top_n": 10},
+                ]
+            sections = []
+            for spec in preset_specs:
+                filt, tids = _walk(
+                    spec.get("entity_types"), spec.get("file_patterns"),
+                    spec.get("name_globs"), spec.get("metadata_filters"),
+                    bool(spec.get("include_quarantined", include_quarantined)))
+                sections.append(_section(
+                    spec["label"], spec["group_by"], filt, tids,
+                    int(spec.get("top_n", top_n)),
+                    {k: spec.get(k) for k in
+                     ("entity_types", "file_patterns", "name_globs", "metadata_filters")}))
+            structured = {
+                "sections": sections,
+                "total_rows": total_rows,
+                "meta": {"repo": repo_name, "resolved_via": resolved_via, "preset": preset},
+            }
+            sec_lines = []
+            for s in sections:
+                top = "\n".join(f"  - {g['value']}: {g['count']}" for g in s["groups"][:10])
+                # Task: caps must be VISIBLE in text — a silent top-10 reads
+                # as a broken formatter (the 3rd-run "omitting rows" report).
+                cap_note = (
+                    f", showing top {len(s['groups'])} of {s['distinct_groups']} distinct"
+                    f" — TRUNCATED (raise top_n or narrow filters)"
+                    if s["truncated"] else ""
+                )
+                sec_lines.append(
+                    f"### {s['label']} (matched {s['total_matched']}{cap_note})\n{top}")
+            res = ToolResult(
+                content=[TextContent(type="text", text=(
+                    f"## Profile preset '{preset}' — {len(sections)} sections "
+                    f"of {total_rows} rows\n\n" + "\n\n".join(sec_lines)))],
+                structured_content=structured,
+            )
+            return _inject_banner(res, repo_name)
+
+        # ---- multi-group_by: one shared walk, one section per key ----------
+        if len(group_keys) > 1:
+            filtered_full, type_by_id = _walk(
+                entity_types, file_patterns, name_globs, metadata_filters, include_quarantined)
+            sections = [
+                _section(None, k, filtered_full, type_by_id, top_n, None)
+                for k in group_keys
+            ]
+            structured = {
+                "sections": sections,
+                "total_rows": total_rows,
+                "meta": {
+                    "repo": repo_name,
+                    "resolved_via": resolved_via,
+                    "group_by": group_keys,
+                    "filters_applied": {
+                        "entity_types": entity_types,
+                        "file_patterns": file_patterns,
+                        "name_globs": name_globs,
+                        "metadata_filters": metadata_filters,
+                        "include_quarantined": include_quarantined,
+                    },
+                },
+            }
+            sec_lines = [
+                f"### group_by={s['group_by']} (matched {s['total_matched']})\n"
+                + "\n".join(f"  - {g['value']}: {g['count']}" for g in s["groups"][:10])
+                for s in sections
+            ]
+            res = ToolResult(
+                content=[TextContent(type="text", text=(
+                    f"## Profile — {len(group_keys)} sections of {total_rows} rows\n\n"
+                    + "\n\n".join(sec_lines)))],
+                structured_content=structured,
+            )
+            return _inject_banner(res, repo_name)
+
+        # ---- single group_by: original shape, unchanged ---------------------
+        filtered_full, type_by_id = _walk(
+            entity_types, file_patterns, name_globs, metadata_filters, include_quarantined)
+        total_matched, ordered, distinct_groups, truncated = _counts(
+            filtered_full, group_keys[0], type_by_id, top_n)
+
+        structured = {
+            "total_matched": total_matched,
+            "total_rows": total_rows,
+            "groups": [{"value": v, "count": c} for v, c in ordered],
+            "distinct_groups": distinct_groups,
+            "truncated": truncated,
+            "meta": {
+                "repo": repo_name,
+                "resolved_via": resolved_via,
+                "group_by": group_keys[0],
+                "filters_applied": {
+                    "entity_types": entity_types,
+                    "file_patterns": file_patterns,
+                    "name_globs": name_globs,
+                    "metadata_filters": metadata_filters,
+                    "include_quarantined": include_quarantined,
+                },
+            },
+        }
+        # Text shows what top_n asked for (capped at 30 text lines for
+        # context hygiene) — a hardcoded top-15 made higher top_n values
+        # look like a broken cap (the 3rd-run report).
+        text_cap = min(len(ordered), max(1, top_n), 30)
+        top_lines = "\n".join(f"- {v}: {c}" for v, c in ordered[:text_cap])
+        cap_note = ""
+        if truncated or len(ordered) > text_cap:
+            cap_note = (
+                f" — showing top {text_cap} of {distinct_groups} distinct in text"
+                f" (full top {len(ordered)} in structured_content.groups)"
+                f" — TRUNCATED (raise top_n or narrow filters)"
+            )
+        res = ToolResult(
+            content=[TextContent(type="text",
+                                 text=f"## Profile — {total_matched} matched of {total_rows} rows (group_by={group_keys[0]}){cap_note}\n\n{top_lines}")],
+            structured_content=structured,
+        )
+        return _inject_banner(res, repo_name)
+
+    @app.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True))
+    def refine_report(repo: str | None = None, section: str = "summary") -> ToolResult:
+        """Get the refinement-loop state for a repo: score, gaps, rule fitness, journal.
+
+        USE FIRST in a refinement session (Phase 0) with section="summary" to
+        check budget/stall/state before proposing anything; section="gaps" for
+        the full gap populations behind .batho/review/review.md's samples
+        (complete top_targets, not the top-15 truncation); section="fitness"
+        for per-rule verdicts and plugin states; section="journal" for attempt
+        history and budget arithmetic; section="all" for everything.
+        DO NOT USE for artifact/watcher health (use batho_status) or community structure (use get_communities). Returns structured sections mirroring
+        .batho/review/review.md plus the loop state (journal head, budget, stall streak,
+        plugin-dir hashes, best-so-far attempt).
+
+        Args:
+            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status).
+            section: Which section to return: 'summary' (default), 'gaps', 'fitness', 'journal', or 'all'.
+        """
+        allowed_sections = ("summary", "gaps", "fitness", "journal", "all")
+        if section not in allowed_sections:
+            return _err(
+                f"Unknown section '{section}'.",
+                error_type=CLIENT_ERROR,
+                hint=f"Allowed sections: {list(allowed_sections)}.",
+            )
+        try:
+            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+        except ValueError as e:
+            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        entry = registry.get(repo_name) if registry else None
+        if entry:
+            artifact_err = _check_artifact_for_repo(entry)
+            if artifact_err:
+                return _err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
+        root = str(Path(entry.path).resolve()) if entry else repo_name
+
+        runs = reader.get_all_runs()
+        if not runs:
+            return _err("No runs found.",
+                         error_type=EXTERNAL_ERROR, hint="Run 'batho build --root <path>' first to create the artifact.")
+        latest_run_uuid = runs[-1].get("run_uuid")
+
+        def _load_json(raw: str | None) -> dict[str, Any] | None:
+            if not raw:
+                return None
+            try:
+                return json.loads(raw)
+            except (ValueError, TypeError):
+                return None
+
+        # The newest run may predate enrich artifacts (communities-apply /
+        # watcher runs write partial rows) — report from the latest run that
+        # CARRIES them, and surface the difference in meta.
+        row: dict[str, Any] = {}
+        reported_run_uuid = latest_run_uuid
+        for run in reversed(runs):
+            candidate = reader.get_run_artifacts(run.get("run_uuid") or "") or {}
+            if candidate.get("enrich_profile_json"):
+                row = candidate
+                reported_run_uuid = run.get("run_uuid")
+                break
+        profile = _load_json(row.get("enrich_profile_json"))
+        enrich_score = _load_json(row.get("enrich_score_json"))
+        community_review = _load_json(row.get("community_review_json"))
+        enrich_artifacts_available = profile is not None
+
+        from batho.core.config.loader import get_config_with_root
+        refinement_cfg = get_config_with_root(Path(root)).get("refinement_loop") or {}
+        if hasattr(refinement_cfg, "model_dump"):
+            refinement_cfg = refinement_cfg.model_dump()
+        refinement_cfg = dict(refinement_cfg)
+
+        eval_record = None
+        try:
+            from batho.modules.enrich.scoring import build_val_bpb
+            eval_record = build_val_bpb(profile, enrich_score, community_review, refinement_cfg)
+        except Exception:
+            eval_record = None
+
+        from batho.modules.agent_layer import APPLY_PUBLISHED_OP, ATTEMPT_OP
+        from batho.modules.agent_layer.journal import read_journal
+        journal_entries = read_journal(Path(root))
+        attempts = [e for e in journal_entries if e.get("op") == ATTEMPT_OP]
+        published_events = [e for e in journal_entries if e.get("op") == APPLY_PUBLISHED_OP]
+
+        budget_min = float(refinement_cfg.get("budget_minutes", 45.0))
+        recovery_reserve = float(refinement_cfg.get("recovery_budget_pct", 10.0)) / 100.0
+        usable_min = budget_min * (1.0 - recovery_reserve)
+        used_min = sum(
+            float((e.get("payload", {}).get("cost") or {}).get("elapsed_min") or 0.0)
+            for e in attempts
+        )
+        budget_block = {
+            "spent_min": round(used_min, 2),
+            "budget_min": budget_min,
+            "usable_min": round(usable_min, 2),
+            "remaining_min": round(max(0.0, usable_min - used_min), 2),
+        }
+
+        stall_streak = 0
+        for e in reversed(attempts):
+            status = (e.get("payload", {}).get("decision") or {}).get("status")
+            if status in ("rejected", "crashed"):
+                stall_streak += 1
+            else:
+                break
+        drift_k = int((refinement_cfg.get("stall") or {}).get("drift_k", 3))
+
+        from batho.orchestrator.refine_loop import _scan_plugin_hashes
+        plugin_hashes = _scan_plugin_hashes(Path(root))
+
+        best = None
+        scored = [
+            e for e in attempts
+            if isinstance((e.get("payload", {}).get("eval") or {}).get("val_bpb"), (int, float))
+        ]
+        accepted = [
+            e for e in scored
+            if (e["payload"].get("decision") or {}).get("status") == "accepted"
+        ]
+        if accepted:
+            best_entry = min(accepted, key=lambda e: e["payload"]["eval"]["val_bpb"])
+            best = {
+                "attempt_id": best_entry["payload"].get("attempt_id", ""),
+                "val_bpb": best_entry["payload"]["eval"]["val_bpb"],
+            }
+
+        bundle_hash = (community_review or {}).get("bundle_hash")
+        meta_block = {
+            "repo": repo_name,
+            "artifact_generation": latest_run_uuid,
+            "reported_generation": reported_run_uuid,
+            "enrich_artifacts_available": enrich_artifacts_available,
+            "resolved_via": resolved_via,
+            "bundle_hash": bundle_hash,
+        }
+
+        def _attempt_row(e: dict[str, Any]) -> dict[str, Any]:
+            payload = e.get("payload", {})
+            decision = payload.get("decision") or {}
+            eval_payload = payload.get("eval") or {}
+            eval_before = payload.get("eval_before") or {}
+            return {
+                "attempt_id": payload.get("attempt_id", ""),
+                "iteration": payload.get("iteration"),
+                "declared_target": payload.get("declared_target", ""),
+                "status": decision.get("status", ""),
+                "reason": decision.get("reason", ""),
+                "val_bpb_before": eval_before.get("val_bpb"),
+                "val_bpb_after": eval_payload.get("val_bpb"),
+                "elapsed_min": (payload.get("cost") or {}).get("elapsed_min"),
+            }
+
+        journal_section = {
+            "journal_head": len(attempts),
+            "attempts_tail": [_attempt_row(e) for e in attempts[-10:]],
+            "published_count": len(published_events),
+            "published_tail": [
+                {
+                    "applied_at": e.get("applied_at"),
+                    "published_files": (e.get("payload") or {}).get("published_files") or [],
+                }
+                for e in published_events[-5:]
+            ],
+            "budget": budget_block,
+            "stall_streak": stall_streak,
+            "stall_threshold": drift_k,
+            "best": best,
+        }
+
+        gaps_list = list((profile or {}).get("gaps") or [])
+        # A1 authoring needs the noise-path DEFINITION (markers/suffixes the
+        # engine classifies with) — without it the agent cannot write correct
+        # file_patterns for the quarantine rule. Attach it from the same
+        # source the gap report uses (the noise-paths pack via the host).
+        if any(g.get("gap") == "noise_path_entities_not_quarantined" for g in gaps_list):
+            try:
+                from batho.modules.enrich.gap_report import _noise_sets
+                markers, suffixes = _noise_sets()
+                for g in gaps_list:
+                    if g.get("gap") == "noise_path_entities_not_quarantined":
+                        g["noise_path_definition"] = {
+                            "markers": sorted(markers),
+                            "suffixes": sorted(suffixes),
+                            "note": "a path is a noise path when it contains any marker or ends with any suffix",
+                        }
+            except Exception:
+                pass  # definition is best-effort; the gap counts stay authoritative
+
+        # Feasibility math (task 18): the MAXIMUM achievable pressure delta
+        # per gap if its entire suggested population were fixed, compared
+        # against the evaluator's min_delta. Upper bound by design — a gap
+        # that fails even this bound can never pass a trial, so it goes to
+        # the residual registry at PLAN time instead of burning an
+        # author→trial→discard cycle (the local-cymbal A1 trap).
+        total_entities = int(((profile or {}).get("totals") or {}).get("entities") or 0)
+        min_delta = 0.005
+        try:
+            min_delta = float(refinement_cfg.get("min_delta") or 0.005)
+        except (TypeError, ValueError):
+            pass
+        # gap kind → (axis, fraction of the pressure the fix moves)
+        _FEASIBILITY_AXES = {
+            "noise_path_entities_not_quarantined": ("noise", 1.0),
+            "generated_or_vendor_files_marked_source": ("miscat", 1.0),
+            "low_category_coverage": ("taxonomy", 0.5),
+            "domain_taxonomy_missing": ("taxonomy", 0.5),
+        }
+        for g in gaps_list:
+            kind = g.get("gap")
+            count = int(g.get("count") or 0)
+            if kind == "unresolved_stub_density":
+                g["feasible"] = False
+                g["feasibility_note"] = (
+                    "diagnostic axis (stub) — trial-ineligible; publish via "
+                    "refine_apply with evidence and record the residual"
+                )
+                continue
+            axis, frac = _FEASIBILITY_AXES.get(kind, (None, None))
+            if axis is None or total_entities <= 0:
+                continue
+            max_delta = round(frac * count / total_entities, 6)
+            g["target_axis"] = axis
+            g["max_delta"] = max_delta
+            g["min_delta"] = min_delta
+            g["feasible"] = max_delta >= min_delta
+            g["feasibility_note"] = (
+                f"fixing all {count} entities moves {axis} pressure by at most "
+                f"{max_delta} ({'≥' if g['feasible'] else '<'} min_delta {min_delta}) — "
+                + ("a good candidate can pass" if g["feasible"]
+                   else "even the upper bound cannot pass: record as residual, never author")
+            )
+        gaps_section = {
+            "gaps": gaps_list,
+            "count": len(gaps_list),
+            "total_entities": total_entities,
+            "min_delta": min_delta,
+        }
+
+        rules = list((enrich_score or {}).get("rules") or [])
+        rules_sorted = sorted(rules, key=lambda r: (str(r.get("plugin", "")), str(r.get("rule", ""))))
+        plugin_states: dict[str, str] = {}
+        try:
+            from batho_plugin.rule_engine import _plugin_file_state
+            plugins_dir = Path(root) / ".batho" / "agent" / "plugins"
+            if plugins_dir.is_dir():
+                for p in sorted(plugins_dir.glob("*.yaml")):
+                    plugin_states[p.name] = _plugin_file_state(p)
+        except Exception:
+            plugin_states = {}
+        fitness_section = {
+            "score_available": enrich_score is not None,
+            "insufficient_history": bool((enrich_score or {}).get("insufficient_history")),
+            "runs_analyzed": (enrich_score or {}).get("runs_analyzed"),
+            "rules": rules_sorted,
+            "plugin_states": plugin_states,
+        }
+
+        summary_section = {
+            "val_bpb": (eval_record or {}).get("val_bpb"),
+            "components": (eval_record or {}).get("components") or {},
+            "components_active": (eval_record or {}).get("components_active") or [],
+            "integrity_violations": ((eval_record or {}).get("integrity") or {}).get("violations") or [],
+            "gaps_firing": [
+                {"gap": g.get("gap"), "count": g.get("count"), "ratio": g.get("ratio")}
+                for g in gaps_list
+            ],
+            "budget": budget_block,
+            "stall_streak": stall_streak,
+            "stall_threshold": drift_k,
+            "journal_head": len(attempts),
+            "plugin_hashes": plugin_hashes,
+            "bundle_hash": bundle_hash,
+            "best": best,
+        }
+
+        sections: dict[str, dict[str, Any]] = {
+            "summary": summary_section,
+            "gaps": gaps_section,
+            "fitness": fitness_section,
+            "journal": journal_section,
+        }
+        payload_sections = sections if section == "all" else {section: sections[section]}
+
+        lines = [f"## Refinement Report — {repo_name}", ""]
+        if section in ("summary", "all"):
+            lines.append(f"- val_bpb: {summary_section['val_bpb']} (best: {best['val_bpb'] if best else '—'})")
+            lines.append(f"- gaps firing: {', '.join(g['gap'] for g in summary_section['gaps_firing']) or 'none'}")
+            lines.append(f"- budget: {budget_block['spent_min']}/{budget_block['usable_min']} usable min · stall streak: {stall_streak}/{drift_k}")
+            lines.append(f"- journal head: {len(attempts)} attempts · bundle: `{bundle_hash or '—'}`")
+            if published_events:
+                latest = published_events[-1]
+                pub_files = (latest.get("payload") or {}).get("published_files") or []
+                lines.append(
+                    f"- published: {len(published_events)} apply_published event(s) "
+                    f"(excluded from trial candidate detection); latest: "
+                    f"{', '.join(pub_files) or '—'}"
+                )
+        if section in ("gaps", "all"):
+            # Task: the gap TEXT must carry the PLAN-time decision picture —
+            # feasibility, axis, top targets, samples — not a bare count.
+            # The 3rd-run agent burned schema spelunking + review.md reads
+            # recovering what this rendering now says.
+            for g in gaps_list:
+                parts = [f"- gap `{g.get('gap')}`: {g.get('count')}"]
+                if g.get("ratio") is not None:
+                    parts.append(f"({g.get('ratio')})")
+                if g.get("target_axis"):
+                    parts.append(f"axis {g['target_axis']}")
+                if "feasible" in g:
+                    parts.append(f"feasible: {str(g['feasible']).lower()}")
+                    if g.get("max_delta") is not None:
+                        parts.append(
+                            f"max_delta {g['max_delta']} vs min_delta {g.get('min_delta')}")
+                lines.append(" ".join(parts))
+                note = g.get("feasibility_note")
+                if note:
+                    lines.append(f"  → {note}")
+                tt = g.get("top_targets") or {}
+                if tt:
+                    top5 = ", ".join(f"{k} {v}" for k, v in list(tt.items())[:5])
+                    lines.append(f"  top targets: {top5}")
+                samples = g.get("samples") or []
+                if samples:
+                    lines.append(f"  samples: {len(samples)} (ids in structured_content)")
+        if section in ("fitness", "all"):
+            bad = [r for r in rules_sorted if r.get("verdict") in ("regenerate", "disable", "stale")]
+            lines.append(f"- rules scored: {len(rules_sorted)} · to revisit: {len(bad)} · insufficient history: {fitness_section['insufficient_history']}")
+        if section in ("journal", "all"):
+            for row_ in journal_section["attempts_tail"][-5:]:
+                lines.append(f"- {row_['attempt_id']} iter={row_['iteration']} {row_['status']} target={row_['declared_target'] or '—'} ({row_['reason']})")
+            if journal_section["published_count"]:
+                lines.append(
+                    f"- published: {journal_section['published_count']} apply_published "
+                    f"event(s) (excluded from trial candidate detection); latest: "
+                    f"{', '.join(journal_section['published_tail'][-1]['published_files']) or '—'}"
+                )
+        lines.append("")
+        structured = {
+            "sections": payload_sections,
+            "meta": {**meta_block, "section": section},
+        }
+        res = ToolResult(content=[TextContent(type="text", text="\n".join(lines))], structured_content=structured)
+        return _inject_banner(res, repo_name)
+
     @app.tool(
         output_schema=GET_DELTA_OUTPUT_SCHEMA,
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
@@ -2491,7 +3636,7 @@ def register_tools(
         Returns changes list, delta_stats, and run_info.
 
         Args:
-            repo: Name of the registered repo. If None, uses the default repo.
+            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status).
             run_id: Specific patch run ID. If None, uses the latest completed run.
             change_kind: Filter to 'added', 'removed', 'modified', or 'renamed'. None = all.
             file_path: Filter to changes in a specific file.
@@ -2500,7 +3645,7 @@ def register_tools(
             response_format: 'concise' (default), 'detailed'.
         """
         try:
-            repo_name, reader = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
             return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
 
@@ -2515,8 +3660,755 @@ def register_tools(
 
         markdown = format_delta_markdown(changes, delta_stats, run_info, response_format)
         structured = build_delta_structured(changes, delta_stats, run_info)
+        structured.setdefault("meta", {})["resolved_via"] = resolved_via
         res = ToolResult(content=[TextContent(type="text", text=markdown)], structured_content=structured)
         return _inject_banner(res, repo_name, file_path=file_path)
+
+    @app.tool(annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True, idempotentHint=False))
+    def refine_trial(
+        repo: str | None = None,
+        mode: str = "shadow",
+        budget_minutes: float | None = None,
+    ) -> ToolResult:
+        """Run one supervised refinement trial: evaluate the pending plugin candidate on an isolated generation (shadow by default; the live artifact is never touched).
+
+        USE as the loop's evaluator — one trial per proposal: write the
+        candidate plugin YAML into .batho/agent/plugins/, then call this and
+        read the typed outcome (accepted / rejected / no_proposal / stalled /
+        budget_exhausted / crashed). The supervisor owns evaluation,
+        publication, budgets, and the ledger. May take several minutes
+        (baseline eval + scratch apply + score). mode="apply" publishes
+        accepted candidates immediately but requires
+        refinement_loop.unattended_enabled in the repo's batho.yaml.
+        DO NOT USE for publication without evaluation (use refine_apply) or for loop state (use refine_report). Returns the typed outcome with
+        val_bpb before/after, declared target, deltas, and any RB-1 flipped
+        files (rejected candidates leave the ruleset automatically).
+
+        Args:
+            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status).
+            mode: 'shadow' (default — evaluate only) or 'apply' (publish accepted candidates; config-gated).
+            budget_minutes: Wall-clock budget override for this trial's gate (default: refinement_loop.budget_minutes=45, cumulative over the journal).
+        """
+        try:
+            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+        except ValueError as e:
+            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        entry = registry.get(repo_name) if registry else None
+        if entry:
+            artifact_err = _check_artifact_for_repo(entry)
+            if artifact_err:
+                return _err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
+        root = Path(entry.path).resolve() if entry else Path(repo_name).resolve()
+
+        from batho.orchestrator.refine_loop import (
+            RefineLoopOptions,
+            run_refine_trial,
+        )
+
+        plugins_dir = root / ".batho" / "agent" / "plugins"
+        states_before: dict[str, str] = {}
+        if plugins_dir.is_dir():
+            from batho_plugin.rule_engine import _plugin_file_state
+            for p in sorted(plugins_dir.glob("*.yaml")):
+                states_before[p.name] = _plugin_file_state(p)
+
+        result = run_refine_trial(
+            RefineLoopOptions(
+                root=root,
+                mode=mode or None,
+                budget_minutes=budget_minutes,
+                keep_scratch=False,
+            )
+        )
+        if not result.success:
+            return _err(
+                result.message or f"refine_trial failed (outcome={result.outcome or 'refused'}).",
+                error_type=CLIENT_ERROR,
+                hint="Check refinement_loop config (mode/unattended_enabled/budget_minutes); shadow mode is the safe default.",
+            )
+
+        states_after: dict[str, str] = {}
+        if plugins_dir.is_dir():
+            from batho_plugin.rule_engine import _plugin_file_state
+            for p in sorted(plugins_dir.glob("*.yaml")):
+                states_after[p.name] = _plugin_file_state(p)
+        flipped_files = sorted(
+            name for name, state in states_after.items()
+            if state == "discarded" and states_before.get(name) != "discarded"
+        )
+
+        details = result.details or {}
+        structured = {
+            "outcome": result.outcome,
+            "attempt_id": result.attempt_id,
+            "val_bpb_before": result.val_bpb_before,
+            "val_bpb_after": result.val_bpb_after,
+            "reason": result.reason,
+            "declared_target": details.get("declared_target", ""),
+            "deltas": details.get("deltas") or {},
+            "gaps_firing": details.get("gaps_firing") or [],
+            "mode": details.get("mode", mode),
+            "flipped_files": flipped_files,
+            "meta": {"repo": repo_name, "resolved_via": resolved_via},
+        }
+        lines = [
+            f"## Refine Trial — {result.outcome}",
+            f"- {result.message}",
+        ]
+        if result.val_bpb_before is not None:
+            if result.val_bpb_after is not None:
+                delta = round(float(result.val_bpb_after) - float(result.val_bpb_before), 4)
+                lines.append(
+                    f"- val_bpb: {result.val_bpb_before} → {result.val_bpb_after} (Δ {delta:+.4f})")
+            else:
+                lines.append(f"- val_bpb: {result.val_bpb_before} → (baseline anchored)")
+        lines.append(f"- declared target: {details.get('declared_target') or '—'}"
+                     + (f" (Δ {(details.get('deltas') or {})[details['declared_target']]})"
+                        if details.get("declared_target")
+                        and details.get("declared_target") in (details.get("deltas") or {})
+                        else ""))
+        if flipped_files:
+            lines.append(f"- RB-1 flipped to discarded: {flipped_files}")
+        res = ToolResult(content=[TextContent(type="text", text="\n".join(lines))], structured_content=structured)
+        return _inject_banner(res, repo_name)
+
+    @app.tool(annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True, idempotentHint=True))
+    def refine_apply(
+        repo: str | None = None,
+        dry_run: bool = False,
+        skip_plugins: bool = False,
+        skip_communities: bool = False,
+        selectivity: float | None = None,
+        decisions_path: str | None = None,
+        source: str = "mcp",
+        model: str = "",
+    ) -> ToolResult:
+        """Run the refinement publication pipeline: auto-validate the plugin folder, then apply plugin metadata and community decisions (either or both, whichever exist).
+
+        USE as the loop's publication step after a trial outcome you want to
+        land — it is the "next lifecycle apply" the shadow mode defers to.
+        Stage 0 auto-validates every plugin file (schema + fixture gate;
+        any schema/fixture-gate error aborts the apply fail-closed with the
+        per-file report; warnings pass through). Stage 1 applies the full
+        effective plugin ruleset (publishes accepted-shadow candidates,
+        lands apply-only populations, strips rejected files' stamps per
+        RB-1, replays the journal). Stage 2 applies
+        .batho/agent/decisions/decisions.json when it exists (labels,
+        merges, splits — idempotent; replayed entries report
+        already_applied). Run refine_trial first; refine_apply publishes
+        what the ruleset currently says. dry_run=True validates and
+        previews everything with no writes — the safe first call.
+        DO NOT USE for evaluation (use refine_trial) or loop state (use
+        refine_report). Returns the per-stage report and the refreshed
+        bundle hash.
+
+        Args:
+            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status).
+            dry_run: Validate and preview all stages with no writes.
+            skip_plugins: Skip the plugin-metadata stage.
+            skip_communities: Skip the community-decisions stage.
+            selectivity: Fixture-gate selectivity cap override for Stage 0 (default 10; pass e.g. 30 for intentionally-broad rules).
+            decisions_path: Explicit decisions file path (default: .batho/agent/decisions/decisions.json).
+            source: Harness tag for label_source (e.g. devin, claude-code).
+            model: Model tag for label_model (free form).
+        """
+        try:
+            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+        except ValueError as e:
+            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        entry = registry.get(repo_name) if registry else None
+        if entry:
+            artifact_err = _check_artifact_for_repo(entry)
+            if artifact_err:
+                return _err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
+        root = Path(entry.path).resolve() if entry else Path(repo_name).resolve()
+
+        validation_report: dict[str, Any] = {
+            "validated_files": 0, "passed": True, "errors": [], "warnings": [],
+        }
+        plugins_report: dict[str, Any] = {"applied": False}
+        communities_report: dict[str, Any] = {"applied": False}
+
+        # ---- Stage 0: auto-validation (fail-closed) -----------------------
+        if not skip_plugins:
+            from batho.cli.plugins import (
+                _default_plugins_dir,
+                _plugin_files_in_dir,
+                _run_fixture_gates,
+                _validate_result_ok,
+                _validate_schema,
+            )
+            plugin_dir = _default_plugins_dir(root)
+            targets = _plugin_files_in_dir(plugin_dir) if plugin_dir.is_dir() else []
+            results: list[dict[str, Any]] = []
+            pending_gate: list[tuple[Path, dict]] = []
+            for target in targets:
+                v_result, gate_eligible = _validate_schema(target)
+                results.append(v_result)
+                if gate_eligible:
+                    pending_gate.append((target, v_result))
+            if pending_gate:
+                _run_fixture_gates(
+                    pending_gate, root, 2000, float(selectivity) if selectivity else 10.0
+                )
+            all_ok = all(_validate_result_ok(r) for r in results)
+            file_errors = []
+            for r in results:
+                if _validate_result_ok(r):
+                    continue
+                errs = [str(e) for e in (r.get("errors") or [])]
+                # Fixture-gate failures live in gate.rules[].verdict/reasons,
+                # not in errors — without this the failure text names the
+                # file with zero bullets (the 3rd-run report).
+                gate = r.get("gate") or {}
+                for gr in (gate.get("rules") or []):
+                    if gr.get("verdict") == "error":
+                        reasons = "; ".join(gr.get("reasons") or []) or "failed"
+                        errs.append(f"fixture gate — {gr.get('rule')}: {reasons}")
+                if not errs:
+                    errs.append("validation failed (no detail reported — see structured_content.validation)")
+                file_errors.append({"file": r.get("plugin_file", ""), "errors": errs})
+            file_warnings = [
+                {"file": r.get("plugin_file", ""), "warnings": r.get("warnings") or []}
+                for r in results if r.get("warnings")
+            ]
+            # Fixture-gate warn verdicts (e.g. zero sampled hits) surface as
+            # warnings — they never abort the apply.
+            for r in results:
+                gate = r.get("gate") or {}
+                gate_warns = [
+                    f"{gr.get('rule')}: {('; '.join(gr.get('reasons') or [])) or 'zero sampled hits'}"
+                    for gr in (gate.get("rules") or []) if gr.get("verdict") == "warn"
+                ]
+                if gate_warns:
+                    file_warnings.append({"file": r.get("plugin_file", ""), "warnings": gate_warns})
+            validation_report = {
+                "validated_files": len(results),
+                "passed": all_ok,
+                "errors": file_errors,
+                "warnings": file_warnings,
+            }
+            def _render_validation_failure(file_errors: list[dict[str, Any]]) -> str:
+                """Task 17: the failure TEXT names every file and error — the
+                per-file report already lives in structured_content.validation;
+                agents read text first (the 2nd-run CLI-fallback lesson)."""
+                lines = [f"Error: plugin validation failed — apply aborted "
+                         f"({len(file_errors)} file(s) with errors).", ""]
+                budget = 36  # text lines for the report body
+                for fe in sorted(file_errors, key=lambda x: str(x.get("file", ""))):
+                    fname = Path(str(fe.get("file", ""))).name or "(unknown file)"
+                    errs = [str(e) for e in (fe.get("errors") or [])]
+                    lines.append(f"{fname}:")
+                    shown, rest = errs[:max(0, budget)], errs[max(0, budget):]
+                    for e in shown:
+                        lines.append(f"  - {e}")
+                    budget -= len(shown)
+                    if rest:
+                        lines.append(f"  (+{len(rest)} more errors — see structured_content.validation)")
+                    if budget <= 0:
+                        lines.append("(further files truncated — see structured_content.validation)")
+                        break
+                    lines.append("")
+                lines.append("Hint: fix the named files; refine_apply(dry_run=True) "
+                             "re-checks without writing.")
+                return "\n".join(lines)
+
+            if not all_ok:
+                structured = {
+                    "validation": validation_report,
+                    "plugins": plugins_report,
+                    "communities": communities_report,
+                    "dry_run": dry_run,
+                    "meta": {"repo": repo_name, "resolved_via": resolved_via, "aborted": "validation_failed"},
+                }
+                return ToolResult(
+                    content=[TextContent(type="text", text=_render_validation_failure(file_errors))],
+                    structured_content=structured,
+                    is_error=True,
+                )
+
+        # ---- Stage 1: plugins apply ---------------------------------------
+        if not skip_plugins:
+            from batho.orchestrator.plugins_apply import (
+                PluginsApplyOptions,
+                run_plugins_apply,
+            )
+            apply_result = run_plugins_apply(
+                PluginsApplyOptions(root=root, dry_run=dry_run)
+            )
+            plugins_report = {
+                "applied": apply_result.success and not dry_run,
+                "dry_run": dry_run,
+                "success": apply_result.success,
+                "run_uuid": apply_result.run_uuid,
+                "entities_updated": apply_result.entities_updated,
+                "rules_applied": apply_result.rules_applied,
+                "files_rewritten": apply_result.files_rewritten,
+                "errors": apply_result.errors,
+                "warnings": apply_result.warnings,
+            }
+            if not apply_result.success:
+                structured = {
+                    "validation": validation_report,
+                    "plugins": plugins_report,
+                    "communities": communities_report,
+                    "dry_run": dry_run,
+                    "meta": {"repo": repo_name, "resolved_via": resolved_via, "aborted": "plugins_apply_failed"},
+                }
+                return ToolResult(
+                    content=[TextContent(type="text", text=(
+                        f"Error: plugins apply failed — {apply_result.message}"
+                        + (f" | errors: {apply_result.errors}" if apply_result.errors else "")
+                    ))],
+                    structured_content=structured,
+                    is_error=True,
+                )
+            if not dry_run:
+                # Task 20 (RB-1 guard): journal the publication so the trial's
+                # candidate detection treats these files as already-published —
+                # a later trial can never bundle or flip them. The payload
+                # carries the FULL plugin-dir scan (the baseline is a
+                # whole-dict replacement: latest wins).
+                try:
+                    from batho.modules.agent_layer import APPLY_PUBLISHED_OP
+                    from batho.modules.agent_layer.journal import append_journal_entries
+                    from batho.orchestrator.refine_loop import _scan_plugin_hashes
+                    published_hashes = _scan_plugin_hashes(root)
+                    append_journal_entries(root, [{
+                        "op": APPLY_PUBLISHED_OP,
+                        "payload": {
+                            "plugin_hashes": published_hashes,
+                            "published_files": sorted(published_hashes),
+                        },
+                        "source_file": f"refine_apply ({source})",
+                        "member_digest": None,
+                        "member_ids": [],
+                    }])
+                    plugins_report["journaled"] = "apply_published"
+                except Exception as exc:
+                    # Journal-after-durable-write posture (PB-4): a failed
+                    # append is a warning — the publication itself succeeded.
+                    plugins_report["journaled"] = f"failed: {exc}"
+
+                # Task 26: answer "what is LEFT?" from the apply response —
+                # the post-apply population + per-rule hits — so the agent
+                # plans the next wave without re-profiling (run 1 re-issued
+                # one stub-population query 17x). Semantics match the gap
+                # report: domain/category coverage counts ALL entities;
+                # stubs and noise exclude quarantined.
+                try:
+                    av = reader._get_table("agent_views")
+                    quarantined_ids = _quarantined_entity_ids(av)
+                    root_str = str(root)
+                    file_by_id: dict[int, str] = {}
+                    for fpath, tr in reader.get_all_file_tracking().items():
+                        rel = fpath
+                        if rel.startswith(root_str):
+                            rel = rel[len(root_str) + 1:]
+                        file_by_id[int(tr.get("file_id", -1))] = rel
+                    try:
+                        from batho.modules.enrich.gap_report import _noise_sets
+                        noise_markers, noise_suffixes = _noise_sets()
+                    except Exception:
+                        noise_markers, noise_suffixes = (), ()
+
+                    def _is_noise_rel(rel: str | None) -> bool:
+                        r = (rel or "").replace("\\", "/")
+                        if any(m in r for m in noise_markers):
+                            return True
+                        return any(r.endswith(s) for s in noise_suffixes)
+
+                    pop = {"total_entities": av.num_rows}
+                    domain_tagged = category_tagged = 0
+                    pending = first_party = noise_unq = 0
+                    fp_prefixes = ("batho.", "self.", "db.", "..models.")
+                    for r in av.to_pylist():
+                        raw_md = r.get("metadata_json")
+                        meta: dict[str, Any] = {}
+                        if raw_md:
+                            try:
+                                meta = json.loads(raw_md)
+                            except (ValueError, TypeError):
+                                meta = {}
+                        if meta.get("bsg.domain"):
+                            domain_tagged += 1
+                        if meta.get("bsg.category"):
+                            category_tagged += 1
+                        if r["entity_id"] in quarantined_ids:
+                            continue
+                        if (str(r.get("entity_type") or "").upper() == "EXTERNAL_SYMBOL"
+                                and meta.get("stub_resolution_state") == "pending"):
+                            pending += 1
+                            nm = str(r.get("name") or "")
+                            if any(nm.startswith(p) for p in fp_prefixes):
+                                first_party += 1
+                        if _is_noise_rel(file_by_id.get(int(r.get("file_id", -1)))):
+                            noise_unq += 1
+                    pop.update({
+                        "pending_stubs": pending,
+                        "pending_stubs_first_party_looking": first_party,
+                        "missing_domain": pop["total_entities"] - domain_tagged,
+                        "missing_category": pop["total_entities"] - category_tagged,
+                        "unquarantined_noise": noise_unq,
+                    })
+                    plugins_report["population_after"] = pop
+                    hits = dict(apply_result.rule_hits or {})
+                    ordered_hits = sorted(hits.items(), key=lambda kv: (-kv[1], kv[0]))
+                    plugins_report["rule_hits"] = [
+                        {"rule_id": k, "hits": v} for k, v in ordered_hits[:50]]
+                    if len(ordered_hits) > 50:
+                        plugins_report["rule_hits_truncated"] = True
+                except Exception as exc:
+                    plugins_report["population_after_error"] = str(exc)
+
+        # ---- Stage 2: communities apply (only when decisions exist) -------
+        if not skip_communities:
+            from batho.cli.communities import run_communities_apply
+            from batho.modules.agent_layer import decisions_dir
+            from batho.modules.agent_layer.decision_fragments import collect_fragments
+            dp = Path(decisions_path).resolve() if decisions_path else decisions_dir(root) / "decisions.json"
+            # Task 25: fragments alone are apply-worthy (fragment-only applies).
+            if dp.exists() or collect_fragments(root):
+                ca = run_communities_apply(
+                    root,
+                    decisions_path=dp,
+                    dry_run=dry_run,
+                    source=source,
+                    model=model,
+                )
+                status = ca.get("status")
+                communities_report = {
+                    "applied": status == "applied" and not dry_run,
+                    "dry_run": dry_run,
+                    "status": status,
+                    "decisions_path": str(dp),
+                }
+                if status == "rejected":
+                    communities_report["errors"] = ca.get("errors") or []
+                elif status in ("noop", "dry_run", "applied"):
+                    stats = ca.get("stats") or {}
+                    communities_report.update({
+                        "applied_entries": stats.get("applied", 0),
+                        "already_applied": stats.get("already_applied", 0),
+                        "skipped": stats.get("skipped", 0),
+                        "fragments_merged": ca.get("fragments_merged", 0),
+                        "fragment_counts": ca.get("fragment_counts") or {},
+                        "stale": [
+                            {"kind": o.get("kind"), "index": o.get("index"),
+                             "reason": o.get("reason", "")}
+                            for o in (stats.get("entry_outcomes") or [])
+                            if o.get("outcome") == "stale"
+                        ],
+                        "errors": [],
+                    })
+                    if status == "dry_run":
+                        communities_report["changed_rows"] = ca.get("changed_rows")
+                elif status == "invalid_decisions":
+                    communities_report["errors"] = [ca.get("error", "")]
+            else:
+                communities_report = {
+                    "applied": False,
+                    "skipped": True,
+                    "reason": "no decisions file",
+                    "decisions_path": str(dp),
+                }
+
+        # ---- Result --------------------------------------------------------
+        runs = reader.get_all_runs()
+        bundle_hash = None
+        if runs:
+            cr_row = reader.get_run_artifacts(runs[-1].get("run_uuid") or "") or {}
+            try:
+                cr_raw = cr_row.get("community_review_json")
+                cr = json.loads(cr_raw) if cr_raw else None
+            except (ValueError, TypeError):
+                cr = None
+            bundle_hash = (cr or {}).get("bundle_hash")
+
+        communities_failed = (
+            not skip_communities
+            and not dry_run
+            and communities_report.get("status") not in (None, "applied", "noop")
+        )
+        structured = {
+            "validation": validation_report,
+            "plugins": plugins_report,
+            "communities": communities_report,
+            "bundle_hash": bundle_hash,
+            "dry_run": dry_run,
+            "meta": {"repo": repo_name, "resolved_via": resolved_via},
+        }
+        stage_lines = []
+        if not skip_plugins:
+            stage_lines.append(f"- plugins: applied={plugins_report.get('applied')} (entities_updated={plugins_report.get('entities_updated')}, rules={plugins_report.get('rules_applied')})")
+        if not skip_communities:
+            stage_lines.append(f"- communities: status={communities_report.get('status', 'skipped')} (applied_entries={communities_report.get('applied_entries', 0)}, skipped={communities_report.get('skipped', 0)})")
+        lines = [f"## Refine Apply{' (dry-run)' if dry_run else ''} — {repo_name}"] + stage_lines
+        res = ToolResult(content=[TextContent(type="text", text="\n".join(lines))], structured_content=structured)
+        if communities_failed:
+            res = ToolResult(
+                content=[TextContent(type="text", text="\n".join(lines) + f"\n\nError: communities stage reported '{communities_report.get('status')}' — see structured payload.")],
+                structured_content=structured,
+                is_error=True,
+            )
+        return _inject_banner(res, repo_name)
+
+    @app.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True))
+    def read_artifact_table(
+        repo: str | None = None,
+        table: str = "agent_views",
+        describe: bool = False,
+        columns: list[str] | None = None,
+        where: dict[str, Any] | None = None,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> ToolResult:
+        """Get raw rows from an artifact table with projection, one predicate, and hard caps — the Level-2 escape hatch behind the bespoke tools.
+
+        USE only when the bespoke tools cannot express the need (refine_report
+        for loop state, get_communities for community bundles,
+        profile_entities for aggregations — those return the engine's
+        computed truth; this returns raw rows). Call with describe=true
+        FIRST to learn the schema — never guess column names. DO NOT USE for
+        aggregations (the tool never groups — that is profile_entities), for
+        single-entity lookup (get_entity), or for graph traversal
+        (graph_query). Returns {rows, total_unfiltered, truncated,
+        columns_returned}; row cap 1000; metadata_json is parsed only when
+        explicitly requested via columns; describe=true returns
+        {tables: [{table, columns, row_count}]} instead of rows.
+
+        Args:
+            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status).
+            table: Allowlisted logical table: agent_views | file_tracking | communities | rels_views | runs | run_artifacts | storage_views | workspace_manifests — or "all" with describe=true.
+            describe: Return the schema (column names + Arrow types + row counts) instead of rows; ignores columns/where/limit/offset.
+            columns: Column projection (unknown columns are rejected with the available list). metadata_json is parsed to a dict only when requested here.
+            where: Single predicate {column, op, value}; op: eq | neq | lt | gt | starts_with | is_null | not_null. No conjunctive queries — need one? ask for a bespoke tool.
+            limit: Row cap, clamped to 1000 (default 200).
+            offset: Row offset after the predicate, before the cap.
+        """
+        allowlist = (
+            "agent_views", "file_tracking", "communities", "rels_views",
+            "runs", "run_artifacts", "storage_views", "workspace_manifests",
+        )
+        if table not in allowlist and not (describe and table == "all"):
+            return _err(
+                f"Table '{table}' is not allowlisted.",
+                error_type=CLIENT_ERROR,
+                hint=f"Allowed tables: {list(allowlist)} (or 'all' with describe=true).",
+            )
+        ops_allowed = {"eq", "neq", "lt", "gt", "starts_with", "is_null", "not_null"}
+        if where is not None:
+            if not isinstance(where, dict) or "column" not in where or where.get("op") not in ops_allowed:
+                return _err(
+                    f"Invalid where predicate: {where!r}.",
+                    error_type=CLIENT_ERROR,
+                    hint=f"Needs {{column, op, value}} with op in {sorted(ops_allowed)} "
+                         "(value not required for is_null/not_null).",
+                )
+        try:
+            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+        except ValueError as e:
+            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        entry = registry.get(repo_name) if registry else None
+        if entry:
+            artifact_err = _check_artifact_for_repo(entry)
+            if artifact_err:
+                return _err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
+
+        import pyarrow.compute as pc
+
+        # ---- describe mode: schema discovery, never guess columns ---------
+        if describe:
+            describe_tables = list(allowlist) if table == "all" else [table]
+            sections: list[dict[str, Any]] = []
+            for t in describe_tables:
+                try:
+                    t_src = reader._get_table(t)
+                except Exception:
+                    sections.append({"table": t, "error": "table unavailable in this artifact"})
+                    continue
+                cols = [
+                    {"name": name, "type": str(t_src.schema.field(name).type)}
+                    for name in t_src.schema.names
+                ]
+                section: dict[str, Any] = {
+                    "table": t,
+                    "columns": cols,
+                    "row_count": t_src.num_rows,
+                }
+                if t == "run_artifacts":
+                    section["payload_guarded"] = True
+                    section["note"] = (
+                        "multi-MB *_json payload columns are excluded from the "
+                        "default view — project them explicitly via columns"
+                    )
+                sections.append(section)
+            structured = {
+                "tables": sections,
+                "meta": {"repo": repo_name, "resolved_via": resolved_via, "describe": True},
+            }
+            lines = []
+            for s in sections:
+                if "error" in s:
+                    lines.append(f"- {s['table']}: {s['error']}")
+                    continue
+                names = ", ".join(c["name"] for c in s["columns"])
+                guard = " (payload-guarded)" if s.get("payload_guarded") else ""
+                lines.append(f"- {s['table']} ({s['row_count']} rows){guard}: {names}")
+            res = ToolResult(
+                content=[TextContent(type="text", text=(
+                    f"## Artifact schema — {repo_name}\n\n" + "\n".join(lines)
+                ))],
+                structured_content=structured,
+            )
+            return _inject_banner(res, repo_name)
+
+        src = reader._get_table(table)
+        if src.num_rows == 0:
+            structured = {
+                "rows": [], "total_unfiltered": 0, "truncated": False,
+                "columns_returned": [], "meta": {"repo": repo_name, "resolved_via": resolved_via, "table": table},
+            }
+            res = ToolResult(content=[TextContent(type="text", text=f"## {table} — empty")], structured_content=structured)
+            return _inject_banner(res, repo_name)
+
+        schema_names = list(src.schema.names)
+        if columns:
+            unknown = [c for c in columns if c not in schema_names]
+            if unknown:
+                return _err(
+                    f"Unknown columns: {unknown}.",
+                    error_type=CLIENT_ERROR,
+                    hint=f"Available columns in {table}: {schema_names}",
+                )
+
+        filtered = src
+        if where:
+            col = where["column"]
+            if col not in schema_names:
+                return _err(
+                    f"Unknown where column '{col}'.",
+                    error_type=CLIENT_ERROR,
+                    hint=f"Available columns in {table}: {schema_names}",
+                )
+            op, value = where["op"], where.get("value")
+            col_arr = filtered.column(col)
+            # Type-aware predicate teaching (run-3: `absorbed_into neq ""`
+            # crashed with a raw pyarrow kernel error — int32 vs string).
+            # A mismatch must be a teaching error, never a kernel traceback.
+            if op not in ("is_null", "not_null") and value is not None:
+                import pyarrow as pa
+                col_type = src.schema.field(col).type
+                type_name = str(col_type)
+                is_str = pa.types.is_string(col_type) or pa.types.is_large_string(col_type)
+                is_num = pa.types.is_integer(col_type) or pa.types.is_floating(col_type)
+                mismatches: list[str] = []
+                if is_str and not isinstance(value, str):
+                    mismatches.append(
+                        f"column '{col}' is {type_name} — pass a string operand "
+                        f"(or use is_null/not_null)")
+                elif is_num and isinstance(value, str):
+                    mismatches.append(
+                        f"column '{col}' is {type_name} — pass a number, not a string "
+                        f"(or use is_null/not_null for absence checks)")
+                elif pa.types.is_boolean(col_type) and not isinstance(value, bool):
+                    mismatches.append(
+                        f"column '{col}' is boolean — pass true/false")
+                if op == "starts_with" and not is_str:
+                    mismatches.append(
+                        f"starts_with requires a string column; '{col}' is {type_name}")
+                if mismatches:
+                    return _err(
+                        f"Type mismatch in where predicate: {mismatches[0]}",
+                        error_type=CLIENT_ERROR,
+                        hint=f"Call with describe=true to see column types; "
+                             f"available columns in {table}: {schema_names}",
+                    )
+            if op == "eq":
+                filtered = filtered.filter(pc.equal(col_arr, value))
+            elif op == "neq":
+                filtered = filtered.filter(pc.not_equal(col_arr, value))
+            elif op == "lt":
+                filtered = filtered.filter(pc.less(col_arr, value))
+            elif op == "gt":
+                filtered = filtered.filter(pc.greater(col_arr, value))
+            elif op == "starts_with":
+                filtered = filtered.filter(pc.starts_with(col_arr, str(value)))
+            elif op == "is_null":
+                filtered = filtered.filter(pc.is_null(col_arr))
+            elif op == "not_null":
+                filtered = filtered.filter(pc.not_null(col_arr))
+
+        total_unfiltered = filtered.num_rows
+        limit_clamped = max(1, min(int(limit), 1000))
+        offset_clamped = max(0, int(offset))
+        window = filtered.slice(offset_clamped, limit_clamped)
+        truncated = (offset_clamped + limit_clamped) < total_unfiltered
+
+        # Projection. run_artifacts payload columns are opt-in only — the
+        # default view is metadata (run_uuid, created_at), never the blobs.
+        heavy = {"run_artifacts"} and table == "run_artifacts"
+        payload_cols = {c for c in schema_names if c.endswith("_json") and c != "metadata_json"}
+        if columns:
+            proj = columns
+        elif heavy:
+            proj = [c for c in schema_names if c not in payload_cols]
+        else:
+            proj = schema_names
+
+        rows = window.select(proj).to_pylist()
+        if "metadata_json" in proj:
+            parsed = []
+            for r in rows:
+                raw = r.get("metadata_json")
+                if isinstance(raw, str):
+                    try:
+                        r["metadata_json"] = json.loads(raw)
+                    except (ValueError, TypeError):
+                        pass
+                parsed.append(r)
+            rows = parsed
+
+        structured = {
+            "rows": rows,
+            "total_unfiltered": total_unfiltered,
+            "truncated": truncated,
+            "columns_returned": proj,
+            "meta": {
+                "repo": repo_name,
+                "resolved_via": resolved_via,
+                "table": table,
+                "offset": offset_clamped,
+                "limit": limit_clamped,
+            },
+        }
+        # Task: rows must be VISIBLE in text — a header-only text payload
+        # made the L2 escape hatch blind (the 3rd-run "omitting rows" report:
+        # the agent saw "30 rows" and zero rows). Render the first 20 rows
+        # compactly; the full set stays in structured_content.
+        def _fmt_cell(v: Any) -> str:
+            s = v if isinstance(v, str) else json.dumps(v, default=str)
+            return s if len(s) <= 80 else s[:77] + "..."
+
+        text_rows = [
+            " | ".join(f"{k}={_fmt_cell(v)}" for k, v in r.items())
+            for r in rows[:20]
+        ]
+        body = "\n".join(text_rows) if text_rows else "(no rows)"
+        tail = ""
+        if len(rows) > 20:
+            tail = f"\n(+{len(rows) - 20} more rows in structured_content.rows)"
+        elif truncated:
+            tail = "\n(more rows available — raise limit or paginate via offset)"
+        res = ToolResult(
+            content=[TextContent(type="text", text=(
+                f"## {table} — {len(rows)} rows "
+                f"(of {total_unfiltered} after filter; truncated: {truncated})\n\n"
+                f"{body}{tail}"
+            ))],
+            structured_content=structured,
+        )
+        return _inject_banner(res, repo_name)
 
     # -------------------------------------------------------------------
     # Phase 1 New Tools
@@ -2552,6 +4444,8 @@ def register_tools(
             return _err("No repos registered or root specified.", error_type=CLIENT_ERROR, hint="Call add_repo to register a repository.")
 
         watcher_status = watcher.status() if watcher else {}
+        resolved_default, resolved_via = (registry.resolve_default() if registry else (None, "none"))
+        sticky_default = registry.default_name() if registry else None
         results = []
         lines = ["## Batho System Status", ""]
 
@@ -2599,7 +4493,9 @@ def register_tools(
             last_synced = entry.last_synced
 
             status_icon = "✓" if sync_state == "idle" else ("⏳" if sync_state in ("pending", "patching") else "❌")
-            lines.append(f"### {entry.name} ({status_icon} {sync_state})")
+            is_default = resolved_default is not None and entry.name == resolved_default.name
+            default_tag = " — ← default" if is_default else ""
+            lines.append(f"### {entry.name} ({status_icon} {sync_state}){default_tag}")
             lines.append(f"- Path: `{entry.path}`")
             lines.append(f"- Artifact: {'✓ present' if has_art else '✗ missing'} ({run_count} runs, latest: `{latest_run_uuid or 'N/A'}`)")
             if unindexed_count:
@@ -2622,6 +4518,7 @@ def register_tools(
                 "repo": entry.name,
                 "path": entry.path,
                 "has_artifact": has_art,
+                "default": is_default,
                 "run_count": run_count,
                 "latest_run_uuid": latest_run_uuid,
                 "unindexed_files": unindexed_count,
@@ -2637,7 +4534,12 @@ def register_tools(
                 "debounce_ms": entry.debounce_ms,
             })
 
-        structured = {"repos": results, "total": len(results)}
+        structured = {
+            "repos": results,
+            "total": len(results),
+            "sticky_default": sticky_default,
+            "resolved_via": resolved_via,
+        }
         return ToolResult(content=[TextContent(type="text", text="\n".join(lines).strip())], structured_content=structured)
 
     @app.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True))
@@ -2654,11 +4556,11 @@ def register_tools(
         commits.
 
         Args:
-            repo: Name of the registered repo. If None, uses default repo.
+            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status).
             limit: Maximum runs to return. Default: 20.
         """
         try:
-            repo_name, reader = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
             return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
 
@@ -2688,7 +4590,7 @@ def register_tools(
                 "git_commit": commit,
             })
 
-        structured = {"repo": repo_name, "runs": structured_runs, "total_runs": len(runs)}
+        structured = {"repo": repo_name, "runs": structured_runs, "total_runs": len(runs), "resolved_via": resolved_via}
         return ToolResult(content=[TextContent(type="text", text="\n".join(lines))], structured_content=structured)
 
     # -------------------------------------------------------------------
@@ -2714,7 +4616,7 @@ def register_tools(
         run_id, entity/relationship/file counts, and duration.
 
         Args:
-            repo: Name of the registered repo or root path. If None, uses default repo.
+            repo: Name of the registered repo or root path. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status).
             full: Force a complete rebuild even if an artifact already exists.
             max_workers: Maximum worker threads for indexing.
             max_file_size_kb: Skip files larger than this size in KB.
@@ -2791,7 +4693,7 @@ def register_tools(
         to force a refresh. May block briefly if the watcher is mid-patch.
 
         Args:
-            repo: Name of the registered repo or root path. If None, uses default repo.
+            repo: Name of the registered repo or root path. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status).
             max_file_size_kb: Skip files larger than this size in KB.
             graph_backend: Graph engine backend.
         """
@@ -3000,7 +4902,7 @@ def register_tools(
 
         if _pool:
             _pool.invalidate(repo_name, root_path=root_path)
-        repo_name, reader = _resolve_repo(repo, default_root)
+        repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         reader.invalidate()
 
         db = BathoBundle(root_path)
@@ -3056,6 +4958,7 @@ def register_tools(
                     lines.append(f"- [{item.get('change_kind')}] **{item.get('entity_name')}** [{item.get('entity_type')}] (`{item.get('base_run_uuid')}` → `{item.get('run_uuid')}`)")
             structured = {"file_path": norm_fp, "changes": results}
 
+        structured["meta"] = {"resolved_via": resolved_via}
         return ToolResult(content=[TextContent(type="text", text="\n".join(lines))], structured_content=structured)
 
     @app.tool(annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True))

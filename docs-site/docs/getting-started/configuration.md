@@ -104,6 +104,8 @@ Fine-grained control over database size. Disable unused blobs to conserve disk s
   - `rule_stats`: Per-rule match/edge stats from the rules engine.
   - `enrich_profile`: Enrichment profile report.
   - `enrich_score`: Enrichment score payload.
+  - `community_review`: Community review bundle summary (bundle hash, counts, top candidates).
+  - `plugin_report`: Plugin pack registration + hook telemetry (reused by `plugins apply` to keep the overview's Plugins section).
 
 ### 9. `rules`
 Configures the BSG rule plugins engine.
@@ -112,7 +114,7 @@ Configures the BSG rule plugins engine.
 - `builtin_plugins`: List of built-in plugins to run.
 - `disabled_rules`: List of rules to explicitly disable.
 - `custom_rules_path`: Path to an external YAML file with custom rules.
-- `custom_rules_dir`: Directory of `*.yaml`/`*.yml` plugin files loaded as custom rules (default `.batho/plugins`; each file is fingerprinted individually).
+- `custom_rules_dir`: Directory of `*.yaml`/`*.yml` plugin files loaded as custom rules. Unset/null (the default) means the agent layer's plugins dir, **derived dynamically from `paths.artifact_dir`** (default layout `.batho/agent/plugins` — survives rebuilds, may be committed); when absent, the engine falls back to the 2.0.x home `batho-plugins/` and then the legacy `.batho/plugins/`. Empty string disables directory scanning entirely. Each file is fingerprinted individually.
 - `custom_rules_inline`: List of inline custom rules.
 - `strict_validation`: Fail if a rule is invalid.
 - `cache_ttl`: Cache time-to-live for rule evaluations.
@@ -163,22 +165,24 @@ Configures the AST parser cache and opt-in entity extraction.
 - `rationale_markers_case_sensitive`: Whether `rationale_markers` matching is case-sensitive (default: `true`). Set `false` to also match `why:`, `note:`, etc.
 
 ### 13. `community_detection`
-Configures greedy modularity clustering (networkx) for community detection.
+Configures deterministic seeded community detection (Leiden via `graspologic-native`, Louvain fallback via networkx).
 - `enabled`: Enable community detection (`true`).
 - `skip_threshold`: Skip detection if node count exceeds this (`200000`).
 - `sample_threshold`: Sample graph if node count exceeds this (`100000`).
+- `algorithm`: Clustering algorithm — `leiden` (default; requires the optional `community` extra, degrades to `louvain` with a warning when absent), `louvain` (networkx core, zero dependencies), or `greedy_modularity` (legacy CNM path).
+- `seed`: Fixed RNG seed for leiden/louvain — same input yields a byte-identical partition (`3735928559`, i.e. `0xDEADBEEF`).
+- `max_cluster_size`: Communities larger than this are re-clustered recursively on their induced subgraph (depth cap 2) until every leaf fits (`50`).
 - `edge_weights`: Per-relationship-kind weights for clustering input (`CALLS`/`INHERITS`/`IMPLEMENTS` 3, `IMPORTS` 2, `READS`/`WRITES` 1, `CONTAINS` 0). A weight of `0` excludes the kind; effective edge weight = kind weight × call-site multiplicity × edge confidence.
-- `min_community_entities`: Communities smaller than this merge into their strongest neighbor; unmergeable ones are flagged `is_singleton` and hidden from overview (`3`).
-- `max_community_fraction`: Communities exceeding this fraction of clustered entities are re-clustered on their induced subgraph (`0.25`).
-- `superhub_degree_percentile`: Entities above this degree percentile are dropped before detection and reattached afterward (`99`).
+- `min_community_entities`: Communities smaller than this absorb into their strongest neighbor by relative edge density, falling back to file- then directory-majority attachment; only genuinely unattachable ones are flagged `is_singleton` and hidden from overview (`3`).
+- `ownership_coarsening`: Collapse each same-file ownership tree (the outermost class/struct plus everything it transitively contains) into one indivisible clustering atom, so methods can no longer be torn from their owning class by coupling drift (default `true` — a behavioral change to every partition). Markup/config containment trees (`SECTION`/`SETTING`/`DOCUMENT`) and module layout are never stapled. Disable only as an escape hatch or for A/B measurement.
+- `superhub_degree_percentile`: Entities above this degree percentile are dropped before detection and reattached (by maximum shared edge weight) before small-community absorption (`99`).
 - `generic_dir_blocklist`: Directory names too generic for community labels (`src, lib, app, core, utils, common, shared, helpers, test, tests`).
 - `overview_top_n`: Number of communities shown in `graph_overview` (`12`).
 - `domain_grouping`: When `true` (default `false`), entities are pre-grouped by dominant `bsg.*` metadata (`bsg.domain` → `bsg.service_tag` → `bsg.category`, untagged → `(untagged)`) and clustering runs within each domain group, producing domain → community → sub-community trees.
-- `llm`: Optional post-build LLM labeler used by `batho communities label`. Disabled by default; never runs in the query path — labels persist to `communities.ipc` so later reads are deterministic and LLM-free.
-  - `enabled`: Enable LLM labeling (default `false`).
-  - `provider`: LLM provider (default `anthropic`).
-  - `model`: Labeling model (default `claude-haiku-4-5-20251001`).
-  - `max_card_tokens`: Cap on community-card content sent to the LLM (default `200`; ~200 tokens ≈ ~800 chars).
+- `max_card_tokens`: Cap on community-card content (default `200`; ~200 tokens ≈ ~800 chars). Cards are the evidence surface exported to the review bundle — agents adjudicate them and author refinement decisions; there is no machine-driven labeling pass.
+- `refinement_replay`: After every regeneration (build/patch/`batho plugins apply`), re-apply the append-only agent decisions journal (`.batho/agent/journal.jsonl`) onto the fresh communities by membership matching, so applied merges/splits/labels survive rebuilds. Outcomes (replayed / fuzzy / conflict / dead, per entry) surface in `.batho/review/review.md` §Community Review.
+  - `enabled`: Re-apply the journal after regeneration (default `true`).
+  - `overlap_threshold`: Jaccard member-set overlap required to fuzzy-match a community whose membership drifted (default `1.0` = exact only; range `0.5`–`1.0`). Fuzzy matching applies to **labels only** — merges/splits always require exact membership regardless of this setting.
 
 ### 14. `memory`
 Configures memory usage limits and warnings.
@@ -281,7 +285,7 @@ Override settings on demand without changing your `batho.yaml` file:
 | `BATHO_INDEX_WORKERS` | `0` | Workers count (0 = auto CPU count) |
 | `BATHO_RULES_ENABLED` | `true` | Enable or disable rule plugins |
 | `BATHO_RULES_CUSTOM_RULES_PATH` | unset | Custom rules file path override |
-| `BATHO_RULES_CUSTOM_RULES_DIR` | `.batho/plugins` | Directory of `*.yaml`/`*.yml` rule plugin files |
+| `BATHO_RULES_CUSTOM_RULES_DIR` | agent-layer plugins dir (derived from `paths.artifact_dir`) | Directory of `*.yaml`/`*.yml` rule plugin files |
 | `BATHO_RULES_BUILTIN_PLUGINS` | config list | Comma-separated built-in plugin list |
 | `BATHO_RULES_DISABLED_RULES` | unset | Comma-separated rule names to disable |
 | `BATHO_RULES_STRICT_VALIDATION` | `false` | Fail if a rule definition is invalid |
@@ -303,11 +307,7 @@ Override settings on demand without changing your `batho.yaml` file:
 | `BATHO_COMMUNITY_DETECTION_SKIP_THRESHOLD` | `200000` | Skip detection above this node count |
 | `BATHO_COMMUNITY_DETECTION_SAMPLE_THRESHOLD` | `100000` | Sample graph above this node count |
 | `BATHO_COMMUNITY_DOMAIN_GROUPING` | `false` | Pre-group entities by `bsg.*` domain metadata before clustering |
-| `BATHO_COMMUNITY_LLM_ENABLED` | `false` | Enable LLM community labeling (`batho communities label`) |
-| `BATHO_COMMUNITY_LLM_PROVIDER` | `anthropic` | LLM provider for community labeling |
-| `BATHO_COMMUNITY_LLM_MODEL` | `claude-haiku-4-5-20251001` | LLM model for community labeling |
-| `BATHO_COMMUNITY_LLM_MAX_CARD_TOKENS` | `200` | Token cap on community cards sent to the LLM |
-| `BATHO_LLM_API_KEY` | unset | API key for the configured LLM provider |
+| `BATHO_COMMUNITY_MAX_CARD_TOKENS` | `200` | Token cap on community cards (review bundle evidence surface) |
 | `BATHO_NO_SKILL_SYNC` | unset | `1`/`true` disables skill auto-sync on `batho mcp` start |
 | `BATHO_VERSION` | unset | Pin the skill-pack release tag instead of `latest` |
 | `BATHO_MCP_TOOLS_ENABLED` | unset | Comma-separated allowlist of MCP tools to register |

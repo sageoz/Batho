@@ -108,6 +108,8 @@ mcp:
   # toolsets: {admin: true}
   # Example — minimal retrieval-only surface:
   # toolsets: {retrieval: true, diagnostics: false, registry: false, admin: false}
+  # Example — the batho-refine loop surface (plus retrieval for context):
+  # toolsets: {refinement: true, retrieval: true, diagnostics: true, registry: true, admin: false}
   toolsets: null
 
 # Consolidated Dependency Extraction Utility (CDEU)
@@ -187,8 +189,10 @@ artifact_blobs:
     artifact_payload: true  # Pre-minified entity+rel summary for LLM injection
     delta_stats: true       # Churn / node diffs (null for initial build runs)
     rule_stats: true        # Per-run rule/plugin hit + perf aggregates (rule-stats.v1)
-    enrich_profile: true    # Gap report (enrich-profile.v1) + .batho/report/overview.md
-    enrich_score: true      # Rule-fitness verdicts (enrich-score.v1) + .batho/report/score.md
+    enrich_profile: true    # Gap report (enrich-profile.v1) → .batho/report/overview.md + .batho/review/review.md §Gaps
+    enrich_score: true      # Rule-fitness verdicts (enrich-score.v1) → .batho/review/review.md §Rule Fitness
+    community_review: true  # Community review bundle (.batho/review/) → .batho/review/review.md §Community Review
+    plugin_report: true     # Plugin pack registration + hook telemetry → .batho/report/overview.md §Plugins
 
 rules:
   enabled: true             # Enable BSG rule plugins during indexing
@@ -209,7 +213,11 @@ rules:
   disabled_rules: []
   custom_rules_path: null   # Path to YAML file with custom rules
   # Directory of *.yaml/*.yml plugin files. null (unset) keeps the schema
-  # default .batho/plugins — set to "" to disable directory scanning entirely.
+  # null (default) = the agent layer's plugins dir, derived dynamically
+  # from paths.artifact_dir (default layout .batho/agent/plugins — survives
+  # rebuilds, may be committed). When absent, the engine falls back to the
+  # 2.0.x home (batho-plugins/) then the legacy .batho/plugins/. Set to ""
+  # to disable directory scanning entirely.
   custom_rules_dir: null
   custom_rules_inline: []   # Inline rules (same schema as file-based)
   strict_validation: false  # Fail on invalid plugin/custom rules
@@ -294,24 +302,59 @@ extraction:
   rationale_markers: ["WHY:", "NOTE:"]   # Comment prefixes treated as rationale
   rationale_markers_case_sensitive: true # false = marker matching ignores case
 
-# Community detection via greedy modularity clustering
+# Community detection — deterministic seeded clustering (Leiden/Louvain)
 community_detection:
   enabled: true             # Disable to skip clustering entirely
   skip_threshold: 200000   # Skip community detection above this entity count
   sample_threshold: 100000  # Sample whole files down to this count before clustering
+  # algorithm: leiden       # leiden (graspologic-native, `community` extra) | louvain (networkx core) | greedy_modularity (legacy)
+  # seed: 3735928559        # fixed RNG seed (0xDEADBEEF) — same input ⇒ byte-identical partition
+  # max_cluster_size: 50    # communities larger than this re-cluster recursively (depth cap 2)
   # edge_weights: per-kind weight in the clustering input; 0 excludes the kind
   #   CALLS/INHERITS/IMPLEMENTS: 3, IMPORTS: 2, READS/WRITES: 1, CONTAINS: 0
-  # min_community_entities: 3      # smaller communities merge into strongest neighbor
-  # max_community_fraction: 0.25   # larger communities get a recursive re-cluster
-  # superhub_degree_percentile: 99 # god-nodes dropped pre-detection, reattached after
+  # min_community_entities: 3      # smaller communities absorb into strongest neighbor (relative density, then file/dir majority)
+  # ownership_coarsening: true     # collapse class+members into indivisible atoms pre-clustering — methods can't be torn from their class; disable only for A/B measurement
+  # superhub_degree_percentile: 99 # god-nodes dropped pre-detection, reattached before absorption
   # generic_dir_blocklist: [src, lib, app, core, utils, common, shared, helpers, test, tests]
   # overview_top_n: 12             # communities shown in graph_overview
-  # domain_grouping: false         # L0 tier: pre-group by bsg.domain/service_tag/category before clustering
-  # llm:                           # `batho communities label` — post-build LLM labels (off by default)
-  #   enabled: false               #   requires BATHO_LLM_API_KEY; never runs in the query path
-  #   provider: anthropic
-  #   model: claude-haiku-4-5-20251001
-  #   max_card_tokens: 200         #   per-community card budget for the label prompt
+  # domain_grouping: true          # L0 tier: pre-group by bsg.domain/service_tag/category before clustering (default)
+  # max_card_tokens: 200           # per-community card budget — review bundle + carry-forward evidence surface
+  # refinement_replay:             # spec-03: re-apply the agent journal (.batho/agent/journal.jsonl) after every regeneration
+  #   enabled: true                #   merges/splits/labels survive rebuilds by membership-digest matching
+  #   overlap_threshold: 1.0       #   < 1.0 enables fuzzy LABEL replay (Jaccard overlap); merges/splits always exact
+
+# Supervised refinement loop (docs-local/val_bpb.md §7) — the `batho refine`
+# supervisor's contract. Defaults below are the built-in floor; user-level
+# defaults live in ~/.config/batho/batho.yaml (or $BATHO_CONFIG) and repo
+# batho.yaml overrides per repo (deep merge — partial maps inherit the rest).
+# Safety keys `mode`/`unattended_enabled` may be NARROWED by any layer but
+# WIDENED only by env (BATHO_REFINEMENT_MODE / BATHO_REFINEMENT_UNATTENDED):
+# a repo checkout cannot re-enable unattended mutation your global config
+# disabled. Session env: BATHO_REFINEMENT_MODE=shadow|apply.
+refinement_loop:
+  mode: shadow               # shadow (evaluate + record, never publish) | apply
+  unattended_enabled: false  # flips to true ONLY after the val_bpb §9 readiness tests pass
+  budget_minutes: 45         # wall-clock; pre-invocation enforced; minimum default
+  recovery_budget_pct: 10    # budget reserve usable only by recovery passes
+  adjudication_call_budget: 50  # per Level-D community-adjudication batch
+  min_delta: 0.005           # absolute pressure improvement required on the target axis
+  protected_metrics: [hidden, noise, integrity]  # zero-regression tolerance
+  # score_weights:           # renormalized over active components at score time
+  #   stub: 0.30             #   diagnostic (plugins cannot resolve stubs)
+  #   hidden: 0.10           #   protected anti-gaming axis (internal quarantine)
+  #   noise: 0.15            #   target (quarantine rules)
+  #   miscat: 0.10           #   target (assign_category rules)
+  #   taxonomy: 0.15         #   target (bsg.domain / category rules)
+  #   fitness: 0.10          #   target (rule hygiene)
+  #   community: 0.10        #   Level-D only (merges/splits)
+  # integrity_thresholds:
+  #   dangling_edge_pct: 5.0 # % of edges whose target id does not exist at all —
+  #                          # any violation pins val_bpb at 100.00 (unresolved-stub
+  #                          # targets are `stub` pressure, not corruption)
+  # stall:
+  #   drift_k: 3             # consecutive non-accepted attempts ⇒ Stalled
+  ci_require: none           # none | converged | residuals_ok (CI gating)
+  strict_comparability: false  # require component-set + denominator equality
 
 # Agent skill-pack management (`batho skills` + auto-sync on `batho mcp` start)
 skills:

@@ -27,7 +27,13 @@ Thumbs.db
 .idea/
 *.iml
 # Batho artifacts
-.batho/
+.batho/*
+!.batho/agent/
+# The refinement ledger is local working state (autoresearch results.tsv
+# analogue): untracked so git resets cannot destroy it; engine rebuilds
+# never delete .batho/agent/ (survival contract). decisions/ and plugins/
+# stay committable. Force-add explicitly if you want it in VCS.
+.batho/agent/journal.jsonl
 .batho-config/
 artifact_*.batho
 artifact_*.batho-wal
@@ -60,3 +66,4 @@ gif.gif
 .specs/
 # Local scratch planning file (not tracked)
 task.md
+.batho-scratch/
