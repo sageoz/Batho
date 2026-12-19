@@ -29,6 +29,55 @@ def test_instructions_content():
     assert "remove_repo" in INSTRUCTIONS
 
 
+def test_instructions_document_spec01_optional_parameters():
+    from batho.mcp.instructions import INSTRUCTIONS
+
+    for phrase in (
+        "include_metadata",
+        "metadata_keys",
+        "include_source",
+        "max_source_chars",
+        "metadata_filters",
+        "contains_any",
+        "contains_all",
+        "fields",
+        "metadata.<key>",
+        "samples",
+        "sample_metadata_keys",
+        "read_artifact_table",
+        "meta.pagination",
+        "count_reconciliation",
+        "active_tables",
+        "metadata_coverage",
+        "29 tools today",
+        "25 exposed by default",
+        "batho://schema",
+        "batho://session",
+    ):
+        assert phrase in INSTRUCTIONS, f"Instructions missing {phrase!r}"
+    assert "20 tools" not in INSTRUCTIONS
+    assert "27 tools today" not in INSTRUCTIONS
+
+
+def test_instructions_document_sessions():
+    from batho.mcp.instructions import INSTRUCTIONS
+
+    for phrase in (
+        "## Sessions",
+        "batho_session_status first",
+        'action="start"',
+        'action="set_repo"',
+        'action="end"',
+        "set_default_repo",
+        "explicit > session > sticky",
+        "batho://session",
+        "mcp.sessions.enabled=false",
+        "27-tool",
+        "23 exposed",
+    ):
+        assert phrase in INSTRUCTIONS, f"Session instructions missing {phrase!r}"
+
+
 def test_create_app():
     from batho.mcp.server import create_app
 

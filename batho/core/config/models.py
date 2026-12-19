@@ -322,7 +322,9 @@ class McpToolsConfig(BaseModel):
     disabled: blocklist of tool names not registered on the MCP app.
               None = unset — the server resolves mcp.toolsets or its
               secure-by-default set (batho_build, batho_export, batho_load,
-              batho_gc). Set to [] to expose all 20 tools to the agent.
+              batho_gc). Set to [] to expose all 29 tools to the agent
+              (25 exposed by default; 27/23 when mcp.sessions.enabled=false;
+              see batho://schema).
     enabled:  optional allowlist. If set, ONLY these tools are registered
               (disabled is ignored). None = no allowlist filtering.
     """
@@ -337,6 +339,38 @@ class McpToolsConfig(BaseModel):
         return [name.strip() for name in v if name.strip()]
 
 
+class McpLimitsConfig(BaseModel):
+    """Payload and filter caps for the MCP server (Spec 01 PR-8)."""
+    max_response_bytes: int = Field(default=1_048_576, ge=1)
+    max_metadata_value_chars: int = Field(default=2_000, ge=0)
+    max_source_chars: int = Field(default=100_000, ge=0)
+    max_filter_list: int = Field(default=256, ge=1)
+
+
+class McpSessionsConfig(BaseModel):
+    """Durable MCP session store and lifecycle settings (Spec 01 SM-1..SM-3)."""
+    enabled: bool = Field(default=True)
+    store_path: str | None = Field(default=None)
+    idle_ttl_seconds: int = Field(default=86_400, ge=1)
+    max_ttl_seconds: int = Field(default=604_800, ge=1)
+    retention_days: int = Field(default=30, ge=1)
+    event_retention_days: int = Field(default=30, ge=1)
+    max_active_sessions: int = Field(default=200, ge=1)
+    max_context_bytes: int = Field(default=8_192, ge=1)
+    max_label_chars: int = Field(default=120, ge=1)
+    auto_resume: bool = Field(default=True)
+    track_stats: bool = Field(default=True)
+    busy_timeout_ms: int = Field(default=5_000, ge=1)
+
+    @field_validator("store_path")
+    @classmethod
+    def _normalize_store_path(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        text = value.strip()
+        return text or None
+
+
 class McpConfig(BaseModel):
     """MCP server configuration."""
     enabled: bool = Field(default=True)
@@ -346,6 +380,8 @@ class McpConfig(BaseModel):
     # tools.enabled are both unset. true = enable the group,
     # false = disable it. None = section absent (secure defaults).
     toolsets: dict[str, bool] | None = Field(default=None)
+    limits: McpLimitsConfig = Field(default_factory=McpLimitsConfig)
+    sessions: McpSessionsConfig = Field(default_factory=McpSessionsConfig)
 
 
 class RulesConfig(BaseModel):

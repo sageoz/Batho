@@ -30,18 +30,24 @@ import pytest
 
 
 @pytest.fixture
-def app():
+def app(tmp_path):
     from batho.mcp.server import create_app
-    return create_app(disabled_tools=set())
+    return create_app(
+        disabled_tools=set(),
+        sessions_config={"store_path": str(tmp_path / "sessions.db")},
+    )
 
 
 ALL_TOOLS = [
-    "list_repos", "add_repo", "remove_repo",
+    "list_repos", "add_repo", "remove_repo", "set_default_repo",
     "graph_overview", "graph_query", "get_entity",
     "trace_path", "get_file_graph", "file_connectivity", "search_entities",
     "get_delta", "batho_status", "batho_list_runs", "batho_history",
+    "refine_report", "get_communities", "profile_entities",
+    "refine_trial", "refine_apply", "read_artifact_table",
     "batho_build", "batho_patch", "batho_export",
     "batho_gc", "batho_fix", "batho_load",
+    "batho_session", "batho_session_status",
 ]
 
 DUAL_OUTPUT_TOOLS = {
@@ -63,7 +69,7 @@ def test_all_descriptions_have_use_marker(app):
     otherwise a description that lost its positive USE clause still passes.
     """
     tools = asyncio.run(app.list_tools())
-    assert len(tools) == 27
+    assert len(tools) == 29
     for tool in tools:
         desc = tool.description or ""
         positive = desc.replace("DO NOT USE", "")
@@ -185,16 +191,18 @@ def test_get_delta_output_schema_validates():
 
 
 def test_toolsets_defined_and_partitioned():
-    """Toolsets must cover all 20 tools exactly once."""
+    """Toolsets must cover all 29 tools exactly once across 6 groups."""
     from batho.mcp.tools import TOOLSETS
 
+    assert len(TOOLSETS) == 6
     all_members = set()
     for name, members in TOOLSETS.items():
         assert members, f"Toolset {name} is empty"
         overlap = all_members & members
         assert not overlap, f"Toolset {name} overlaps with earlier sets: {overlap}"
         all_members |= members
-    assert len(all_members) == 27
+    assert len(all_members) == 29
+    assert set(ALL_TOOLS) == all_members
 
 
 def test_toolsets_default_disabled_unchanged():
@@ -229,7 +237,9 @@ def test_toolsets_config_resolution(tmp_path, monkeypatch):
 
     monkeypatch.setattr(server, "register_tools", fake_register)
     monkeypatch.setattr(server, "register_prompts", lambda app: None)
-    monkeypatch.setattr(server, "register_resources", lambda app, registry=None: None)
+    monkeypatch.setattr(
+        server, "register_resources", lambda app, registry=None, **kwargs: None
+    )
 
     server.create_app(root=str(tmp_path))
 
@@ -261,7 +271,9 @@ def test_toolsets_absent_keeps_defaults(tmp_path, monkeypatch):
 
     monkeypatch.setattr(server, "register_tools", fake_register)
     monkeypatch.setattr(server, "register_prompts", lambda app: None)
-    monkeypatch.setattr(server, "register_resources", lambda app, registry=None: None)
+    monkeypatch.setattr(
+        server, "register_resources", lambda app, registry=None, **kwargs: None
+    )
 
     server.create_app(root=str(tmp_path))
 
@@ -280,5 +292,5 @@ def test_instructions_mention_skill_pack_flow():
     assert "batho-execute" in INSTRUCTIONS
     assert "batho-review" in INSTRUCTIONS
     assert "batho install" in INSTRUCTIONS
-    # ≤500 tokens (rough proxy: 4 chars/token)
-    assert len(INSTRUCTIONS) < 500 * 4 * 2  # generous bound
+    # Generous bound (≈1.2k tokens incl. the Sessions section).
+    assert len(INSTRUCTIONS) < 1500 * 4  # generous bound

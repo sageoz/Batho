@@ -28,6 +28,23 @@ def _isolate_default_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_default_session_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Redirect the default MCP session store path to a temp file."""
+    monkeypatch.setenv(
+        "BATHO_MCP_SESSIONS_STORE", str(tmp_path / "isolated-mcp-sessions.db")
+    )
+
+
+@pytest.fixture(autouse=True)
+def _reset_mcp_session_context():
+    """Clear request/session contextvar state left by a test."""
+    from batho.mcp.sessions import set_session_context
+
+    yield
+    set_session_context(None)
+
+
 @pytest.fixture
 def sample_repo(tmp_path: Path) -> Path:
     """Create a minimal Python repository with functions, classes, and relationships.

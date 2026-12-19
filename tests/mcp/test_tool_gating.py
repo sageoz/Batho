@@ -30,13 +30,14 @@ from batho.mcp.server import create_app
 # -----------------------------------------------------------------------
 
 DEFAULT_EXPECTED_TOOLS = {
-    # Tier 1 — read-only (19)
+    # Tier 1 — read-only (21, incl. session tools) / diagnostics control
     "list_repos", "add_repo", "remove_repo", "set_default_repo",
     "refine_report", "get_communities", "profile_entities",
     "read_artifact_table",
     "graph_overview", "graph_query", "get_entity", "trace_path",
     "get_file_graph", "file_connectivity", "search_entities", "get_delta",
     "batho_status", "batho_list_runs", "batho_history",
+    "batho_session", "batho_session_status",
     # Tier 2 — destructive but enabled (4)
     "batho_patch", "batho_fix", "refine_trial", "refine_apply",
 }
@@ -48,11 +49,11 @@ ALL_TOOLS = DEFAULT_EXPECTED_TOOLS | DEFAULT_DISABLED_TOOLS
 
 @pytest.mark.asyncio
 async def test_default_disables_tier3():
-    """Default config disables 4 Tier-3 tools → 16 tools registered."""
+    """Default config disables 4 Tier-3 tools → 25 tools registered."""
     app = create_app(disabled_tools={"batho_build", "batho_export", "batho_load", "batho_gc"})
     tools = await app.list_tools()
     names = {t.name for t in tools}
-    assert len(names) == 23
+    assert len(names) == 25
     assert names == DEFAULT_EXPECTED_TOOLS
     for disabled in DEFAULT_DISABLED_TOOLS:
         assert disabled not in names
@@ -60,11 +61,11 @@ async def test_default_disables_tier3():
 
 @pytest.mark.asyncio
 async def test_all_tools_when_disabled_empty():
-    """When disabled_tools=set(), all 20 tools registered."""
+    """When disabled_tools=set(), all 29 tools registered."""
     app = create_app(disabled_tools=set())
     tools = await app.list_tools()
     names = {t.name for t in tools}
-    assert len(names) == 27
+    assert len(names) == 29
     assert names == ALL_TOOLS
 
 
@@ -104,7 +105,7 @@ async def test_blocklist_removes_specified_tools():
     assert "graph_overview" not in names
     assert "list_repos" in names
     assert "batho_fix" in names
-    assert len(names) == 25
+    assert len(names) == 27
 
 
 # -----------------------------------------------------------------------
@@ -126,13 +127,48 @@ async def test_env_override_disables_tool(monkeypatch, tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_env_override_empty_string_enables_all(monkeypatch, tmp_path: Path):
-    """BATHO_MCP_TOOLS_DISABLED='' → empty disabled list → all 20 tools."""
+    """BATHO_MCP_TOOLS_DISABLED='' → empty disabled list → all 29 tools."""
     monkeypatch.setenv("BATHO_MCP_TOOLS_DISABLED", "")
     app = create_app(root=str(tmp_path.resolve()))
     tools = await app.list_tools()
     names = {t.name for t in tools}
-    assert len(names) == 27
+    assert len(names) == 29
     assert "batho_build" in names
+
+
+# -----------------------------------------------------------------------
+# mcp.sessions.enabled=false — original 27-tool surface (no session tools)
+# -----------------------------------------------------------------------
+
+LEGACY_TOOLS = ALL_TOOLS - {"batho_session", "batho_session_status"}
+
+
+@pytest.mark.asyncio
+async def test_sessions_disabled_restores_legacy_27_tools(tmp_path: Path):
+    """mcp.sessions.enabled=false skips session tools even with disabled_tools=set()."""
+    (tmp_path / "batho.yaml").write_text(
+        "mcp:\n  sessions:\n    enabled: false\n"
+    )
+    app = create_app(root=str(tmp_path.resolve()), disabled_tools=set())
+    tools = await app.list_tools()
+    names = {t.name for t in tools}
+    assert len(names) == 27
+    assert names == LEGACY_TOOLS
+    assert "batho_session" not in names
+    assert "batho_session_status" not in names
+
+
+@pytest.mark.asyncio
+async def test_sessions_disabled_secure_default_exposes_23(tmp_path: Path):
+    """mcp.sessions.enabled=false with default config → 23 tools (27 − 4 admin)."""
+    (tmp_path / "batho.yaml").write_text(
+        "mcp:\n  sessions:\n    enabled: false\n"
+    )
+    app = create_app(root=str(tmp_path.resolve()))
+    tools = await app.list_tools()
+    names = {t.name for t in tools}
+    assert len(names) == 23
+    assert names == LEGACY_TOOLS - DEFAULT_DISABLED_TOOLS
 
 
 @pytest.mark.asyncio
@@ -180,7 +216,9 @@ async def test_secure_by_default_no_args(tmp_path: Path):
     # Tier 1 + Tier 2 should be present
     assert "batho_patch" in names
     assert "graph_overview" in names
-    assert len(names) == 23
+    assert "batho_session" in names
+    assert "batho_session_status" in names
+    assert len(names) == 25
 
 
 # -----------------------------------------------------------------------

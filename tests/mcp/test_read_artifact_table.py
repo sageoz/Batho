@@ -9,6 +9,10 @@ from fastmcp import FastMCP
 
 from batho.mcp.server import create_app
 from batho.mcp.registry import RepoRegistry
+from batho.modules.storage.arrow_bundle.bundle import resolve_bundle_dir
+from batho.modules.storage.arrow_bundle.manager import BathoBundleManager
+from batho.modules.storage.arrow_bundle.schemas import WORKSPACE_MANIFESTS_SCHEMA
+from batho.modules.storage.arrow_bundle.writer import write_simple_ipc
 from batho.orchestrator.build import run_build, BuildOptions
 
 
@@ -280,3 +284,46 @@ async def test_matching_types_still_work(registered_app):
         "limit": 3,
     })
     assert not res.is_error
+
+
+@pytest.mark.asyncio
+async def test_boolean_column_non_bool_operand_teaches(registered_app):
+    app, _repo = registered_app
+    res = await app.call_tool("read_artifact_table", {
+        "repo": "sample", "table": "agent_views",
+        "where": {"column": "is_exported", "op": "eq", "value": "yes"},
+        "limit": 5,
+    })
+    assert res.is_error
+    text = res.content[0].text
+    assert "is_exported" in text and "boolean" in text
+    assert "describe=true" in text
+    assert "kernel" not in text.lower()
+
+
+@pytest.mark.asyncio
+async def test_workspace_manifests_data_query(registered_app):
+    app, repo = registered_app
+    bundle_dir = resolve_bundle_dir(repo)
+    rows = [{
+        "scope": "workspace", "manager": "pip", "name": "sample-pkg",
+        "version": "0.1.0", "kind": "primary",
+        "source_file": "pyproject.toml", "manifest_dir": ".",
+        "language": "python", "content_hash": "deadbeef",
+    }]
+    out = bundle_dir / "workspace_manifests.ipc"
+    write_simple_ipc(rows, WORKSPACE_MANIFESTS_SCHEMA, out)
+    BathoBundleManager(bundle_dir).register_simple_file(
+        "workspace_manifests", out.name)
+
+    res = await app.call_tool("read_artifact_table", {
+        "repo": "sample", "table": "workspace_manifests", "limit": 5,
+    })
+    assert not res.is_error
+    payload = res.structured_content
+    assert payload["meta"]["table"] == "workspace_manifests"
+    assert payload["rows"][0]["name"] == "sample-pkg"
+    assert payload["columns_returned"] == [
+        "scope", "manager", "name", "version", "kind",
+        "source_file", "manifest_dir", "language", "content_hash",
+    ]

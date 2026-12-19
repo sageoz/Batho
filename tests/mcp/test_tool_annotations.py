@@ -46,6 +46,7 @@ READ_ONLY_TOOLS = [
     "batho_status",
     "batho_list_runs",
     "batho_history",
+    "batho_session_status",
 ]
 
 MUTATING_TOOLS = [
@@ -63,10 +64,28 @@ MUTATING_TOOLS = [
 def test_all_tools_have_annotations(app):
     """Verify every registered tool has annotations set."""
     tools = asyncio.run(app.list_tools())
-    assert len(tools) == 27, f"Expected 27 tools, got {len(tools)}"
+    assert len(tools) == 29, f"Expected 29 tools, got {len(tools)}"
 
     for tool in tools:
         assert tool.annotations is not None, f"Tool {tool.name} has no annotations"
+
+
+def test_session_tool_annotations(app):
+    """batho_session is non-destructive/non-idempotent; status is read-only."""
+    tools = asyncio.run(app.list_tools())
+    tool_map = {t.name: t for t in tools}
+
+    session_ann = tool_map["batho_session"].annotations
+    assert session_ann.readOnlyHint is False
+    assert session_ann.destructiveHint is False
+    assert session_ann.openWorldHint is False
+    assert session_ann.idempotentHint is False
+
+    status_ann = tool_map["batho_session_status"].annotations
+    assert status_ann.readOnlyHint is True
+    assert status_ann.destructiveHint is False
+    assert status_ann.openWorldHint is False
+    assert status_ann.idempotentHint is True
 
 
 def test_read_only_tools_have_read_only_hint(app):

@@ -1,0 +1,84 @@
+{
+  "args": {
+    "repo": "sample"
+  },
+  "schema": "batho.mcp-legacy-output.v1",
+  "structured_content": {
+    "bundle_hash": "8a4938b522db666b",
+    "candidate_counts": {},
+    "candidates_available": false,
+    "communities": [
+      {
+        "community_id": 0,
+        "dominant_dirs": [
+          "/"
+        ],
+        "entity_count": 10,
+        "file_count": 3,
+        "label": "Fixture Sample Repo",
+        "level": 0,
+        "member_digest": "7e81d009b5140372",
+        "parent": null
+      },
+      {
+        "community_id": 1,
+        "dominant_dirs": [
+          "/"
+        ],
+        "entity_count": 5,
+        "file_count": 2,
+        "label": "Fixture Sample Repo (2)",
+        "level": 1,
+        "member_digest": "90f50d8e78517888",
+        "parent": "Fixture Sample Repo"
+      },
+      {
+        "community_id": 2,
+        "dominant_dirs": [
+          "/"
+        ],
+        "entity_count": 5,
+        "file_count": 1,
+        "label": "Fixture Sample Repo (3)",
+        "level": 1,
+        "member_digest": "eb143c6d83741a0c",
+        "parent": "Fixture Sample Repo"
+      },
+      {
+        "community_id": 3,
+        "dominant_dirs": [
+          "/"
+        ],
+        "entity_count": 3,
+        "file_count": 3,
+        "label": "Fixture Sample Repo (4)",
+        "level": 0,
+        "member_digest": "77d4e58ec255a612",
+        "parent": null
+      }
+    ],
+    "config": {
+      "algorithm": "leiden",
+      "domain_grouping": true,
+      "max_cluster_size": 50,
+      "min_community_entities": 3,
+      "seed": 3735928559
+    },
+    "meta": {
+      "detail": "summary",
+      "pagination": {
+        "limit": 4,
+        "next_offset": null,
+        "offset": 0,
+        "total": 4,
+        "truncated": false
+      },
+      "repo": "sample",
+      "resolved_via": "explicit",
+      "section": "summary",
+      "total_live": 4
+    },
+    "total": 4
+  },
+  "tool": "get_communities"
+}

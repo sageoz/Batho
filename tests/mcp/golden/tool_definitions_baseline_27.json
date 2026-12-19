@@ -1,0 +1,2536 @@
+{
+  "schema": "batho.mcp-tools-baseline.v1",
+  "tools": [
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": null,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": null
+      },
+      "description": "Register a repository in the Batho MCP registry.\n\nUSE when adding a new repo to the MCP server at runtime (the repo must\nhave a .batho artifact — run 'batho build' first). DO NOT USE for\nquerying (use list_repos / graph tools) or to re-register an existing\nrepo without checking list_repos first. Returns the registered entry\nwith entity count and watch state.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "debounce_ms": {
+            "default": 2000,
+            "description": "Debounce delay before auto-patch (100-60000 ms). Default: 2000.",
+            "type": "integer"
+          },
+          "flush_threshold": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Flush immediately when this many files are pending\n(10-100000). None = inherit batho.yaml watch.flush_threshold\n(default 300)."
+          },
+          "max_file_size_kb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Skip files larger than this during auto-patch."
+          },
+          "max_staleness_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Hard bound — pending changes flush within this\nwindow even under continuous edits (5000-600000). None = inherit\nbatho.yaml watch.max_staleness_ms (default 60000)."
+          },
+          "name": {
+            "description": "Unique name for the repo (e.g. 'myapp', 'frontend').",
+            "type": "string"
+          },
+          "path": {
+            "description": "Absolute filesystem path to the repo root.",
+            "type": "string"
+          },
+          "watch": {
+            "default": false,
+            "description": "If True, watcher engine will auto-patch this repo on file changes.",
+            "type": "boolean"
+          },
+          "watch_mode": {
+            "default": "auto",
+            "description": "'auto' adds a git-sentinel trigger layer in git repos\n(falls back to file events), 'fs' watches file events only,\n'off' tracks pending state but never auto-patches. Default: auto.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "path"
+        ],
+        "type": "object"
+      },
+      "name": "add_repo",
+      "outputSchema": null,
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": null,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": null
+      },
+      "description": "Run a full index build for a repository.\n\nUSE when no .batho artifact exists or a full rebuild was requested —\ncreates the complete code graph in .batho/artifact/. DO NOT USE for\nroutine file changes (use batho_patch for incremental updates) or when\nthe artifact just needs refreshing. Prefer the CLI (`batho build`) for\ninteractive sessions; this Tier-3 tool is disabled by default. Returns\nrun_id, entity/relationship/file counts, and duration.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "full": {
+            "default": false,
+            "description": "Force a complete rebuild even if an artifact already exists.",
+            "type": "boolean"
+          },
+          "graph_backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Graph engine backend ('networkx')."
+          },
+          "max_file_size_kb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Skip files larger than this size in KB."
+          },
+          "max_workers": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Maximum worker threads for indexing."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo or root path. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status)."
+          }
+        },
+        "type": "object"
+      },
+      "name": "batho_build",
+      "outputSchema": null,
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": null,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": null
+      },
+      "description": "Export a JSON view or Pack artifact from the code graph.\n\nUSE for bulk export of graph data (storage/agent/overview/files/\nsymbols/dependencies/delta/rel views) to JSON or a transport ZIP pack.\nDO NOT USE for single entity lookup (use get_entity or graph_query) or\nroutine querying — this is a bulk/admin operation, disabled by default.\nReturns the output path and (for small JSON views) inline content.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "default": "all",
+            "description": "Node category filter.",
+            "type": "string"
+          },
+          "filter_pattern": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Glob pattern to filter exported files/nodes."
+          },
+          "include_relationships": {
+            "default": false,
+            "description": "Include relationships in JSON export.",
+            "type": "boolean"
+          },
+          "index_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Specific index ID."
+          },
+          "json_mode": {
+            "default": true,
+            "description": "If True (default), export JSON view. If False, export ZIP pack.",
+            "type": "boolean"
+          },
+          "output": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Path to write the output JSON or ZIP file."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo or root path."
+          },
+          "token_budget": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Maximum tokens for inline export content."
+          },
+          "view": {
+            "default": "storage",
+            "description": "View type to export ('storage', 'agent', 'overview', 'files', 'symbols', 'dependencies', 'delta', 'rel'). Default: 'storage'.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "batho_export",
+      "outputSchema": null,
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": null,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": null
+      },
+      "description": "Run integrity verification and repair on an artifact database.\n\nUSE when the artifact is corrupt or fails to load — verifies bundle,\nstate, blobs, and graph integrity, optionally repairing issues. Start\nwith dry_run=True to inspect before modifying. DO NOT USE as a routine\nhealth check (use batho_status) or with dry_run=False before issues\nhave been verified. Returns a markdown report plus issue/repair counts.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "deep": {
+            "default": false,
+            "description": "Perform deep table-level structural checks.",
+            "type": "boolean"
+          },
+          "dry_run": {
+            "default": false,
+            "description": "Inspect issues without modifying the database.",
+            "type": "boolean"
+          },
+          "parallel": {
+            "default": false,
+            "description": "Run checks in parallel threads.",
+            "type": "boolean"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Repair phase filter (1-4)."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo."
+          },
+          "target": {
+            "default": "all",
+            "description": "Target checks ('all', 'bundle', 'state', 'blobs', 'graph'). Default: 'all'.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "batho_fix",
+      "outputSchema": null,
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": null,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": null
+      },
+      "description": "Run garbage collection and maintenance on an artifact database.\n\nUSE to prune old runs, vacuum storage, or remove orphan blobs\n(subcommands: status, run, runs, vacuum, orphans). DO NOT USE during\nactive indexing operations, and do NOT use for routine queries — this\nis a destructive admin operation, disabled by default. Returns the GC\nsubcommand result with a human-readable message.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "older_than": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Prune runs older than N days (required if subcommand='runs')."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo or root path."
+          },
+          "run_uuid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Specific run UUID to prune (required if subcommand='run')."
+          },
+          "subcommand": {
+            "default": "status",
+            "description": "GC action ('status', 'run', 'runs', 'vacuum', 'orphans'). Default: 'status'.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "batho_gc",
+      "outputSchema": null,
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": null
+      },
+      "description": "Query node-level change history across runs, entities, or files.\n\nUSE instead of git history for structural history — per-run change lists,\nsingle-entity history across runs, or per-file change history. Must\nprovide exactly ONE of run_id, entity_id, or file_path. DO NOT USE for\nthe latest patch delta (use get_delta) or line-level diffs (use git).\nReturns the matching change records with entity names and change kinds.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "entity_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Fetch historical changes for a single entity across runs."
+          },
+          "file_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Fetch node changes for a specific file across runs."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo."
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Fetch all file and node changes in a specific run."
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Run ID threshold when querying entity history (only with entity_id)."
+          }
+        },
+        "type": "object"
+      },
+      "name": "batho_history",
+      "outputSchema": null,
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": null
+      },
+      "description": "List patch/build run IDs for a repo.\n\nUSE to discover run history before get_delta / batho_history (pick a\nrun_id) or to confirm a patch advanced the artifact generation.\nDO NOT USE for change contents (use get_delta) or artifact freshness\n(use batho_status). Returns run UUIDs, types, timestamps, and git\ncommits.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 20,
+            "description": "Maximum runs to return. Default: 20.",
+            "type": "integer"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status)."
+          }
+        },
+        "type": "object"
+      },
+      "name": "batho_list_runs",
+      "outputSchema": null,
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": null,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": null
+      },
+      "description": "Unpack a transport artifact ZIP into .batho/artifact/.\n\nUSE to install a pre-built artifact received from another machine or\nCI (a Pack ZIP from batho_export json_mode=False). DO NOT USE on\nnon-zip files or corrupted archives, and do NOT use when the artifact\ncan be rebuilt locally (batho_build is cheaper). Returns the unpacked\ngeneration and table count.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_path": {
+            "description": "Relative path to the input ZIP transport file, under the repo root.",
+            "type": "string"
+          },
+          "force": {
+            "default": false,
+            "description": "Overwrite existing artifact without prompting.",
+            "type": "boolean"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo to unpack into."
+          }
+        },
+        "required": [
+          "artifact_path"
+        ],
+        "type": "object"
+      },
+      "name": "batho_load",
+      "outputSchema": null,
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": null
+      },
+      "description": "Run an incremental patch on an existing artifact.\n\nUSE after editing files to update the code graph — content hashing\ndetects changed files and updates only those. DO NOT USE on unbuilt\nrepositories (run batho_build first) or as a substitute for a full\nrebuild when the artifact is corrupt (use batho_fix / batho_build\nfull=True). Prefer the CLI (`batho patch`) when Tier-3 tools are\ndisabled. Returns changed-file counts and the new run_id; follow up\nwith get_delta to review what changed.\n\nNote: If the watcher engine is running (default), it auto-patches on file\nchanges. Only call this manually if the watcher is off (--no-watch) or\nto force a refresh. May block briefly if the watcher is mid-patch.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "graph_backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Graph engine backend."
+          },
+          "max_file_size_kb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Skip files larger than this size in KB."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo or root path. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status)."
+          }
+        },
+        "type": "object"
+      },
+      "name": "batho_patch",
+      "outputSchema": null,
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": null
+      },
+      "description": "Show artifact and watcher status for one or all repos.\n\nUSE FIRST in any session to verify the artifact exists and is fresh\n(staleness banner, sync state, run count) before running graph queries.\nDO NOT USE for code structure questions (use graph tools) or to change\nstate (it is read-only). Returns per-repo artifact presence, run count,\nlatest run, watcher state, and pending files.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo. If None, shows status for all repos."
+          }
+        },
+        "type": "object"
+      },
+      "name": "batho_status",
+      "outputSchema": null,
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": null
+      },
+      "description": "Get file-level connectivity: which files this file depends on and which files depend on it.\n\nUSE instead of reading imports — cross-file references are resolved to\ntheir defining files and aggregated per file with relation-type counts\nand confidence. Ideal for dependency-graph UIs and impact analysis\n(\"who breaks if I change this file?\"). DO NOT USE for entity-level\ncallers (use get_entity) or intra-file structure (use get_file_graph).\nReturns depends_on / depended_on_by cell lists with direction-aware\n`via` symbol names, plus external stdlib/unresolved stats.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "default": "both",
+            "description": "'outgoing' (files this file depends on), 'incoming'\n(files that depend on it), or 'both' (default).",
+            "type": "string"
+          },
+          "file_path": {
+            "description": "Path to the file (relative to repo root, forward slashes).",
+            "type": "string"
+          },
+          "include_external": {
+            "default": false,
+            "description": "If True, includes stdlib/external references. Default: False.",
+            "type": "boolean"
+          },
+          "max_tokens": {
+            "default": 25000,
+            "description": "Maximum tokens for content field. Default: 25000.",
+            "type": "integer"
+          },
+          "min_confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Only include edges with confidence >= this value (0.0-1.0)."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status)."
+          },
+          "response_format": {
+            "default": "concise",
+            "description": "'concise' (default), 'detailed'.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_path"
+        ],
+        "type": "object"
+      },
+      "name": "file_connectivity",
+      "outputSchema": {
+        "properties": {
+          "depended_on_by": {
+            "items": {
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "relations": {
+                  "additionalProperties": {
+                    "properties": {
+                      "count": {
+                        "type": "integer"
+                      },
+                      "max_confidence": {
+                        "type": "number"
+                      },
+                      "via": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "file",
+                "relations"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "depends_on": {
+            "items": {
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "relations": {
+                  "additionalProperties": {
+                    "properties": {
+                      "count": {
+                        "type": "integer"
+                      },
+                      "max_confidence": {
+                        "type": "number"
+                      },
+                      "via": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "file",
+                "relations"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "external": {
+            "type": "object"
+          },
+          "file": {
+            "type": "string"
+          },
+          "meta": {
+            "properties": {
+              "applied_filters": {
+                "type": "object"
+              },
+              "artifact_generation": {
+                "type": "integer"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "offset": {
+                "type": "integer"
+              },
+              "returned_edges": {
+                "type": "integer"
+              },
+              "returned_nodes": {
+                "type": "integer"
+              },
+              "staleness_banner": {
+                "type": "string"
+              },
+              "token_budget": {
+                "type": "integer"
+              },
+              "tokens_used": {
+                "type": "integer"
+              },
+              "total_edges": {
+                "type": "integer"
+              },
+              "total_nodes": {
+                "type": "integer"
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "stats": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "file",
+          "depends_on",
+          "depended_on_by",
+          "external",
+          "stats",
+          "meta"
+        ],
+        "type": "object"
+      },
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": null
+      },
+      "description": "Get the community bundle for a repo: summary rows, evidence cards, merge/split candidates, or full member lists.\n\nUSE in refinement Phase 5: detail=\"summary\" for the partition overview\n+ bundle hash + config echo; detail=\"cards\" for the per-community\nevidence cards (with member_digest anchors) that labelling and merge\nadjudication read; detail=\"candidates\" for the grey-band/oversized/\ntiny worklist; detail=\"members\" (with community_ids) for the exact\nmember entity ids that split partitions must cover. DO NOT USE for\nsingle-entity lookup (use get_entity) or refinement-loop state (use\nrefine_report). Returns typed sections; member lists and card sets\nare token-capped with an explicit truncated flag.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "community_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional community-id filter (cards/members). REQUIRED for detail='members'."
+          },
+          "detail": {
+            "default": "summary",
+            "description": "Which view: 'summary' (default), 'cards', 'candidates', or 'members'.",
+            "type": "string"
+          },
+          "include_absorbed": {
+            "default": false,
+            "description": "Include communities absorbed by merges (default False — live rows only).",
+            "type": "boolean"
+          },
+          "max_tokens": {
+            "default": 25000,
+            "description": "Maximum tokens for the content field. Default: 25000.",
+            "type": "integer"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status)."
+          }
+        },
+        "type": "object"
+      },
+      "name": "get_communities",
+      "outputSchema": null,
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": null
+      },
+      "description": "Get incremental changes from the latest patch run (or a specific run).\n\nUSE instead of git diff for structural change review — after\n'batho patch', this returns node-level added/removed/modified/renamed\nchanges with delta stats. DO NOT USE before any patch run exists (run\n'batho patch' first), and do NOT re-scan the entire codebase — this\nreturns node-level changes only. The graph is already updated via\nMVCC — no server restart needed.\nReturns changes list, delta_stats, and run_info.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "change_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Filter to 'added', 'removed', 'modified', or 'renamed'. None = all."
+          },
+          "file_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Filter to changes in a specific file."
+          },
+          "limit": {
+            "default": 100,
+            "description": "Maximum changes to return. Default: 100.",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Pagination offset. Default: 0.",
+            "type": "integer"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status)."
+          },
+          "response_format": {
+            "default": "concise",
+            "description": "'concise' (default), 'detailed'.",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Specific patch run ID. If None, uses the latest completed run."
+          }
+        },
+        "type": "object"
+      },
+      "name": "get_delta",
+      "outputSchema": {
+        "properties": {
+          "changes": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "delta_stats": {
+            "type": "object"
+          },
+          "meta": {
+            "type": "object"
+          },
+          "run_info": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "changes",
+          "delta_stats",
+          "run_info"
+        ],
+        "type": "object"
+      },
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": null
+      },
+      "description": "Get detailed information about a single entity, including relationships and optionally source code.\n\nUSE instead of opening a file to inspect one symbol — after\nsearch_entities or graph_query has named the entity. Returns outgoing\nand incoming relationships (CALLS, IMPORTS, USES, etc.) with\ngraph.nodes + graph.edges structure. DO NOT USE to search by name (use\nsearch_entities) or for multi-hop path tracing (use trace_path).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "entity_id": {
+            "description": "Entity ID or display name from search_entities or graph_query results.",
+            "type": "string"
+          },
+          "include_source": {
+            "default": false,
+            "description": "If True, includes source code from storage_views. Default: False.",
+            "type": "boolean"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status)."
+          },
+          "response_format": {
+            "default": "detailed",
+            "description": "'detailed' (default), 'concise'.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entity_id"
+        ],
+        "type": "object"
+      },
+      "name": "get_entity",
+      "outputSchema": {
+        "properties": {
+          "graph": {
+            "properties": {
+              "edges": {
+                "items": {
+                  "properties": {
+                    "confidence": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "metadata": {
+                      "type": "object"
+                    },
+                    "relation_type": {
+                      "type": "string"
+                    },
+                    "resolution": {
+                      "type": "string"
+                    },
+                    "roles": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "source_file": {
+                      "type": "string"
+                    },
+                    "target": {
+                      "type": "string"
+                    },
+                    "target_file": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "target",
+                    "relation_type"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "nodes": {
+                "items": {
+                  "properties": {
+                    "end_line": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "file": {
+                      "type": "string"
+                    },
+                    "fqn": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "is_exported": {
+                      "type": "boolean"
+                    },
+                    "metadata": {
+                      "type": "object"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "parent_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "signature": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "start_line": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "type",
+                    "name"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "nodes",
+              "edges"
+            ],
+            "type": "object"
+          },
+          "meta": {
+            "properties": {
+              "applied_filters": {
+                "type": "object"
+              },
+              "artifact_generation": {
+                "type": "integer"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "offset": {
+                "type": "integer"
+              },
+              "returned_edges": {
+                "type": "integer"
+              },
+              "returned_nodes": {
+                "type": "integer"
+              },
+              "staleness_banner": {
+                "type": "string"
+              },
+              "token_budget": {
+                "type": "integer"
+              },
+              "tokens_used": {
+                "type": "integer"
+              },
+              "total_edges": {
+                "type": "integer"
+              },
+              "total_nodes": {
+                "type": "integer"
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "graph",
+          "meta"
+        ],
+        "type": "object"
+      },
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": null
+      },
+      "description": "Get all entities and relationships within a single file.\n\nUSE instead of reading the whole file when you need its structure —\nall entities and relationships in one call, optionally with cross-file\nreference stubs. DO NOT USE read/grep for file structure, and do NOT\nuse graph_query for single-file analysis (this is faster and more\ncomplete). Returns graph.nodes + graph.edges scoped to the file.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "file_path": {
+            "description": "Path to the file (relative to repo root, forward slashes).",
+            "type": "string"
+          },
+          "include_cross_file_refs": {
+            "default": true,
+            "description": "If True (default), includes stub entities from cross-file references.",
+            "type": "boolean"
+          },
+          "max_tokens": {
+            "default": 25000,
+            "description": "Maximum tokens for content field. Default: 25000.",
+            "type": "integer"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status)."
+          },
+          "response_format": {
+            "default": "concise",
+            "description": "'concise' (default), 'detailed'.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_path"
+        ],
+        "type": "object"
+      },
+      "name": "get_file_graph",
+      "outputSchema": {
+        "properties": {
+          "graph": {
+            "properties": {
+              "edges": {
+                "items": {
+                  "properties": {
+                    "confidence": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "metadata": {
+                      "type": "object"
+                    },
+                    "relation_type": {
+                      "type": "string"
+                    },
+                    "resolution": {
+                      "type": "string"
+                    },
+                    "roles": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "source_file": {
+                      "type": "string"
+                    },
+                    "target": {
+                      "type": "string"
+                    },
+                    "target_file": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "target",
+                    "relation_type"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "nodes": {
+                "items": {
+                  "properties": {
+                    "end_line": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "file": {
+                      "type": "string"
+                    },
+                    "fqn": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "is_exported": {
+                      "type": "boolean"
+                    },
+                    "metadata": {
+                      "type": "object"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "parent_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "signature": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "start_line": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "type",
+                    "name"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "nodes",
+              "edges"
+            ],
+            "type": "object"
+          },
+          "meta": {
+            "properties": {
+              "applied_filters": {
+                "type": "object"
+              },
+              "artifact_generation": {
+                "type": "integer"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "offset": {
+                "type": "integer"
+              },
+              "returned_edges": {
+                "type": "integer"
+              },
+              "returned_nodes": {
+                "type": "integer"
+              },
+              "staleness_banner": {
+                "type": "string"
+              },
+              "token_budget": {
+                "type": "integer"
+              },
+              "tokens_used": {
+                "type": "integer"
+              },
+              "total_edges": {
+                "type": "integer"
+              },
+              "total_nodes": {
+                "type": "integer"
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "graph",
+          "meta"
+        ],
+        "type": "object"
+      },
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": null
+      },
+      "description": "Get a high-level overview of the codebase graph.\n\nUSE FIRST for any unfamiliar codebase — entity counts, relationship\nbreakdown, file list, and community summaries give context for all\nsubsequent queries. DO NOT USE for entity-level detail (use get_entity)\nor per-file structure (use get_file_graph); and do NOT call graph_query\nor get_file_graph before this on a new codebase. Returns a markdown\nsummary plus structured stats and community summaries.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "max_tokens": {
+            "default": 25000,
+            "description": "Maximum tokens for the content field. Default: 25000.",
+            "type": "integer"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo. If None, resolves via the artifact-aware ladder: sticky default (set_default_repo) → sole repo with an artifact → most recently built repo with an artifact (deterministic). See batho_status."
+          },
+          "response_format": {
+            "default": "summary",
+            "description": "Output verbosity: 'summary' (default, ~200 tokens), 'concise', or 'detailed'.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "graph_overview",
+      "outputSchema": {
+        "properties": {
+          "meta": {
+            "type": "object"
+          },
+          "overview": {
+            "properties": {
+              "communities": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "stats": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "stats",
+              "communities"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "overview",
+          "meta"
+        ],
+        "type": "object"
+      },
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": null
+      },
+      "description": "Query the code graph with optional filters. Returns paginated nodes and edges.\n\nUSE for filtered graph traversal — by file, entity type, relation type,\nname pattern, symbol role, confidence, or direction. DO NOT USE for\nsingle-entity lookup (use get_entity), file-level analysis (use\nget_file_graph), or pure name search (use search_entities). Call\ngraph_overview first on unfamiliar codebases. Returns paginated\ngraph.nodes + graph.edges plus meta with totals and applied_filters.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "confidence_threshold": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Filter relationships by confidence score (0.0 to 1.0).\nOnly relationships with confidence >= threshold are returned.\nConfidence tiers: 1.0 (directly extracted), 0.95 (exact match),\n0.90 (stdlib method), 0.85 (import map), 0.75 (parent chain),\n0.70 (scope qualified), 0.65 (receiver type), 0.0 (unresolved)."
+          },
+          "entity_categories": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Filter by entity category (expands to member types).\nValid categories: 'code', 'external', 'infrastructure', 'markup', 'structural'.\nCase-insensitive. Combines with entity_types using OR semantics.\nExample: entity_categories=['code'] filters to all 18+ code symbol types."
+          },
+          "entity_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Filter to specific entity types (e.g. ['FUNCTION', 'CLASS'])."
+          },
+          "file_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Filter to entities in a specific file (forward slashes)."
+          },
+          "include_quarantined": {
+            "default": false,
+            "description": "If True, include plugin-flagged entities\n(metadata bsg.noise / bsg.quarantined) in node results. Default False.",
+            "type": "boolean"
+          },
+          "include_unresolved": {
+            "default": false,
+            "description": "If True, include `unresolved:` reference stubs in node results.\nDefault False: stubs are quarantined so node lists show resolved entities only.",
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 50,
+            "description": "Maximum entities to return. Default: 50.",
+            "type": "integer"
+          },
+          "max_tokens": {
+            "default": 25000,
+            "description": "Maximum tokens for content field. Default: 25000.",
+            "type": "integer"
+          },
+          "name_pattern": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Regex pattern to match entity names."
+          },
+          "offset": {
+            "default": 0,
+            "description": "Pagination offset. Default: 0.",
+            "type": "integer"
+          },
+          "relation_direction": {
+            "default": "both",
+            "description": "Filter relationships by direction relative to the entity.\n'outgoing': entity is the source (source_id matches).\n'incoming': entity is the target (target_id matches).\n'both' (default): no direction filtering.",
+            "type": "string"
+          },
+          "relation_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Filter to specific relation types (e.g. ['CALLS', 'IMPORTS'])."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status)."
+          },
+          "response_format": {
+            "default": "concise",
+            "description": "'concise' (default, ~50 tokens/entity), 'detailed' (~150 tokens/entity).",
+            "type": "string"
+          },
+          "symbol_roles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Filter relationships by symbol role (e.g. ['WriteAccess', 'Import']).\nValid roles: Definition, Import, WriteAccess, ReadAccess, Generated, Declaration, Dynamic, Heuristic.\nA relationship is included if ANY of the specified roles match (OR semantics)."
+          }
+        },
+        "type": "object"
+      },
+      "name": "graph_query",
+      "outputSchema": {
+        "properties": {
+          "graph": {
+            "properties": {
+              "edges": {
+                "items": {
+                  "properties": {
+                    "confidence": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "metadata": {
+                      "type": "object"
+                    },
+                    "relation_type": {
+                      "type": "string"
+                    },
+                    "resolution": {
+                      "type": "string"
+                    },
+                    "roles": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "source_file": {
+                      "type": "string"
+                    },
+                    "target": {
+                      "type": "string"
+                    },
+                    "target_file": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "target",
+                    "relation_type"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "nodes": {
+                "items": {
+                  "properties": {
+                    "end_line": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "file": {
+                      "type": "string"
+                    },
+                    "fqn": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "is_exported": {
+                      "type": "boolean"
+                    },
+                    "metadata": {
+                      "type": "object"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "parent_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "signature": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "start_line": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "type",
+                    "name"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "nodes",
+              "edges"
+            ],
+            "type": "object"
+          },
+          "meta": {
+            "properties": {
+              "applied_filters": {
+                "type": "object"
+              },
+              "artifact_generation": {
+                "type": "integer"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "offset": {
+                "type": "integer"
+              },
+              "returned_edges": {
+                "type": "integer"
+              },
+              "returned_nodes": {
+                "type": "integer"
+              },
+              "staleness_banner": {
+                "type": "string"
+              },
+              "token_budget": {
+                "type": "integer"
+              },
+              "tokens_used": {
+                "type": "integer"
+              },
+              "total_edges": {
+                "type": "integer"
+              },
+              "total_nodes": {
+                "type": "integer"
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "graph",
+          "meta"
+        ],
+        "type": "object"
+      },
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": null
+      },
+      "description": "List all registered repositories in the Batho MCP registry.\n\nUSE when starting a session, switching context, or checking which repos\nhave artifacts ready. DO NOT USE for querying code structure (use\ngraph_overview / get_entity) and do NOT call repeatedly — call once.\nReturns repo names, paths, entity counts, artifact status, watch state.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "list_repos",
+      "outputSchema": null,
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": null
+      },
+      "description": "Analyze entity populations with engine-owned filter semantics: counts grouped by name, name suffix, directory, type, or metadata key — or a decision preset that returns the standard tables in one call.\n\nUSE a preset first for refinement profiling: stub_disposition (the\nunresolved-stub decision tables: pending by name/dir/state +\nfirst-party collision check), domain_coverage (missing bsg.domain by\ntop dir/parent dir/type — sized for file-pattern rules),\nnoise_paths (unquarantined noise-path entities by dir/type, patterns\nbuilt from the engine's own noise definition), category_coverage\n(missing bsg.category by dir/type). USE raw parameters for ad-hoc\nprofiling: entity_types=[\"EXTERNAL_SYMBOL\"] + metadata_filters=\n[{key: \"stub_resolution_state\", op: \"eq\", value: \"pending\"}] grouped\nby name_last_segment, coverage masses (metadata_filters=[{key:\n\"bsg.category\", op: \"missing\"}] grouped by dir), collision checks\n(name_globs + group_by name). group_by accepts a LIST of up to 6\nkeys — one shared walk, one section per key. Quarantined entities\nare excluded by default (include_quarantined to opt in). DO NOT USE\nfor raw row access, single-entity lookup (get_entity), or graph\ntraversal (graph_query); DO NOT combine preset with raw filter\nparameters. Returns {total_matched, groups: [{value, count}]} for a\nsingle group_by, or {sections: [{group_by, total_matched, groups}]}\nfor presets and multi-group_by — sorted deterministically, capped\nby top_n. Note: metadata keys that are not persisted extraction keys\nmatch at query time but may not survive apply-time re-derivation —\nprefer bsg.* and stub_resolution_state.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "entity_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Filter to entity types (e.g. [\"EXTERNAL_SYMBOL\"])."
+          },
+          "file_patterns": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Glob filters on the repo-relative file path (e.g. \"batho/install/**\")."
+          },
+          "group_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            ],
+            "default": "name",
+            "description": "Grouping key or list of up to 6 keys: name | name_last_segment | dir (top-level) | parent_dir | type | file | metadata:<key>."
+          },
+          "include_quarantined": {
+            "default": false,
+            "description": "Include bsg.noise/bsg.quarantined entities (default excluded).",
+            "type": "boolean"
+          },
+          "metadata_filters": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "List of {key, op, value} predicates over entity metadata. op: eq | neq | exists | missing | in | not_in. eq is fail-closed on a missing key; missing matches key absence."
+          },
+          "name_globs": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Glob filters on the entity name, case-insensitive, with ** directory-style variants (e.g. \"*.mkdir\")."
+          },
+          "preset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Decision preset returning the standard tables in one call: stub_disposition | domain_coverage | noise_paths | category_coverage. Mutually exclusive with the raw filter parameters."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status)."
+          },
+          "top_n": {
+            "default": 30,
+            "description": "Maximum groups returned per section (default 30).",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "profile_entities",
+      "outputSchema": null,
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": null
+      },
+      "description": "Get raw rows from an artifact table with projection, one predicate, and hard caps — the Level-2 escape hatch behind the bespoke tools.\n\nUSE only when the bespoke tools cannot express the need (refine_report\nfor loop state, get_communities for community bundles,\nprofile_entities for aggregations — those return the engine's\ncomputed truth; this returns raw rows). Call with describe=true\nFIRST to learn the schema — never guess column names. DO NOT USE for\naggregations (the tool never groups — that is profile_entities), for\nsingle-entity lookup (get_entity), or for graph traversal\n(graph_query). Returns {rows, total_unfiltered, truncated,\ncolumns_returned}; row cap 1000; metadata_json is parsed only when\nexplicitly requested via columns; describe=true returns\n{tables: [{table, columns, row_count}]} instead of rows.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Column projection (unknown columns are rejected with the available list). metadata_json is parsed to a dict only when requested here."
+          },
+          "describe": {
+            "default": false,
+            "description": "Return the schema (column names + Arrow types + row counts) instead of rows; ignores columns/where/limit/offset.",
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 200,
+            "description": "Row cap, clamped to 1000 (default 200).",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Row offset after the predicate, before the cap.",
+            "type": "integer"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status)."
+          },
+          "table": {
+            "default": "agent_views",
+            "description": "Allowlisted logical table: agent_views | file_tracking | communities | rels_views | runs | run_artifacts | storage_views | workspace_manifests — or \"all\" with describe=true.",
+            "type": "string"
+          },
+          "where": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Single predicate {column, op, value}; op: eq | neq | lt | gt | starts_with | is_null | not_null. No conjunctive queries — need one? ask for a bespoke tool."
+          }
+        },
+        "type": "object"
+      },
+      "name": "read_artifact_table",
+      "outputSchema": null,
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": null
+      },
+      "description": "Run the refinement publication pipeline: auto-validate the plugin folder, then apply plugin metadata and community decisions (either or both, whichever exist).\n\nUSE as the loop's publication step after a trial outcome you want to\nland — it is the \"next lifecycle apply\" the shadow mode defers to.\nStage 0 auto-validates every plugin file (schema + fixture gate;\nany schema/fixture-gate error aborts the apply fail-closed with the\nper-file report; warnings pass through). Stage 1 applies the full\neffective plugin ruleset (publishes accepted-shadow candidates,\nlands apply-only populations, strips rejected files' stamps per\nRB-1, replays the journal). Stage 2 applies\n.batho/agent/decisions/decisions.json when it exists (labels,\nmerges, splits — idempotent; replayed entries report\nalready_applied). Run refine_trial first; refine_apply publishes\nwhat the ruleset currently says. dry_run=True validates and\npreviews everything with no writes — the safe first call.\nDO NOT USE for evaluation (use refine_trial) or loop state (use\nrefine_report). Returns the per-stage report and the refreshed\nbundle hash.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "decisions_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Explicit decisions file path (default: .batho/agent/decisions/decisions.json)."
+          },
+          "dry_run": {
+            "default": false,
+            "description": "Validate and preview all stages with no writes.",
+            "type": "boolean"
+          },
+          "model": {
+            "default": "",
+            "description": "Model tag for label_model (free form).",
+            "type": "string"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status)."
+          },
+          "selectivity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Fixture-gate selectivity cap override for Stage 0 (default 10; pass e.g. 30 for intentionally-broad rules)."
+          },
+          "skip_communities": {
+            "default": false,
+            "description": "Skip the community-decisions stage.",
+            "type": "boolean"
+          },
+          "skip_plugins": {
+            "default": false,
+            "description": "Skip the plugin-metadata stage.",
+            "type": "boolean"
+          },
+          "source": {
+            "default": "mcp",
+            "description": "Harness tag for label_source (e.g. devin, claude-code).",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "refine_apply",
+      "outputSchema": null,
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": null
+      },
+      "description": "Get the refinement-loop state for a repo: score, gaps, rule fitness, journal.\n\nUSE FIRST in a refinement session (Phase 0) with section=\"summary\" to\ncheck budget/stall/state before proposing anything; section=\"gaps\" for\nthe full gap populations behind .batho/review/review.md's samples\n(complete top_targets, not the top-15 truncation); section=\"fitness\"\nfor per-rule verdicts and plugin states; section=\"journal\" for attempt\nhistory and budget arithmetic; section=\"all\" for everything.\nDO NOT USE for artifact/watcher health (use batho_status) or community structure (use get_communities). Returns structured sections mirroring\n.batho/review/review.md plus the loop state (journal head, budget, stall streak,\nplugin-dir hashes, best-so-far attempt).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status)."
+          },
+          "section": {
+            "default": "summary",
+            "description": "Which section to return: 'summary' (default), 'gaps', 'fitness', 'journal', or 'all'.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "refine_report",
+      "outputSchema": null,
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": null
+      },
+      "description": "Run one supervised refinement trial: evaluate the pending plugin candidate on an isolated generation (shadow by default; the live artifact is never touched).\n\nUSE as the loop's evaluator — one trial per proposal: write the\ncandidate plugin YAML into .batho/agent/plugins/, then call this and\nread the typed outcome (accepted / rejected / no_proposal / stalled /\nbudget_exhausted / crashed). The supervisor owns evaluation,\npublication, budgets, and the ledger. May take several minutes\n(baseline eval + scratch apply + score). mode=\"apply\" publishes\naccepted candidates immediately but requires\nrefinement_loop.unattended_enabled in the repo's batho.yaml.\nDO NOT USE for publication without evaluation (use refine_apply) or for loop state (use refine_report). Returns the typed outcome with\nval_bpb before/after, declared target, deltas, and any RB-1 flipped\nfiles (rejected candidates leave the ruleset automatically).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "budget_minutes": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Wall-clock budget override for this trial's gate (default: refinement_loop.budget_minutes=45, cumulative over the journal)."
+          },
+          "mode": {
+            "default": "shadow",
+            "description": "'shadow' (default — evaluate only) or 'apply' (publish accepted candidates; config-gated).",
+            "type": "string"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status)."
+          }
+        },
+        "type": "object"
+      },
+      "name": "refine_trial",
+      "outputSchema": null,
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": null,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": null
+      },
+      "description": "Remove a repository from the Batho MCP registry.\n\nUSE when a repo is no longer needed (does NOT delete the .batho\nartifact on disk). DO NOT USE to query repos (use list_repos) or to\ndelete artifacts (use batho_gc). Returns the removed repo name.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Name of the repo to remove.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "name": "remove_repo",
+      "outputSchema": null,
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": null
+      },
+      "description": "Search for entities by name using substring regex match.\n\nUSE instead of grep when searching a symbol by name — faster and\nreturns structured results with entity_ids (in backticks) ready for\nget_entity or trace_path. DO NOT USE for exact-string search in file\nbodies (that is grep's job), and do NOT use graph_query for name\nsearch (this is optimized for name matching). Returns matching\nentities with type and file:line locations.\n\nResults are ranked by a deterministic scorer (search_ranking.py):\nexact > prefix > substring (+100/60/30); regex-only hits (queries\ncontaining regex metacharacters that matched via Arrow RE2) score as\nsubstring (+30) — a defensive +10 floor exists for callers bypassing\nArrow matching but is unreachable through this tool; kind boost\nCLASS/METHOD/FUNCTION/INTERFACE +40, MODULE +30,\nCOMMENT_BLOCK −40, EXTERNAL_SYMBOL −25; exported +15; query appearing\nin fqn or a file-path segment +20; query using a separator native to\nthe hit's language +5. Ties break by start_line, file, entity_id —\nidentical queries always return identical order. Ranking reorders\nonly; recall is unchanged.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "entity_categories": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Filter by entity category (expands to member types).\nValid categories: 'code', 'external', 'infrastructure', 'markup', 'structural'.\nCase-insensitive. Combines with entity_types using OR semantics.\nExample: entity_categories=['code'] filters to all code symbol types."
+          },
+          "entity_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Filter to specific types (e.g. ['FUNCTION', 'CLASS'])."
+          },
+          "include_quarantined": {
+            "default": false,
+            "description": "If True, also return plugin-flagged entities\n(metadata bsg.noise / bsg.quarantined). Default False:\nflagged entities are suppressed so real code ranks first.",
+            "type": "boolean"
+          },
+          "include_unresolved": {
+            "default": false,
+            "description": "If True, also return unresolved reference stubs\n(`unresolved:` entities — failed cross-file resolutions). Default False:\nstubs are quarantined so real definitions rank first.",
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 25,
+            "description": "Maximum results. Default: 25.",
+            "type": "integer"
+          },
+          "query": {
+            "description": "Substring or regex pattern to match entity names.",
+            "type": "string"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status)."
+          },
+          "response_format": {
+            "default": "concise",
+            "description": "'concise' (default), 'detailed'.",
+            "type": "string"
+          },
+          "symbol_roles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Filter to entities that participate in relationships with\nthe specified symbol roles (e.g. ['WriteAccess']).\nValid roles: Definition, Import, WriteAccess, ReadAccess, Generated, Declaration, Dynamic, Heuristic."
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "name": "search_entities",
+      "outputSchema": {
+        "properties": {
+          "meta": {
+            "type": "object"
+          },
+          "results": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "results",
+          "meta"
+        ],
+        "type": "object"
+      },
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": null
+      },
+      "description": "Register the sticky default repo used when a tool call omits `repo`.\n\nUSE when multiple registered repos have artifacts and zero-arg tool\ncalls should target a specific one (Graphify's set_workspace pattern).\nDO NOT USE for querying (use list_repos / batho_status to inspect the\ncurrent default). The pin persists in the registry document (v4) and\nsurvives server restarts; it is a preference, not an override — if the\npinned repo's artifact disappears, resolution falls through the\nartifact-aware ladder (sticky → sole artifact repo → most recently\nbuilt). Pinning a repo without an artifact is allowed (intent to\nbuild later) but the ladder will skip it until one exists. Returns\nthe pinned repo, the current sticky default, and the ladder\nresolution (resolved_via + resolved repo).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Name of a registered repo (see list_repos).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "name": "set_default_repo",
+      "outputSchema": null,
+      "title": null
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": null
+      },
+      "description": "Find the shortest dependency path between two entities in the code graph using BFS.\n\nUSE for multi-hop 'how does A reach B' or 'what is the call chain from\nA to B' — BFS over the pre-built graph with relation types at each hop.\nDO NOT USE grep to trace call chains, and do NOT use this for\nsingle-hop caller lookup (use get_entity) or name search (use\nsearch_entities first to resolve entity_ids). Returns the ordered path\nwith depth and per-hop relation types.\n\nTraversal is default-deny: only whitelisted structural edge kinds are\nexpanded (CALLS > INHERITS/IMPLEMENTS > IMPORTS > READS/WRITES >\nCONTAINS > other structural relations). Non-structural kinds —\nRATIONALE_FOR or any future annotation/inferred relation —\nare never traversed, even if they would shorten the path, and an\nexplicit relation_types filter can only narrow the whitelist. Among\nequal-length paths, the one whose earliest hops use higher-priority\nedge kinds is returned; remaining ties resolve deterministically by\nentity_id ordering. meta.edge_priority reports the preference order,\nthe edge kinds used, and any non-structural kinds excluded.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "confidence_threshold": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Only traverse edges with confidence >= threshold (0.0 to 1.0).\nConfidence tiers: 1.0 (directly extracted), 0.95 (exact match),\n0.90 (stdlib method), 0.85 (import map), 0.75 (parent chain),\n0.70 (scope qualified), 0.65 (receiver type), 0.0 (unresolved)."
+          },
+          "max_depth": {
+            "default": 5,
+            "description": "Maximum BFS depth. Default: 5. Maximum: 20.",
+            "type": "integer"
+          },
+          "relation_direction": {
+            "default": "outgoing",
+            "description": "Direction of edges to traverse during BFS.\n'outgoing' (default): follow edges where entity is the source (source→target).\n'incoming': follow edges where entity is the target (reverse BFS, target→source).\n'both': follow edges in either direction.",
+            "type": "string"
+          },
+          "relation_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Filter to specific relation types (e.g. ['CALLS'])."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status)."
+          },
+          "response_format": {
+            "default": "concise",
+            "description": "'concise' (default), 'detailed'.",
+            "type": "string"
+          },
+          "source_entity_id": {
+            "description": "Entity ID or display name of the starting point.",
+            "type": "string"
+          },
+          "symbol_roles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Filter relationships by symbol role (e.g. ['Import']).\nValid roles: Definition, Import, WriteAccess, ReadAccess, Generated, Declaration, Dynamic, Heuristic.\nOnly edges matching ANY specified role are traversed (OR semantics)."
+          },
+          "target_entity_id": {
+            "description": "Entity ID or display name of the destination.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_entity_id",
+          "target_entity_id"
+        ],
+        "type": "object"
+      },
+      "name": "trace_path",
+      "outputSchema": {
+        "properties": {
+          "depth": {
+            "type": "integer"
+          },
+          "meta": {
+            "type": "object"
+          },
+          "path": {
+            "items": {
+              "properties": {
+                "direction": {
+                  "type": "string"
+                },
+                "entity_id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "relation_type": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "entity_id",
+                "relation_type",
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "path",
+          "depth",
+          "meta"
+        ],
+        "type": "object"
+      },
+      "title": null
+    }
+  ]
+}

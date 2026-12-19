@@ -1,4 +1,9 @@
-"""Batho MCP tools — 20 tools for code-graph intelligence and repository lifecycle management."""
+"""Batho MCP tools — 29 tools for code-graph intelligence and repository lifecycle management.
+
+25 tools are exposed by default; 4 admin tools are disabled by default. With
+``mcp.sessions.enabled=false`` the surface is the legacy 27 tools (23 exposed
+by default). See ``batho://schema`` for the authoritative tool list.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +14,7 @@ import dataclasses
 import datetime
 import json
 import re
+import time
 
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
@@ -16,7 +22,9 @@ from typing import Any, TYPE_CHECKING
 import pyarrow as pa
 import pyarrow.compute as pc
 from fastmcp import FastMCP, Context
-from fastmcp.tools import ToolResult
+from fastmcp.exceptions import NotFoundError, ToolError, ValidationError
+from fastmcp.server.middleware import Middleware
+from fastmcp.tools import Tool, ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
 from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
@@ -33,13 +41,48 @@ from batho.mcp.entity_resolution import (
 from batho.mcp.graph_builder import (
     build_dual_output, build_meta, format_file_connectivity, format_summary,
     estimate_tokens, truncate_to_budget, normalize_legacy_rel_rows,
+    DEFAULT_MAX_SOURCE_CHARS,
 )
 from batho.core.schemas import metadata_is_quarantined
 from batho.mcp.community_summaries import load_communities, format_communities_for_overview
 from batho.mcp.delta_reader import read_delta, format_delta_markdown, build_delta_structured
 from batho.mcp.search_ranking import rank_hits
+from batho.mcp.metadata import (
+    DEFAULT_MAX_METADATA_VALUE_CHARS,
+    MetadataFilterError,
+    NodeProjection,
+    effective_metadata_options,
+    metadata_matches,
+    metadata_line_for_row,
+    parse_fields,
+    parse_metadata,
+    project_metadata,
+    project_node,
+    validate_metadata_filters,
+    validate_metadata_keys,
+)
 from batho.mcp.registry import RepoRegistry, RepoEntry
-from batho.mcp.errors import _err, CLIENT_ERROR, EXTERNAL_ERROR
+from batho.mcp.status import (
+    active_tables as status_active_tables,
+    artifact_identity as status_artifact_identity,
+    metadata_coverage as status_metadata_coverage,
+    reconcile_counts as status_reconcile_counts,
+    refinement_status as status_refinement_status,
+    server_status as status_server_status,
+)
+from batho.mcp.errors import _err, CLIENT_ERROR, EXTERNAL_ERROR, SERVER_ERROR, sanitize_error_text
+from batho.mcp.sessions import (
+    SessionBindingStore,
+    SessionError,
+    SessionStoreError,
+    compute_args_hash,
+    get_active_session_repo,
+    get_session_context,
+    normalize_connection_context,
+    reset_session_context,
+    set_session_context,
+)
+from batho.core.config.models import McpLimitsConfig
 from batho.utils.path_sanitizer import sanitize_path, _canonicalize_untrusted_path, PathSecurityError
 from batho.core.schemas import (
     DEPRECATED_RELATIONSHIP_TYPES,
@@ -57,6 +100,61 @@ import structlog
 LOGGER = structlog.get_logger(__name__)
 
 
+def _filter_table_by_metadata(
+    table: "pa.Table",
+    metadata_filters: list[dict[str, Any]] | None,
+) -> "pa.Table":
+    """Filter an Arrow table by metadata_json predicates (PR-3 helper)."""
+    if not metadata_filters or table.num_rows == 0:
+        return table
+    if "metadata_json" in table.column_names:
+        metas = table.column("metadata_json").to_pylist()
+    else:
+        metas = [None] * table.num_rows
+    mask = pa.array(
+        [metadata_matches(parse_metadata(m), metadata_filters) for m in metas],
+        type=pa.bool_(),
+    )
+    if mask.true_count == table.num_rows:
+        return table
+    return table.filter(mask)
+
+
+def _project_path_entry(entry: dict[str, Any], projection: NodeProjection | None) -> dict[str, Any]:
+    """Project a trace_path entry, retaining structural ids/relations."""
+    if projection is None:
+        return entry
+    out: dict[str, Any] = {
+        "entity_id": entry.get("entity_id", ""),
+        "relation_type": entry.get("relation_type", ""),
+    }
+    if "direction" in entry:
+        out["direction"] = entry["direction"]
+    wanted = set(projection.fields)
+    if "name" in wanted and "name" in entry:
+        out["name"] = entry["name"]
+    if ("metadata" in wanted or projection.metadata_keys) and "metadata" in entry:
+        meta = entry.get("metadata") or {}
+        if projection.metadata_keys:
+            meta = {k: v for k, v in meta.items() if k in set(projection.metadata_keys)}
+        out["metadata"] = meta
+    if "metadata_truncated" in wanted and "metadata_truncated" in entry:
+        out["metadata_truncated"] = entry["metadata_truncated"]
+    return out
+
+
+def _resolve_field_projection(
+    fields: list[str] | None,
+    include_metadata: bool,
+    metadata_keys: list[str] | None,
+) -> tuple[NodeProjection | None, bool, list[str] | None]:
+    """Validate fields + metadata args and resolve effective metadata options."""
+    metadata_keys = validate_metadata_keys(metadata_keys)
+    projection = parse_fields(fields)
+    eff_include, eff_keys = effective_metadata_options(projection, include_metadata, metadata_keys)
+    return projection, eff_include, eff_keys
+
+
 def _json_default(o: Any) -> Any:
     if isinstance(o, Path):
         return str(o)
@@ -66,6 +164,800 @@ def _json_default(o: Any) -> Any:
 
 
 _VALID_SYMBOL_ROLES = list(SymbolRole.__members__.keys())
+
+_LIST_CAP_PARAMS: tuple[str, ...] = (
+    "entity_types",
+    "entity_categories",
+    "relation_types",
+    "symbol_roles",
+    "metadata_filters",
+    "fields",
+    "metadata_keys",
+    "community_ids",
+    "sample_metadata_keys",
+    "columns",
+    "file_patterns",
+    "name_globs",
+)
+
+_RESPONSE_ARRAY_PRIORITY: tuple[str, ...] = (
+    "nodes",
+    "edges",
+    "changes",
+    "rows",
+    "results",
+    "groups",
+    "samples",
+    "cards",
+    "candidates",
+    "members",
+    "runs",
+    "repos",
+    "communities",
+    "history",
+    "path",
+    "depends_on",
+    "depended_on_by",
+    "sections",
+    "tables",
+    "entries",
+)
+
+_TRUNCATION_MARKER = "response_truncated=true"
+_FRAC_SCALE = 1_000_000
+SCHEMA_MARKER_KEY = "x-batho-schema-version"
+SCHEMA_MARKER_VERSION = 1
+
+
+def _mark_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Stamp the Batho schema marker recursively on a JSON Schema object."""
+    schema[SCHEMA_MARKER_KEY] = SCHEMA_MARKER_VERSION
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        for sub in properties.values():
+            if isinstance(sub, dict):
+                _mark_schema(sub)
+    items = schema.get("items")
+    if isinstance(items, dict):
+        _mark_schema(items)
+    additional = schema.get("additionalProperties")
+    if isinstance(additional, dict):
+        _mark_schema(additional)
+    for keyword in ("anyOf", "oneOf", "allOf"):
+        branches = schema.get(keyword)
+        if isinstance(branches, list):
+            for sub in branches:
+                if isinstance(sub, dict):
+                    _mark_schema(sub)
+    defs = schema.get("$defs")
+    if isinstance(defs, dict):
+        for sub in defs.values():
+            if isinstance(sub, dict):
+                _mark_schema(sub)
+    return schema
+
+
+_PAGINATION_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "limit": {"type": "integer", "description": "Maximum items requested for this page."},
+        "offset": {"type": "integer", "description": "Zero-based index of the first returned item."},
+        "total": {"type": "integer", "description": "Total matching items before pagination (read_artifact_table: filtered row count, equal to total_unfiltered)."},
+        "next_offset": {
+            "type": ["integer", "null"],
+            "description": "offset + returned_count when more items exist, else null.",
+        },
+        "truncated": {"type": "boolean", "description": "True iff next_offset is not null."},
+    },
+    "required": ["limit", "offset", "total", "next_offset", "truncated"],
+    "additionalProperties": True,
+}
+
+
+def _pagination_block(*, limit: int, offset: int, total: int, returned: int) -> dict[str, Any]:
+    """Build the standard meta.pagination block (PR-9)."""
+    next_offset = offset + returned if (offset + returned) < total else None
+    return {
+        "limit": int(limit),
+        "offset": int(offset),
+        "total": int(total),
+        "next_offset": next_offset,
+        "truncated": next_offset is not None,
+    }
+
+
+def _tool_meta(toolset: str, read_only: bool) -> dict[str, Any]:
+    """Tool `_meta` payload advertised in the descriptor (PR-9)."""
+    return {
+        "batho.toolset": toolset,
+        "batho.read_only": bool(read_only),
+        "batho.output_schema": True,
+    }
+
+
+def _coerce_limits(limits: McpLimitsConfig | dict[str, Any] | None) -> McpLimitsConfig:
+    if isinstance(limits, McpLimitsConfig):
+        return limits
+    if isinstance(limits, dict):
+        return McpLimitsConfig(**limits)
+    return McpLimitsConfig()
+
+
+def _json_bytes(value: Any) -> int:
+    return len(json.dumps(value, default=_json_default, ensure_ascii=False).encode("utf-8"))
+
+
+def _content_bytes(blocks: list[Any] | None) -> int:
+    total = 0
+    for block in blocks or []:
+        text = getattr(block, "text", None)
+        if isinstance(text, str):
+            total += len(text.encode("utf-8"))
+    return total
+
+
+def _validate_list_arg_caps(arguments: Any, max_filter_list: int) -> ToolResult | None:
+    if not isinstance(arguments, dict):
+        return None
+    for param in _LIST_CAP_PARAMS:
+        value = arguments.get(param)
+        if isinstance(value, (list, tuple)) and len(value) > max_filter_list:
+            return _err(
+                f"Parameter '{param}' exceeds max_filter_list cap of {max_filter_list} ({len(value)} supplied).",
+                error_type=CLIENT_ERROR,
+                retryable=False,
+                hint=f"Reduce '{param}' to at most {max_filter_list} entries (config: mcp.limits.max_filter_list).",
+            )
+    return None
+
+
+def _sanitize_error_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return sanitize_error_text(value)
+    if isinstance(value, dict):
+        return {k: _sanitize_error_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_error_value(v) for v in value]
+    return value
+
+
+def _normalize_tool_error(result: ToolResult, tool_name: str) -> ToolResult:
+    structured = result.structured_content
+    is_error = bool(result.is_error) or (
+        isinstance(structured, dict) and structured.get("error") is True
+    )
+    if not is_error:
+        return result
+    new_content: list[Any] = []
+    content_texts: list[str] = []
+    for block in result.content or []:
+        if isinstance(block, TextContent):
+            sanitized = sanitize_error_text(block.text)
+            new_content.append(TextContent(type="text", text=sanitized))
+            content_texts.append(sanitized)
+        else:
+            new_content.append(block)
+    structured_out: dict[str, Any] = dict(structured) if isinstance(structured, dict) else {}
+    combined = "\n".join(content_texts)
+    if structured_out.get("message") is None:
+        derived = combined.strip()
+        if derived.startswith("Error:"):
+            derived = derived[len("Error:"):].strip()
+        structured_out["message"] = sanitize_error_text(
+            derived or f"Tool '{tool_name}' returned an error."
+        )
+    else:
+        structured_out["message"] = sanitize_error_text(str(structured_out["message"]))
+    if structured_out.get("hint") is not None:
+        structured_out["hint"] = sanitize_error_text(str(structured_out["hint"]))
+    if structured_out.get("details") is not None:
+        structured_out["details"] = _sanitize_error_value(structured_out["details"])
+    structured_out["error"] = True
+    if structured_out.get("error_type") not in (CLIENT_ERROR, SERVER_ERROR, EXTERNAL_ERROR):
+        lower = structured_out["message"].lower()
+        if (
+            "no batho artifact" in lower
+            or "artifact not found" in lower
+            or "artifact is missing" in lower
+            or "run 'batho build'" in lower
+            or ("artifact" in lower and ("missing" in lower or "not found" in lower))
+        ):
+            structured_out["error_type"] = EXTERNAL_ERROR
+        else:
+            structured_out["error_type"] = CLIENT_ERROR
+    if not isinstance(structured_out.get("retryable"), bool):
+        structured_out["retryable"] = False
+    if not new_content:
+        text = f"Error: {structured_out['message']}"
+        if structured_out.get("hint"):
+            text += f"\nHint: {structured_out['hint']}"
+        new_content = [TextContent(type="text", text=text)]
+    return ToolResult(
+        content=new_content,
+        structured_content=structured_out,
+        meta=result.meta,
+        is_error=True,
+    )
+
+
+def _collect_response_arrays(
+    structured: dict[str, Any],
+) -> list[tuple[dict[str, Any], str, list[Any]]]:
+    priority = {key: idx for idx, key in enumerate(_RESPONSE_ARRAY_PRIORITY)}
+    found: list[tuple[int, str, dict[str, Any], str, list[Any]]] = []
+    seen: set[int] = set()
+
+    def _walk(node: Any, path: str) -> None:
+        if isinstance(node, dict):
+            for key in sorted(node):
+                if key == "meta":
+                    continue
+                val = node[key]
+                child_path = f"{path}.{key}" if path else key
+                if isinstance(val, list) and key in priority and id(val) not in seen:
+                    seen.add(id(val))
+                    found.append((priority[key], child_path, node, key, val))
+                _walk(val, child_path)
+        elif isinstance(node, list):
+            for idx, item in enumerate(node):
+                _walk(item, f"{path}[{idx}]")
+
+    _walk(structured, "")
+    found.sort(key=lambda item: (item[0], item[1]))
+    return [(node, key, arr) for _, _, node, key, arr in found]
+
+
+def _response_too_large_error(tool_name: str, size: int, max_bytes: int) -> ToolResult:
+    return _err(
+        f"response_too_large: tool '{tool_name}' response is {size} bytes, exceeding max_response_bytes ({max_bytes}) after truncation.",
+        error_type=CLIENT_ERROR,
+        retryable=False,
+        hint="Narrow the query scope, lower limit, or use fields/metadata_keys to reduce the response size (config: mcp.limits.max_response_bytes).",
+        details={
+            "error_code": "response_too_large",
+            "tool": tool_name,
+            "response_bytes": size,
+            "max_response_bytes": max_bytes,
+        },
+    )
+
+
+def _truncate_markdown_to_cap(text: str, max_bytes: int, note: str) -> str:
+    note_bytes = len(note.encode("utf-8"))
+    budget = max(0, max_bytes - note_bytes)
+    encoded = text.encode("utf-8")
+    if len(encoded) <= budget:
+        cut = text
+    else:
+        cut = encoded[:budget].decode("utf-8", errors="ignore")
+        last_nl = cut.rfind("\n")
+        if last_nl > 0:
+            cut = cut[:last_nl]
+    if cut.count("```") % 2 == 1:
+        cut += "\n```"
+    return cut + note
+
+
+def _enforce_response_cap(
+    result: ToolResult,
+    max_bytes: int,
+    tool_name: str,
+    arguments: Any,
+) -> ToolResult:
+    if not isinstance(result, ToolResult):
+        return result
+    structured = result.structured_content
+    structured_size = _json_bytes(structured) if structured is not None else 0
+    content_size = _content_bytes(result.content)
+    structured_truncated = False
+    cut_records: list[tuple[str, int, int]] = []
+    meta: dict[str, Any] | None = None
+
+    if structured_size > max_bytes:
+        if not isinstance(structured, dict):
+            return _response_too_large_error(tool_name, structured_size, max_bytes)
+        arrays = _collect_response_arrays(structured)
+        records: list[tuple[dict[str, Any], str, list[Any]]] = [
+            (parent, key, list(arr)) for parent, key, arr in arrays if arr
+        ]
+        if not records:
+            return _response_too_large_error(tool_name, structured_size, max_bytes)
+
+        def _apply_frac(frac: int) -> int:
+            for parent, key, original in records:
+                kept = (len(original) * frac) // _FRAC_SCALE
+                parent[key] = original[:kept]
+            return _json_bytes(structured)
+
+        def _find_frac(budget: int) -> int | None:
+            if _apply_frac(0) > budget:
+                return None
+            if _apply_frac(_FRAC_SCALE) <= budget:
+                return _FRAC_SCALE
+            low, high = 0, _FRAC_SCALE
+            while low + 1 < high:
+                mid = (low + high) // 2
+                if _apply_frac(mid) <= budget:
+                    low = mid
+                else:
+                    high = mid
+            _apply_frac(low)
+            return low
+
+        def _stamp_truncation_meta() -> None:
+            nonlocal meta, structured_truncated, cut_records
+            cut_records = []
+            structured_truncated = False
+            for parent, key, original in records:
+                kept = len(parent.get(key, []))
+                if kept < len(original):
+                    cut_records.append((key, kept, len(original)))
+                    structured_truncated = True
+            meta_val = structured.get("meta")
+            if not isinstance(meta_val, dict):
+                meta_val = {}
+                structured["meta"] = meta_val
+            meta = meta_val
+            meta["response_truncated"] = True
+            graph = structured.get("graph")
+            if isinstance(graph, dict):
+                if isinstance(graph.get("nodes"), list) and "returned_nodes" in meta:
+                    meta["returned_nodes"] = len(graph["nodes"])
+                if isinstance(graph.get("edges"), list) and "returned_edges" in meta:
+                    meta["returned_edges"] = len(graph["edges"])
+            if isinstance(structured.get("truncated"), bool):
+                structured["truncated"] = True
+            if isinstance(meta.get("truncated"), bool):
+                meta["truncated"] = True
+            if not cut_records:
+                return
+            first_key, kept, original_len = cut_records[0]
+            offsets = arguments if isinstance(arguments, dict) else {}
+            existing_pg = meta.get("pagination") if isinstance(meta.get("pagination"), dict) else {}
+            offset_raw = meta.get("offset")
+            if not isinstance(offset_raw, int):
+                pg_offset = existing_pg.get("offset")
+                if isinstance(pg_offset, int):
+                    offset_raw = pg_offset
+                else:
+                    arg_offset = offsets.get("offset")
+                    offset_raw = arg_offset if isinstance(arg_offset, int) else 0
+            total_raw = meta.get("total")
+            if not isinstance(total_raw, int):
+                pg_total = existing_pg.get("total")
+                if isinstance(pg_total, int):
+                    total_raw = pg_total
+                elif first_key == "nodes" and isinstance(meta.get("total_nodes"), int):
+                    total_raw = meta["total_nodes"]
+                elif first_key == "edges" and isinstance(meta.get("total_edges"), int):
+                    total_raw = meta["total_edges"]
+                elif first_key == "rows" and isinstance(structured.get("total_unfiltered"), int):
+                    total_raw = structured["total_unfiltered"]
+                elif first_key == "results" and isinstance(meta.get("total_matches"), int):
+                    total_raw = meta["total_matches"]
+                elif first_key == "changes" and isinstance(meta.get("total"), int):
+                    total_raw = meta["total"]
+                elif first_key == "runs" and isinstance(structured.get("total_runs"), int):
+                    total_raw = structured["total_runs"]
+                else:
+                    total_raw = original_len
+            limit_raw = meta.get("limit")
+            if not isinstance(limit_raw, int):
+                pg_limit = existing_pg.get("limit")
+                if isinstance(pg_limit, int):
+                    limit_raw = pg_limit
+                else:
+                    arg_limit = offsets.get("limit")
+                    limit_raw = arg_limit if isinstance(arg_limit, int) else original_len
+            pagination = dict(existing_pg)
+            pagination.update({
+                "offset": offset_raw,
+                "limit": limit_raw,
+                "total": total_raw,
+                "next_offset": offset_raw + kept,
+                "truncated": True,
+            })
+            meta["pagination"] = pagination
+
+        # Meta fields (response_truncated + pagination) add bytes after array
+        # trimming; iterate so the final serialized payload respects the cap.
+        for _attempt in range(3):
+            frac = _find_frac(max_bytes)
+            if frac is None:
+                return _response_too_large_error(tool_name, _json_bytes(structured), max_bytes)
+            _stamp_truncation_meta()
+            structured_size = _json_bytes(structured)
+            if structured_size <= max_bytes:
+                break
+        else:
+            return _response_too_large_error(tool_name, structured_size, max_bytes)
+        if not structured_truncated:
+            return _response_too_large_error(tool_name, structured_size, max_bytes)
+
+    content_too_big = content_size > max_bytes
+    if not structured_truncated and not content_too_big:
+        return result
+
+    if meta is None and isinstance(structured, dict):
+        meta_val = structured.get("meta")
+        if not isinstance(meta_val, dict):
+            meta_val = {}
+            structured["meta"] = meta_val
+        meta = meta_val
+        meta["response_truncated"] = True
+
+    next_note = ""
+    if isinstance(meta, dict) and isinstance(meta.get("pagination"), dict):
+        nxt = meta["pagination"].get("next_offset")
+        if isinstance(nxt, int):
+            next_note = f" Continue with offset={nxt}."
+    note = (
+        f"\n\n---\n[{_TRUNCATION_MARKER}: response truncated to fit "
+        f"mcp.limits.max_response_bytes={max_bytes}.{next_note} "
+        f"Narrow the query, lower limit, or use fields/metadata_keys.]"
+    )
+    blocks = list(result.content or [])
+    text_blocks = [block for block in blocks if isinstance(block, TextContent)]
+    new_blocks: list[Any] = []
+    if text_blocks:
+        combined_text = "\n".join(block.text for block in text_blocks)
+        truncated_text = _truncate_markdown_to_cap(combined_text, max_bytes, note)
+        placed = False
+        for block in blocks:
+            if isinstance(block, TextContent):
+                if not placed:
+                    new_blocks.append(TextContent(type="text", text=truncated_text))
+                    placed = True
+            else:
+                new_blocks.append(block)
+    else:
+        new_blocks.append(TextContent(type="text", text=note.strip()))
+    return ToolResult(
+        content=new_blocks,
+        structured_content=structured,
+        meta=result.meta,
+        is_error=result.is_error,
+    )
+
+
+_SESSION_TOOL_NAMES: frozenset[str] = frozenset(
+    {"batho_session", "batho_session_status"}
+)
+_STDIO_TRANSPORTS: frozenset[str] = frozenset({"stdio", "local"})
+
+
+@dataclasses.dataclass(frozen=True)
+class SessionSurface:
+    """Session wiring returned by ``register_tools`` for resource registration."""
+
+    service: Any = None
+    config: Any = None
+    bindings: SessionBindingStore | None = None
+    registry: RepoRegistry | None = None
+    default_root: str | None = None
+
+
+def _tool_result_is_error(result: Any) -> bool:
+    if result is None:
+        return False
+    if bool(getattr(result, "is_error", False)):
+        return True
+    structured = getattr(result, "structured_content", None)
+    return isinstance(structured, dict) and structured.get("error") is True
+
+
+def _tool_result_meta(result: Any) -> dict[str, Any] | None:
+    structured = getattr(result, "structured_content", None)
+    if not isinstance(structured, dict):
+        return None
+    meta = structured.get("meta")
+    return meta if isinstance(meta, dict) else None
+
+
+class _SessionMiddleware(Middleware):
+    """Per-call session boundary: request context, binding, stats, events (SR-2)."""
+    def __init__(
+        self,
+        service: Any,
+        *,
+        registry: RepoRegistry | None = None,
+        default_root: str | None = None,
+        bindings: SessionBindingStore | None = None,
+    ) -> None:
+        self._service = service
+        self._registry = registry
+        self._default_root = default_root
+        self._store = bindings if bindings is not None else SessionBindingStore()
+        self._warned_failure = False
+        self._record_failure_logged = False
+
+    def _workspace_root(self) -> str | None:
+        root = getattr(self._service, "root", None)
+        if root is not None:
+            return str(root)
+        if self._default_root:
+            return str(Path(self._default_root).expanduser().resolve())
+        return None
+
+    def _warn_once(self, event: str, **fields: Any) -> None:
+        if self._warned_failure:
+            return
+        self._warned_failure = True
+        LOGGER.warning(event, **fields)
+
+    def _binding_get(self, key: tuple[str, str]) -> str | None:
+        return self._store.get(key)
+
+    def _binding_set(self, key: tuple[str, str], session_id: str) -> None:
+        self._store.set(key, session_id)
+
+    def _binding_remove(self, key: tuple[str, str]) -> None:
+        self._store.remove(key)
+
+    def _mark_initialized(self, key: tuple[str, str]) -> None:
+        self._store.mark_initialized(key)
+
+    def _is_initialized(self, key: tuple[str, str]) -> bool:
+        return self._store.is_initialized(key)
+
+    def _normalize_context(self, base: dict[str, Any]) -> dict[str, Any]:
+        normalized = normalize_connection_context(base)
+        for key in (
+            "_batho_session_tool_runtime",
+            "bound_session_id",
+            "active_repo",
+            "active_repo_has_artifact",
+        ):
+            normalized.pop(key, None)
+        return normalized
+
+    def _auto_resume_allowed(self, ctx: dict[str, Any]) -> bool:
+        try:
+            if not bool(self._service.config.auto_resume):
+                return False
+        except Exception:
+            return False
+        transport = str(ctx.get("transport") or "stdio").lower()
+        if transport not in _STDIO_TRANSPORTS:
+            return False
+        principal = str(ctx.get("principal_id") or "")
+        return principal.startswith("local:")
+
+    def _populate_context(self, ctx: dict[str, Any], snapshot: Any) -> None:
+        ctx["bound_session_id"] = snapshot.session_id
+        repo = snapshot.active_repo if snapshot.state == "active" else None
+        if isinstance(repo, str) and repo.strip():
+            has_artifact = False
+            if self._registry is not None:
+                try:
+                    entry = self._registry.get(repo)
+                    has_artifact = bool(
+                        entry is not None and RepoRegistry.has_artifact(entry)
+                    )
+                except Exception:
+                    has_artifact = False
+            ctx["active_repo"] = repo
+            ctx["active_repo_has_artifact"] = has_artifact
+        else:
+            ctx.pop("active_repo", None)
+            ctx.pop("active_repo_has_artifact", None)
+
+    def _ensure_binding(
+        self, ctx: dict[str, Any], raw_bound: Any
+    ) -> tuple[Any, str]:
+        service = self._service
+        principal = ctx["principal_id"]
+        key = (principal, ctx["connection_id"])
+        existing = self._binding_get(key)
+        if not existing and isinstance(raw_bound, str) and raw_bound:
+            existing = raw_bound
+        if existing:
+            try:
+                snapshot = service.snapshot(principal, existing)
+            except SessionStoreError:
+                raise
+            except SessionError:
+                snapshot = None
+            if snapshot is not None and snapshot.state == "active":
+                self._binding_set(key, snapshot.session_id)
+                self._mark_initialized(key)
+                return snapshot, snapshot.session_id
+            self._binding_remove(key)
+        if not self._is_initialized(key):
+            self._mark_initialized(key)
+            if self._auto_resume_allowed(ctx):
+                candidate = service.candidate_resume_session(
+                    principal, self._workspace_root()
+                )
+                if candidate is not None:
+                    resumed = service.record_auto_resumed(
+                        principal, candidate.session_id
+                    )
+                    self._binding_set(key, resumed.snapshot.session_id)
+                    return resumed.snapshot, resumed.snapshot.session_id
+        created = service.start(
+            principal,
+            workspace_root=self._workspace_root(),
+            explicit=False,
+            label=None,
+            active_repo=None,
+        )
+        self._binding_set(key, created.snapshot.session_id)
+        return created.snapshot, created.snapshot.session_id
+
+    def _record_call(
+        self,
+        tool_name: str,
+        arguments: Any,
+        ctx: dict[str, Any],
+        bound_id: str | None,
+        duration_ms: int,
+        is_error: bool,
+        result_meta: dict[str, Any] | None,
+    ) -> None:
+        try:
+            if not bool(self._service.config.track_stats):
+                return
+            if not bound_id or not bool(getattr(self._service, "available", False)):
+                return
+            self._service.record_tool_call(
+                ctx["principal_id"],
+                bound_id,
+                tool_name,
+                duration_ms=duration_ms,
+                is_error=is_error,
+                args_hash=compute_args_hash(arguments),
+                result_meta=result_meta,
+            )
+        except Exception as exc:
+            if not self._record_failure_logged:
+                self._record_failure_logged = True
+                LOGGER.warning(
+                    "session_record_failed",
+                    tool=tool_name,
+                    error_type=getattr(exc, "error_type", type(exc).__name__),
+                )
+
+    def _sync_session_tool_binding(
+        self, ctx: dict[str, Any], result: Any
+    ) -> None:
+        key = (ctx["principal_id"], ctx["connection_id"])
+        structured = getattr(result, "structured_content", None)
+        if not isinstance(structured, dict) or structured.get("ok") is not True:
+            return
+        action = structured.get("action")
+        session = structured.get("session")
+        if not isinstance(session, dict):
+            return
+        session_id = session.get("session_id")
+        state = session.get("state")
+        if not isinstance(session_id, str) or not session_id:
+            return
+        if action in ("start", "resume"):
+            if action == "resume" or state == "active":
+                self._binding_set(key, session_id)
+                self._mark_initialized(key)
+        elif action == "end":
+            if self._binding_get(key) == session_id:
+                self._binding_remove(key)
+
+    @staticmethod
+    def _elapsed_ms(started: float) -> int:
+        return max(0, int(round((time.perf_counter() - started) * 1000)))
+
+    async def on_call_tool(self, context: Any, call_next: Any) -> Any:
+        message = getattr(context, "message", None)
+        tool_name = getattr(message, "name", None) or "<unknown>"
+        arguments = getattr(message, "arguments", None) or {}
+        is_session_tool = tool_name in _SESSION_TOOL_NAMES
+        raw = get_session_context()
+        base = dict(raw) if isinstance(raw, dict) else {}
+        raw_bound = base.get("bound_session_id")
+        ctx = self._normalize_context(base)
+        token = set_session_context(ctx)
+        started = time.perf_counter()
+        bound_id: str | None = None
+        try:
+            healthy = bool(getattr(self._service, "available", False))
+            if not healthy:
+                if bool(getattr(self._service, "enabled", True)):
+                    self._warn_once(
+                        "session_store_unavailable",
+                        tool=tool_name,
+                    )
+            elif is_session_tool:
+                existing = self._binding_get(
+                    (ctx["principal_id"], ctx["connection_id"])
+                )
+                if not existing and isinstance(raw_bound, str) and raw_bound:
+                    existing = raw_bound
+                if existing:
+                    ctx["bound_session_id"] = existing
+                    bound_id = existing
+                    set_session_context(ctx)
+            else:
+                try:
+                    snapshot, bound_id = self._ensure_binding(ctx, raw_bound)
+                    self._populate_context(ctx, snapshot)
+                    set_session_context(ctx)
+                except Exception as exc:
+                    bound_id = None
+                    self._warn_once(
+                        "session_binding_failed",
+                        tool=tool_name,
+                        error_type=getattr(exc, "error_type", type(exc).__name__),
+                    )
+            try:
+                result = await call_next(context)
+            except BaseException:
+                duration = self._elapsed_ms(started)
+                if not is_session_tool:
+                    self._record_call(
+                        tool_name, arguments, ctx, bound_id, duration, True, None
+                    )
+                raise
+            duration = self._elapsed_ms(started)
+            if is_session_tool:
+                self._sync_session_tool_binding(ctx, result)
+            else:
+                self._record_call(
+                    tool_name,
+                    arguments,
+                    ctx,
+                    bound_id,
+                    duration,
+                    _tool_result_is_error(result),
+                    _tool_result_meta(result),
+                )
+            return result
+        finally:
+            reset_session_context(token)
+
+
+class _SecurityLimitsMiddleware(Middleware):
+    """Central tool-call boundary: arg caps, clean errors, response byte cap."""
+
+    def __init__(self, limits: McpLimitsConfig) -> None:
+        self._limits = limits
+
+    async def on_call_tool(self, context: Any, call_next: Any) -> Any:
+        message = getattr(context, "message", None)
+        tool_name = getattr(message, "name", None) or "<unknown>"
+        arguments = getattr(message, "arguments", None) or {}
+        cap_err = _validate_list_arg_caps(arguments, self._limits.max_filter_list)
+        if cap_err is not None:
+            return cap_err
+        try:
+            result = await call_next(context)
+        except (ValidationError, NotFoundError):
+            # Protocol-level validation / unknown-tool errors are owned by
+            # FastMCP (existing clients and tests expect them to propagate).
+            raise
+        except ToolError as exc:
+            LOGGER.error("mcp_tool_exception", tool=tool_name, error=str(exc), exc_info=True)
+            return _err(
+                f"Tool '{tool_name}' failed with an internal error.",
+                error_type=SERVER_ERROR,
+                retryable=False,
+                hint="Check the Batho server logs for details; retry only if the failure was transient.",
+            )
+        except Exception as exc:
+            LOGGER.error("mcp_tool_exception", tool=tool_name, error=str(exc), exc_info=True)
+            return _err(
+                f"Tool '{tool_name}' failed with an internal error.",
+                error_type=SERVER_ERROR,
+                retryable=False,
+                hint="Check the Batho server logs for details; retry only if the failure was transient.",
+            )
+        if not isinstance(result, ToolResult):
+            return result
+        if result.is_error:
+            raw_text = "\n".join(getattr(block, "text", "") for block in (result.content or []))
+            normalized = _normalize_tool_error(result, tool_name)
+            if "Traceback (most recent call last)" in raw_text or 'File "' in raw_text:
+                LOGGER.warning("mcp_error_content_sanitized", tool=tool_name)
+            result = normalized
+        return _enforce_response_cap(result, self._limits.max_response_bytes, tool_name, arguments)
 
 # ---------------------------------------------------------------------------
 # outputSchema declarations (MCP 2025-06-18+) for dual-output tools.
@@ -90,7 +982,14 @@ _META_OUTPUT_SCHEMA: dict[str, Any] = {
         "token_budget": {"type": "integer"},
         "applied_filters": {"type": "object"},
         "staleness_banner": {"type": "string"},
+        "resolved_via": {"type": "string"},
+        "unresolved_suppressed": {"type": "integer"},
+        "quarantined_suppressed": {"type": "integer"},
+        "stub_refs_merged": {"type": "integer"},
+        "response_truncated": {"type": "boolean"},
+        "pagination": _PAGINATION_SCHEMA,
     },
+    "additionalProperties": True,
 }
 
 _NODE_OUTPUT_SCHEMA: dict[str, Any] = {
@@ -106,9 +1005,30 @@ _NODE_OUTPUT_SCHEMA: dict[str, Any] = {
         "is_exported": {"type": "boolean"},
         "fqn": {"type": ["string", "null"]},
         "parent_id": {"type": ["string", "null"]},
+        "start_byte": {"type": ["integer", "null"]},
+        "end_byte": {"type": ["integer", "null"]},
         "metadata": {"type": "object"},
+        "metadata_truncated": {"type": "array", "items": {"type": "string"}},
+        "source": {
+            "type": ["object", "null"],
+            "properties": {
+                "raw_content": {"type": "string"},
+                "original_chars": {"type": "integer"},
+                "truncated": {"type": "boolean"},
+                "raw_bytes": {"type": ["integer", "null"]},
+                "leading_ws": {"type": ["string", "null"]},
+                "trailing_ws": {"type": ["string", "null"]},
+                "ast_node_type": {"type": ["string", "null"]},
+                "parent_id": {"type": ["string", "null"]},
+                "start_byte": {"type": ["integer", "null"]},
+                "end_byte": {"type": ["integer", "null"]},
+            },
+            "required": ["raw_content", "original_chars", "truncated"],
+            "additionalProperties": True,
+        },
     },
     "required": ["id", "type", "name"],
+    "additionalProperties": True,
 }
 
 _EDGE_OUTPUT_SCHEMA: dict[str, Any] = {
@@ -126,10 +1046,43 @@ _EDGE_OUTPUT_SCHEMA: dict[str, Any] = {
         "resolution": {"type": "string"},
     },
     "required": ["source", "target", "relation_type"],
+    "additionalProperties": True,
+}
+
+_FILE_DEPENDENCIES_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "outgoing": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "file": {"type": "string"},
+                    "relations": {"type": "object"},
+                },
+                "required": ["file", "relations"],
+                "additionalProperties": True,
+            },
+        },
+        "incoming": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "file": {"type": "string"},
+                    "relations": {"type": "object"},
+                },
+                "required": ["file", "relations"],
+                "additionalProperties": True,
+            },
+        },
+    },
+    "required": ["outgoing", "incoming"],
+    "additionalProperties": True,
 }
 
 # graph_query / get_entity / get_file_graph (build_dual_output shape)
-GRAPH_OUTPUT_SCHEMA: dict[str, Any] = {
+GRAPH_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "type": "object",
     "properties": {
         "graph": {
@@ -139,14 +1092,26 @@ GRAPH_OUTPUT_SCHEMA: dict[str, Any] = {
                 "edges": {"type": "array", "items": _EDGE_OUTPUT_SCHEMA},
             },
             "required": ["nodes", "edges"],
+            "additionalProperties": True,
         },
         "meta": _META_OUTPUT_SCHEMA,
     },
     "required": ["graph", "meta"],
-}
+    "additionalProperties": True,
+})
+
+FILE_GRAPH_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+    "type": "object",
+    "properties": {
+        **GRAPH_OUTPUT_SCHEMA["properties"],
+        "file_dependencies": _FILE_DEPENDENCIES_SCHEMA,
+    },
+    "required": ["graph", "meta"],
+    "additionalProperties": True,
+})
 
 # graph_overview
-OVERVIEW_OUTPUT_SCHEMA: dict[str, Any] = {
+OVERVIEW_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "type": "object",
     "properties": {
         "overview": {
@@ -156,11 +1121,26 @@ OVERVIEW_OUTPUT_SCHEMA: dict[str, Any] = {
                 "communities": {"type": "array", "items": {"type": "object"}},
             },
             "required": ["stats", "communities"],
+            "additionalProperties": True,
         },
-        "meta": {"type": "object"},
+        "meta": {
+            "type": "object",
+            "properties": {
+                "artifact_generation": {"type": "integer"},
+                "tokens_used": {"type": "integer"},
+                "token_budget": {"type": "integer"},
+                "truncated": {"type": "boolean"},
+                "resolved_via": {"type": "string"},
+                "staleness_banner": {"type": "string"},
+                "response_truncated": {"type": "boolean"},
+                "pagination": _PAGINATION_SCHEMA,
+            },
+            "additionalProperties": True,
+        },
     },
     "required": ["overview", "meta"],
-}
+    "additionalProperties": True,
+})
 
 # trace_path
 # T6 (graph-accuracy-overhaul): structural edge kinds trace_path may traverse,
@@ -189,7 +1169,7 @@ TRACE_EDGE_PRIORITY: dict[str, int] = {
 }
 TRACE_TRAVERSABLE_RELATIONS: frozenset[str] = frozenset(TRACE_EDGE_PRIORITY)
 
-TRACE_PATH_OUTPUT_SCHEMA: dict[str, Any] = {
+TRACE_PATH_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "type": "object",
     "properties": {
         "path": {
@@ -201,15 +1181,40 @@ TRACE_PATH_OUTPUT_SCHEMA: dict[str, Any] = {
                     "relation_type": {"type": "string"},
                     "name": {"type": "string"},
                     "direction": {"type": "string"},
+                    "metadata": {"type": "object"},
+                    "metadata_truncated": {"type": "array", "items": {"type": "string"}},
                 },
-                "required": ["entity_id", "relation_type", "name"],
+                "required": ["entity_id", "relation_type"],
+                "additionalProperties": True,
             },
         },
         "depth": {"type": "integer"},
-        "meta": {"type": "object"},
+        "meta": {
+            "type": "object",
+            "properties": {
+                "artifact_generation": {"type": "integer"},
+                "edge_priority": {
+                    "type": "object",
+                    "properties": {
+                        "preference": {"type": "array", "items": {"type": "string"}},
+                        "path_edge_kinds": {"type": "array", "items": {"type": "string"}},
+                        "excluded_edge_kinds": {"type": "object"},
+                        "non_traversable_requested": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "additionalProperties": True,
+                },
+                "applied_filters": {"type": "object"},
+                "resolved_via": {"type": "string"},
+                "staleness_banner": {"type": "string"},
+                "response_truncated": {"type": "boolean"},
+                "pagination": _PAGINATION_SCHEMA,
+            },
+            "additionalProperties": True,
+        },
     },
     "required": ["path", "depth", "meta"],
-}
+    "additionalProperties": True,
+})
 
 # file_connectivity
 _FILE_CONNECTIVITY_CELL_SCHEMA: dict[str, Any] = {
@@ -225,46 +1230,700 @@ _FILE_CONNECTIVITY_CELL_SCHEMA: dict[str, Any] = {
                     "max_confidence": {"type": "number"},
                     "via": {"type": "array", "items": {"type": "string"}},
                 },
+                "additionalProperties": True,
             },
         },
     },
     "required": ["file", "relations"],
+    "additionalProperties": True,
 }
 
-FILE_CONNECTIVITY_OUTPUT_SCHEMA: dict[str, Any] = {
+FILE_CONNECTIVITY_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "type": "object",
     "properties": {
         "file": {"type": "string"},
         "depends_on": {"type": "array", "items": _FILE_CONNECTIVITY_CELL_SCHEMA},
         "depended_on_by": {"type": "array", "items": _FILE_CONNECTIVITY_CELL_SCHEMA},
-        "external": {"type": "object"},
-        "stats": {"type": "object"},
+        "external": {
+            "type": "object",
+            "properties": {
+                "stdlib": {"type": "array", "items": {"type": "string"}},
+                "packages": {"type": "array", "items": {"type": "string"}},
+                "unresolved_count": {"type": "integer"},
+            },
+            "additionalProperties": True,
+        },
+        "stats": {
+            "type": "object",
+            "properties": {
+                "outgoing_files": {"type": "integer"},
+                "incoming_files": {"type": "integer"},
+                "unresolved_stubs": {"type": "integer"},
+                "artifact_generation": {"type": "integer"},
+            },
+            "additionalProperties": True,
+        },
         "meta": _META_OUTPUT_SCHEMA,
     },
     "required": ["file", "depends_on", "depended_on_by", "external", "stats", "meta"],
-}
+    "additionalProperties": True,
+})
 
 # search_entities
-SEARCH_ENTITIES_OUTPUT_SCHEMA: dict[str, Any] = {
+SEARCH_ENTITIES_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "type": "object",
     "properties": {
         "results": {"type": "array", "items": {"type": "object"}},
-        "meta": {"type": "object"},
+        "meta": {
+            "type": "object",
+            "properties": {
+                "total_matches": {"type": "integer"},
+                "returned": {"type": "integer"},
+                "artifact_generation": {"type": "integer"},
+                "unresolved_suppressed": {"type": "integer"},
+                "quarantined_suppressed": {"type": "integer"},
+                "applied_filters": {"type": "object"},
+                "pagination": _PAGINATION_SCHEMA,
+                "staleness_banner": {"type": "string"},
+                "response_truncated": {"type": "boolean"},
+            },
+            "required": ["total_matches", "returned"],
+            "additionalProperties": True,
+        },
     },
     "required": ["results", "meta"],
-}
+    "additionalProperties": True,
+})
 
 # get_delta
-GET_DELTA_OUTPUT_SCHEMA: dict[str, Any] = {
+GET_DELTA_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "type": "object",
     "properties": {
         "changes": {"type": "array", "items": {"type": "object"}},
         "delta_stats": {"type": "object"},
         "run_info": {"type": ["object", "null"]},
-        "meta": {"type": "object"},
+        "meta": {
+            "type": "object",
+            "properties": {
+                "resolved_via": {"type": "string"},
+                "pagination": _PAGINATION_SCHEMA,
+                "staleness_banner": {"type": "string"},
+                "response_truncated": {"type": "boolean"},
+            },
+            "additionalProperties": True,
+        },
     },
     "required": ["changes", "delta_stats", "run_info"],
+    "additionalProperties": True,
+})
+
+LIST_REPOS_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+    "type": "object",
+    "properties": {
+        "repos": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "path": {"type": "string"},
+                    "has_artifact": {"type": "boolean"},
+                    "entity_count": {"type": "integer"},
+                    "watch": {"type": "boolean"},
+                    "sync_state": {"type": "string"},
+                    "default": {"type": "boolean"},
+                },
+                "required": ["name", "path", "has_artifact", "entity_count", "watch", "default"],
+                "additionalProperties": True,
+            },
+        },
+        "total": {"type": "integer"},
+        "sticky_default": {"type": ["string", "null"]},
+        "resolved_via": {"type": "string"},
+    },
+    "required": ["repos", "total", "sticky_default", "resolved_via"],
+    "additionalProperties": True,
+})
+
+ADD_REPO_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+    "type": "object",
+    "properties": {
+        "name": {"type": "string"},
+        "path": {"type": "string"},
+        "watch": {"type": "boolean"},
+        "watch_mode": {"type": "string"},
+        "debounce_ms": {"type": "integer"},
+        "max_staleness_ms": {"type": ["integer", "null"]},
+        "flush_threshold": {"type": ["integer", "null"]},
+        "max_file_size_kb": {"type": ["integer", "null"]},
+        "entity_count": {"type": "integer"},
+        "has_artifact": {"type": "boolean"},
+        "sticky_default": {"type": ["string", "null"]},
+    },
+    "required": ["name", "path", "watch", "has_artifact", "entity_count"],
+    "additionalProperties": True,
+})
+
+REMOVE_REPO_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+    "type": "object",
+    "properties": {
+        "name": {"type": "string"},
+        "removed": {"type": "boolean"},
+        "sticky_default": {"type": ["string", "null"]},
+    },
+    "required": ["name", "removed", "sticky_default"],
+    "additionalProperties": True,
+})
+
+SET_DEFAULT_REPO_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+    "type": "object",
+    "properties": {
+        "name": {"type": "string"},
+        "sticky_default": {"type": ["string", "null"]},
+        "has_artifact": {"type": "boolean"},
+        "resolved_via": {"type": "string"},
+        "resolved_repo": {"type": ["string", "null"]},
+    },
+    "required": ["name", "sticky_default", "has_artifact", "resolved_via", "resolved_repo"],
+    "additionalProperties": True,
+})
+
+_COMMUNITY_SUMMARY_ROW_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "community_id": {"type": "integer"},
+        "label": {"type": ["string", "null"]},
+        "level": {"type": ["integer", "null"]},
+        "parent": {"type": ["string", "null"]},
+        "entity_count": {"type": "integer"},
+        "file_count": {"type": "integer"},
+        "dominant_dirs": {"type": "array", "items": {"type": "string"}},
+        "member_digest": {"type": "string"},
+    },
+    "required": ["community_id", "entity_count", "file_count", "member_digest"],
+    "additionalProperties": True,
 }
+
+_COMMUNITY_META_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "repo": {"type": "string"},
+        "resolved_via": {"type": "string"},
+        "total_live": {"type": "integer"},
+        "detail": {"type": "string"},
+        "section": {"type": "string"},
+        "hint": {"type": "string"},
+        "staleness_banner": {"type": "string"},
+        "response_truncated": {"type": "boolean"},
+        "pagination": _PAGINATION_SCHEMA,
+    },
+    "additionalProperties": True,
+}
+
+GET_COMMUNITIES_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+    "type": "object",
+    "properties": {
+        "communities": {"type": "array", "items": _COMMUNITY_SUMMARY_ROW_SCHEMA},
+        "cards": {"type": "array", "items": {"type": "object"}},
+        "candidates": {"type": "array", "items": {"type": "object"}},
+        "members": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "community_id": {"type": "integer"},
+                    "member_count": {"type": "integer"},
+                    "member_ids": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["community_id", "member_count", "member_ids"],
+                "additionalProperties": True,
+            },
+        },
+        "total": {"type": "integer"},
+        "truncated": {"type": "boolean"},
+        "bundle_hash": {"type": ["string", "null"]},
+        "config": {"type": "object"},
+        "candidate_counts": {"type": "object"},
+        "candidates_available": {"type": "boolean"},
+        "meta": _COMMUNITY_META_SCHEMA,
+    },
+    "required": ["meta"],
+    "additionalProperties": True,
+})
+
+_PROFILE_GROUP_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "value": {"type": "string"},
+        "count": {"type": "integer"},
+        "samples": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "entity_id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "entity_type": {"type": "string"},
+                    "file": {"type": ["string", "null"]},
+                    "start_line": {"type": ["integer", "null"]},
+                    "end_line": {"type": ["integer", "null"]},
+                    "metadata": {"type": "object"},
+                    "metadata_truncated": {"type": "array", "items": {"type": "string"}},
+                },
+                "additionalProperties": True,
+            },
+        },
+    },
+    "required": ["value", "count"],
+    "additionalProperties": True,
+}
+
+_PROFILE_SECTION_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "group_by": {"type": "string"},
+        "label": {"type": "string"},
+        "total_matched": {"type": "integer"},
+        "groups": {"type": "array", "items": _PROFILE_GROUP_SCHEMA},
+        "distinct_groups": {"type": "integer"},
+        "truncated": {"type": "boolean"},
+        "filters_applied": {"type": "object"},
+    },
+    "required": ["group_by", "total_matched", "groups", "distinct_groups", "truncated"],
+    "additionalProperties": True,
+}
+
+PROFILE_ENTITIES_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+    "type": "object",
+    "properties": {
+        "total_matched": {"type": "integer"},
+        "total_rows": {"type": "integer"},
+        "groups": {"type": "array", "items": _PROFILE_GROUP_SCHEMA},
+        "distinct_groups": {"type": "integer"},
+        "truncated": {"type": "boolean"},
+        "sections": {"type": "array", "items": _PROFILE_SECTION_SCHEMA},
+        "meta": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string"},
+                "resolved_via": {"type": "string"},
+                "group_by": {"type": ["string", "array"]},
+                "preset": {"type": ["string", "null"]},
+                "filters_applied": {"type": "object"},
+                "samples_requested": {"type": "integer"},
+                "staleness_banner": {"type": "string"},
+                "response_truncated": {"type": "boolean"},
+                "pagination": _PAGINATION_SCHEMA,
+            },
+            "additionalProperties": True,
+        },
+    },
+    "required": ["total_rows", "meta"],
+    "additionalProperties": True,
+})
+
+_REFINE_META_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "repo": {"type": "string"},
+        "resolved_via": {"type": "string"},
+        "artifact_generation": {"type": ["string", "null"]},
+        "reported_generation": {"type": ["string", "null"]},
+        "enrich_artifacts_available": {"type": "boolean"},
+        "bundle_hash": {"type": ["string", "null"]},
+        "section": {"type": "string"},
+        "aborted": {"type": "string"},
+        "staleness_banner": {"type": "string"},
+        "response_truncated": {"type": "boolean"},
+        "pagination": _PAGINATION_SCHEMA,
+    },
+    "additionalProperties": True,
+}
+
+REFINE_REPORT_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+    "type": "object",
+    "properties": {
+        "sections": {
+            "type": "object",
+            "properties": {
+                "summary": {"type": "object"},
+                "gaps": {"type": "object"},
+                "fitness": {"type": "object"},
+                "journal": {"type": "object"},
+            },
+            "additionalProperties": True,
+        },
+        "meta": _REFINE_META_SCHEMA,
+    },
+    "required": ["sections", "meta"],
+    "additionalProperties": True,
+})
+
+REFINE_TRIAL_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+    "type": "object",
+    "properties": {
+        "outcome": {"type": ["string", "null"]},
+        "attempt_id": {"type": ["string", "null"]},
+        "val_bpb_before": {"type": ["number", "null"]},
+        "val_bpb_after": {"type": ["number", "null"]},
+        "reason": {"type": ["string", "null"]},
+        "declared_target": {"type": "string"},
+        "deltas": {"type": "object"},
+        "gaps_firing": {"type": "array"},
+        "mode": {"type": "string"},
+        "flipped_files": {"type": "array", "items": {"type": "string"}},
+        "meta": _REFINE_META_SCHEMA,
+    },
+    "required": ["outcome", "meta"],
+    "additionalProperties": True,
+})
+
+REFINE_APPLY_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+    "type": "object",
+    "properties": {
+        "validation": {
+            "type": "object",
+            "properties": {
+                "validated_files": {"type": "integer"},
+                "passed": {"type": "boolean"},
+                "errors": {"type": "array"},
+                "warnings": {"type": "array"},
+            },
+            "required": ["validated_files", "passed", "errors", "warnings"],
+            "additionalProperties": True,
+        },
+        "plugins": {"type": "object"},
+        "communities": {"type": "object"},
+        "bundle_hash": {"type": ["string", "null"]},
+        "dry_run": {"type": "boolean"},
+        "meta": _REFINE_META_SCHEMA,
+    },
+    "required": ["validation", "plugins", "communities", "dry_run", "meta"],
+    "additionalProperties": True,
+})
+
+READ_ARTIFACT_TABLE_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+    "type": "object",
+    "properties": {
+        "rows": {"type": "array", "items": {"type": "object"}},
+        "total_unfiltered": {
+            "type": "integer",
+            "description": "Rows matching the predicate (or all rows when where is absent), before limit/offset.",
+        },
+        "truncated": {"type": "boolean"},
+        "columns_returned": {"type": "array", "items": {"type": "string"}},
+        "tables": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "table": {"type": "string"},
+                    "columns": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "type": {"type": "string"},
+                            },
+                            "required": ["name", "type"],
+                            "additionalProperties": True,
+                        },
+                    },
+                    "row_count": {"type": "integer"},
+                    "error": {"type": "string"},
+                    "payload_guarded": {"type": "boolean"},
+                    "note": {"type": "string"},
+                },
+                "required": ["table"],
+                "additionalProperties": True,
+            },
+        },
+        "meta": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string"},
+                "resolved_via": {"type": "string"},
+                "table": {"type": "string"},
+                "offset": {"type": "integer"},
+                "limit": {"type": "integer"},
+                "describe": {"type": "boolean"},
+                "pagination": _PAGINATION_SCHEMA,
+                "staleness_banner": {"type": "string"},
+                "response_truncated": {"type": "boolean"},
+            },
+            "additionalProperties": True,
+        },
+    },
+    "required": ["meta"],
+    "anyOf": [
+        {"required": ["rows", "total_unfiltered", "truncated", "columns_returned"]},
+        {"required": ["tables"]},
+    ],
+    "additionalProperties": True,
+})
+
+BATHO_STATUS_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+    "type": "object",
+    "properties": {
+        "repos": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "repo": {"type": "string"},
+                    "path": {"type": "string"},
+                    "has_artifact": {"type": "boolean"},
+                    "default": {"type": "boolean"},
+                    "run_count": {"type": "integer"},
+                    "latest_run_uuid": {"type": ["string", "null"]},
+                    "unindexed_files": {"type": "integer"},
+                    "dangling_edges": {
+                        "type": ["object", "null"],
+                        "properties": {
+                            "count": {"type": "integer"},
+                            "pct": {"type": "number"},
+                        },
+                        "additionalProperties": True,
+                    },
+                    "watching": {"type": "boolean"},
+                    "watch_mode": {"type": "string"},
+                    "sync_state": {"type": "string"},
+                    "pending_sync_files": {"type": "array", "items": {"type": "string"}},
+                    "oldest_pending_age_s": {"type": ["integer", "number"]},
+                    "last_flush_reason": {"type": ["string", "null"]},
+                    "vcs_op_hold": {"type": "boolean"},
+                    "last_synced": {"type": ["string", "null"]},
+                    "debounce_ms": {"type": "integer"},
+                },
+                "additionalProperties": True,
+            },
+        },
+        "total": {"type": "integer"},
+        "sticky_default": {"type": ["string", "null"]},
+        "resolved_via": {"type": "string"},
+        "artifact_schema_version": {"type": ["string", "null"]},
+        "generation": {"type": "integer"},
+        "active_tables": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "table": {"type": "string"},
+                    "rows": {"type": "integer"},
+                    "error": {"type": "string"},
+                },
+                "required": ["table"],
+                "additionalProperties": True,
+            },
+        },
+        "count_reconciliation": {
+            "type": "object",
+            "properties": {
+                "status": {"type": "string"},
+                "runs_row": {"type": ["object", "null"]},
+                "views": {"type": "object"},
+                "delta": {"type": ["object", "null"]},
+                "note": {"type": "string"},
+            },
+            "required": ["status", "runs_row", "views", "delta", "note"],
+            "additionalProperties": True,
+        },
+        "metadata_coverage": {
+            "type": "object",
+            "properties": {
+                "rows_total": {"type": "integer"},
+                "rows_scanned": {"type": "integer"},
+                "keys": {"type": "array", "items": {"type": "object"}},
+                "coverage_pct": {"type": "object"},
+                "gaps": {"type": "object"},
+            },
+            "required": ["rows_total", "rows_scanned", "keys", "coverage_pct", "gaps"],
+            "additionalProperties": True,
+        },
+        "refinement": {
+            "type": "object",
+            "properties": {
+                "enabled": {"type": "boolean"},
+                "mode": {"type": "string"},
+                "unattended_enabled": {"type": "boolean"},
+                "journal_head": {"type": "integer"},
+            },
+            "required": ["enabled", "mode", "unattended_enabled", "journal_head"],
+            "additionalProperties": True,
+        },
+        "server": {
+            "type": "object",
+            "properties": {
+                "version": {"type": "string"},
+                "tool_count": {"type": "integer"},
+                "transport": {"type": "string"},
+            },
+            "required": ["version", "tool_count", "transport"],
+            "additionalProperties": True,
+        },
+    },
+    "required": ["repos", "total", "sticky_default", "resolved_via"],
+    "additionalProperties": True,
+})
+
+BATHO_LIST_RUNS_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+    "type": "object",
+    "properties": {
+        "repo": {"type": "string"},
+        "runs": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "run_uuid": {"type": "string"},
+                    "run_type": {"type": "string"},
+                    "started_at": {"type": ["string", "null"]},
+                    "completed_at": {"type": ["string", "null"]},
+                    "git_commit": {"type": ["string", "null"]},
+                },
+                "required": ["run_uuid", "run_type"],
+                "additionalProperties": True,
+            },
+        },
+        "total_runs": {"type": "integer"},
+        "resolved_via": {"type": "string"},
+        "meta": {
+            "type": "object",
+            "properties": {
+                "pagination": _PAGINATION_SCHEMA,
+                "response_truncated": {"type": "boolean"},
+            },
+            "required": ["pagination"],
+            "additionalProperties": True,
+        },
+    },
+    "required": ["repo", "runs", "total_runs", "resolved_via", "meta"],
+    "additionalProperties": True,
+})
+
+_HISTORY_META_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "resolved_via": {"type": "string"},
+        "pagination": _PAGINATION_SCHEMA,
+        "staleness_banner": {"type": "string"},
+        "response_truncated": {"type": "boolean"},
+    },
+    "required": ["resolved_via"],
+    "additionalProperties": True,
+}
+
+BATHO_HISTORY_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+    "type": "object",
+    "properties": {
+        "run_id": {"type": "string"},
+        "entity_id": {"type": "string"},
+        "file_path": {"type": "string"},
+        "changes": {"type": "array", "items": {"type": "object"}},
+        "history": {"type": "array", "items": {"type": "object"}},
+        "meta": _HISTORY_META_SCHEMA,
+    },
+    "required": ["meta"],
+    "anyOf": [
+        {"required": ["run_id", "changes"]},
+        {"required": ["entity_id", "history"]},
+        {"required": ["file_path", "changes"]},
+    ],
+    "additionalProperties": True,
+})
+
+BATHO_BUILD_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+    "type": "object",
+    "properties": {
+        "success": {"type": "boolean"},
+        "repo": {"type": "string"},
+        "run_id": {"type": "string"},
+        "entity_count": {"type": "integer"},
+        "relationship_count": {"type": "integer"},
+        "file_count": {"type": "integer"},
+        "duration_ms": {"type": ["integer", "number"]},
+        "warnings": {"type": "array"},
+    },
+    "required": ["success"],
+    "additionalProperties": True,
+})
+
+BATHO_PATCH_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+    "type": "object",
+    "properties": {
+        "success": {"type": "boolean"},
+        "repo": {"type": "string"},
+        "run_id": {"type": "string"},
+        "changes_applied": {"type": "integer"},
+        "added": {"type": "integer"},
+        "modified": {"type": "integer"},
+        "deleted": {"type": "integer"},
+        "nodes_added": {"type": "integer"},
+        "nodes_removed": {"type": "integer"},
+        "nodes_modified": {"type": "integer"},
+        "nodes_renamed": {"type": "integer"},
+        "duration_ms": {"type": ["integer", "number"]},
+    },
+    "required": ["success", "repo", "run_id"],
+    "additionalProperties": True,
+})
+
+BATHO_EXPORT_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+    "type": "object",
+    "properties": {
+        "success": {"type": "boolean"},
+        "output_path": {"type": ["string", "null"]},
+        "file_size": {"type": "integer"},
+        "tokens": {"type": "integer"},
+        "data": {"type": "object"},
+        "result": {"type": "object"},
+    },
+    "required": ["success"],
+    "additionalProperties": True,
+})
+
+BATHO_GC_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+    "type": "object",
+    "properties": {
+        "success": {"type": "boolean"},
+        "subcommand": {"type": "string"},
+        "result": {"type": "object"},
+    },
+    "required": ["success", "subcommand", "result"],
+    "additionalProperties": True,
+})
+
+BATHO_FIX_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+    "type": "object",
+    "properties": {
+        "success": {"type": "boolean"},
+        "repo": {"type": "string"},
+        "issues_found": {"type": "integer"},
+        "repaired": {"type": "integer"},
+        "repairs_attempted": {"type": "integer"},
+        "checks_passed": {"type": "integer"},
+        "checks_failed": {"type": "integer"},
+        "checks_fixed": {"type": "integer"},
+        "checks_skipped": {"type": "integer"},
+        "repairs_count": {"type": "integer"},
+        "dry_run": {"type": "boolean"},
+    },
+    "required": ["success", "repo"],
+    "additionalProperties": True,
+})
+
+BATHO_LOAD_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+    "type": "object",
+    "properties": {
+        "success": {"type": "boolean"},
+        "repo": {"type": "string"},
+        "generation": {"type": "integer"},
+        "tables_loaded": {"type": "integer"},
+    },
+    "required": ["success", "repo", "generation", "tables_loaded"],
+    "additionalProperties": True,
+})
 
 # Toolsets (mcp.toolsets in batho.yaml) — config-gated groups that resolve
 # to disabled/enabled tool sets. Default behavior is unchanged when the
@@ -286,6 +1945,7 @@ TOOLSETS: dict[str, set[str]] = {
         "batho_build", "batho_patch", "batho_export",
         "batho_gc", "batho_fix", "batho_load",
     },
+    "session": {"batho_session", "batho_session_status"},
 }
 
 # Secure-by-default disabled set (Tier-3 admin subset).
@@ -611,6 +2271,12 @@ def _resolve_repo_target(
             f"Repo '{repo}' is not registered in the MCP registry. "
             f"Available: {[e.name for e in registry.list_all()] if registry else 'no registry'}"
         )
+    session_target = get_active_session_repo()
+    if session_target is not None and registry:
+        session_repo, _has_artifact = session_target
+        entry = registry.get(session_repo)
+        if entry is not None and RepoRegistry.has_artifact(entry):
+            return session_repo, "session"
     if registry:
         entry, via = registry.resolve_default()
         if entry is not None:
@@ -807,6 +2473,34 @@ def _resolve_entity_id(name_or_id: str, reader: BathoBundleReader) -> str | list
     ]
 
 
+def _confine_decisions_path(root: Path, decisions_path: str) -> Path:
+    from batho.modules.agent_layer import decisions_dir
+
+    root_resolved = root.resolve()
+    lexical_allowed = decisions_dir(root)
+    allowed_dir = lexical_allowed.resolve()
+    try:
+        allowed_dir.relative_to(root_resolved)
+    except ValueError as exc:
+        raise PathSecurityError(
+            "decisions_path must be inside .batho/agent/decisions/"
+        ) from exc
+    try:
+        canonical = _canonicalize_untrusted_path(decisions_path, allow_absolute=True)
+        candidate = Path(canonical)
+        if not candidate.is_absolute():
+            candidate = root_resolved / candidate
+        resolved = candidate.resolve()
+        resolved.relative_to(allowed_dir)
+        if resolved == allowed_dir:
+            raise ValueError("decisions_path must name a file, not the directory")
+    except (PathSecurityError, ValueError) as exc:
+        raise PathSecurityError(
+            "decisions_path must be inside .batho/agent/decisions/"
+        ) from exc
+    return resolved
+
+
 def register_tools(
     app: FastMCP,
     default_root: str | None = None,
@@ -814,13 +2508,20 @@ def register_tools(
     watcher: BathoWatcherEngine | None = None,
     disabled_tools: set[str] | None = None,
     enabled_tools: set[str] | None = None,
-) -> None:
+    limits: McpLimitsConfig | dict[str, Any] | None = None,
+    sessions_config: Any = None,
+    session_service: Any = None,
+) -> SessionSurface:
     """Register all Batho MCP tools on the FastMCP app.
 
-    All 20 tools are registered via decorators, then disabled tools are removed
-    from the app's tool registry so they disappear from ``tools/list``. This
-    matches Sourcegraph's ``mcp.tools.disabled`` semantics and keeps the agent's
-    tool surface focused on retrieval + diagnostics by default.
+    All 29 tools (27 legacy + 2 session tools) are registered via decorators,
+    then disabled tools are removed from the app's tool registry so they
+    disappear from ``tools/list``. Of the 29, 25 are exposed by default (the 4
+    administrative tools batho_build, batho_export, batho_load, batho_gc are
+    disabled). With ``mcp.sessions.enabled=false`` only the legacy 27 tools are
+    registered (23 exposed). This matches Sourcegraph's ``mcp.tools.disabled``
+    semantics and keeps the agent's tool surface focused on retrieval +
+    diagnostics by default.
 
     Args:
         app: FastMCP application to register tools on.
@@ -832,9 +2533,48 @@ def register_tools(
             (batho_build, batho_export, batho_load, batho_gc).
         enabled_tools: optional allowlist. If set, ONLY tools in this set are
             registered (disabled_tools is ignored). None = no allowlist filtering.
+        limits: Optional payload/filter caps (McpLimitsConfig or dict); None
+            uses the config defaults.
+        sessions_config: Optional McpSessionsConfig or dict; when sessions are
+            enabled and no session_service is supplied, a SessionService is
+            constructed from this config (root = default_root).
+        session_service: Optional pre-constructed SessionService; when its
+            config has enabled=false no session tools are registered.
     """
     global _pool
     _pool = _ReaderPool(registry=registry)
+    status_server_state: dict[str, Any] = {"tool_count": 0, "transport": "stdio"}
+    limits_obj = _coerce_limits(limits)
+    session_bindings = SessionBindingStore()
+
+    from batho.core.config.models import McpSessionsConfig
+
+    sessions_cfg_obj: McpSessionsConfig | None
+    if isinstance(sessions_config, dict):
+        sessions_cfg_obj = McpSessionsConfig(**sessions_config)
+    elif isinstance(sessions_config, McpSessionsConfig):
+        sessions_cfg_obj = sessions_config
+    else:
+        sessions_cfg_obj = None
+
+    session_service_obj: Any = None
+    if session_service is not None:
+        svc_config = getattr(session_service, "config", None)
+        if isinstance(svc_config, McpSessionsConfig):
+            sessions_cfg_obj = svc_config
+        if bool(getattr(session_service, "enabled", True)):
+            session_service_obj = session_service
+            if sessions_cfg_obj is None:
+                sessions_cfg_obj = svc_config
+    else:
+        if sessions_cfg_obj is None:
+            sessions_cfg_obj = McpSessionsConfig()
+        if sessions_cfg_obj.enabled:
+            from batho.mcp.sessions import SessionService
+
+            session_service_obj = SessionService(
+                config=sessions_cfg_obj, root=default_root
+            )
 
     # Secure-by-default: if caller did not specify a filter, disable the
     # expensive/administrative Tier-3 tools so the agent surface stays
@@ -843,8 +2583,9 @@ def register_tools(
         disabled_tools = set(DEFAULT_DISABLED_TOOLS)
     disabled_tools = disabled_tools or set()
 
-    # All 26 tool names — used to compute the removal set when an allowlist
-    # is specified (remove everything NOT in the allowlist).
+    # All 29 tool names (27 legacy + 2 session tools) — used to compute the
+    # removal set when an allowlist is specified (remove everything NOT in
+    # the allowlist).
     _ALL_TOOL_NAMES = {
         "list_repos", "add_repo", "remove_repo", "set_default_repo",
         "graph_overview", "graph_query", "get_entity", "trace_path",
@@ -854,6 +2595,7 @@ def register_tools(
         "batho_status", "batho_list_runs", "batho_history",
         "batho_build", "batho_patch", "batho_export",
         "batho_gc", "batho_fix", "batho_load",
+        "batho_session", "batho_session_status",
     }
 
     def _tools_to_remove() -> set[str]:
@@ -881,7 +2623,12 @@ def register_tools(
     # Existing Tools (v1)
     # -------------------------------------------------------------------
 
-    @app.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True))
+    @app.tool(
+        title="List Repos",
+        output_schema=LIST_REPOS_OUTPUT_SCHEMA,
+        meta=_tool_meta("registry", True),
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
+    )
     def list_repos() -> ToolResult:
         """List all registered repositories in the Batho MCP registry.
 
@@ -932,7 +2679,12 @@ def register_tools(
         }
         return ToolResult(content=[TextContent(type="text", text="\n".join(lines))], structured_content=structured)
 
-    @app.tool(annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True))
+    @app.tool(
+        title="Add Repo",
+        output_schema=ADD_REPO_OUTPUT_SCHEMA,
+        meta=_tool_meta("registry", False),
+        annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True),
+    )
     def add_repo(
         name: str,
         path: str,
@@ -1016,7 +2768,12 @@ def register_tools(
         }
         return ToolResult(content=[TextContent(type="text", text=markdown)], structured_content=structured)
 
-    @app.tool(annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True))
+    @app.tool(
+        title="Remove Repo",
+        output_schema=REMOVE_REPO_OUTPUT_SCHEMA,
+        meta=_tool_meta("registry", False),
+        annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True),
+    )
     def remove_repo(name: str) -> ToolResult:
         """Remove a repository from the Batho MCP registry.
 
@@ -1046,7 +2803,12 @@ def register_tools(
         structured = {"name": name, "removed": True, "sticky_default": sticky_default}
         return ToolResult(content=[TextContent(type="text", text=markdown)], structured_content=structured)
 
-    @app.tool(annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=False, idempotentHint=True))
+    @app.tool(
+        title="Set Default Repo",
+        output_schema=SET_DEFAULT_REPO_OUTPUT_SCHEMA,
+        meta=_tool_meta("registry", False),
+        annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=False, idempotentHint=True),
+    )
     def set_default_repo(name: str) -> ToolResult:
         """Register the sticky default repo used when a tool call omits `repo`.
 
@@ -1092,7 +2854,9 @@ def register_tools(
         return ToolResult(content=[TextContent(type="text", text=markdown)], structured_content=structured)
 
     @app.tool(
+        title="Graph Overview",
         output_schema=OVERVIEW_OUTPUT_SCHEMA,
+        meta=_tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def graph_overview(
@@ -1312,7 +3076,9 @@ def register_tools(
         return _inject_banner(res, repo_name)
 
     @app.tool(
+        title="Graph Query",
         output_schema=GRAPH_OUTPUT_SCHEMA,
+        meta=_tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def graph_query(
@@ -1331,6 +3097,10 @@ def register_tools(
         max_tokens: int = 25000,
         include_unresolved: bool = False,
         include_quarantined: bool = False,
+        include_metadata: bool = False,
+        metadata_keys: list[str] | None = None,
+        metadata_filters: list[dict[str, Any]] | None = None,
+        fields: list[str] | None = None,
     ) -> ToolResult:
         """Query the code graph with optional filters. Returns paginated nodes and edges.
 
@@ -1371,7 +3141,31 @@ def register_tools(
                 Default False: stubs are quarantined so node lists show resolved entities only.
             include_quarantined: If True, include plugin-flagged entities
                 (metadata bsg.noise / bsg.quarantined) in node results. Default False.
+            include_metadata: If True, include persisted entity metadata (bsg.* keys, etc.)
+                in each node's `metadata` field. Default False (metadata: {}).
+            metadata_keys: Optional subset of metadata keys to include (used with
+                include_metadata=True). Keys are sorted in the output.
+            metadata_filters: Optional list of {key, op, value} predicates over
+                persisted entity metadata (agent_views.metadata_json). ops:
+                eq | neq | exists | missing | in | not_in | contains |
+                contains_any | contains_all. Filters are ANDed and applied
+                before pagination.
+            fields: Optional projection of node fields (e.g. ["id","name","file",
+                "metadata.bsg.category"]). Only requested node fields are emitted.
+                Allowed fields: id, type, name, file, start_line, end_line,
+                signature, is_exported, fqn, parent_id, start_byte, end_byte,
+                metadata, metadata_truncated, or metadata.<key>.
         """
+        try:
+            metadata_keys = validate_metadata_keys(metadata_keys)
+            metadata_filters = validate_metadata_filters(
+                metadata_filters, max_filters=limits_obj.max_filter_list
+            )
+            projection, eff_include_metadata, eff_metadata_keys = _resolve_field_projection(
+                fields, include_metadata, metadata_keys
+            )
+        except (ValueError, MetadataFilterError) as e:
+            return _err(str(e), error_type=CLIENT_ERROR, hint="Check metadata_keys/metadata_filters/fields format; allowed ops: eq, neq, exists, missing, in, not_in, contains, contains_any, contains_all; allowed fields: id, type, name, file, start_line, end_line, signature, is_exported, fqn, parent_id, start_byte, end_byte, metadata, metadata_truncated or metadata.<key>.")
         role_mask, validation_err = _validate_rel_filters(symbol_roles, confidence_threshold, relation_direction)
         if validation_err is not None:
             return validation_err
@@ -1451,6 +3245,9 @@ def register_tools(
                         )
                     )
                 )
+
+        if metadata_filters:
+            table = _filter_table_by_metadata(table, metadata_filters)
 
         total_nodes = table.num_rows
         rows = table.slice(offset, limit).to_pylist()
@@ -1595,6 +3392,8 @@ def register_tools(
             applied_filters["include_unresolved"] = True
         if include_quarantined:
             applied_filters["include_quarantined"] = True
+        if metadata_filters:
+            applied_filters["metadata_filters"] = metadata_filters
 
         markdown, structured = build_dual_output(
             rows, rels_rows, file_paths,
@@ -1604,8 +3403,18 @@ def register_tools(
             artifact_generation=gen,
             applied_filters=applied_filters or None,
             resolver=get_resolver(reader),
+            include_metadata=eff_include_metadata,
+            metadata_keys=eff_metadata_keys,
+            max_metadata_value_chars=limits_obj.max_metadata_value_chars,
+            projection=projection,
         )
         structured.setdefault("meta", {})["resolved_via"] = resolved_via
+        structured["meta"]["pagination"] = _pagination_block(
+            limit=limit,
+            offset=offset,
+            total=total_nodes,
+            returned=len(structured.get("graph", {}).get("nodes", [])),
+        )
         # Report quarantine suppression the way search_entities does — nothing
         # in the output otherwise states how many nodes were hidden.
         if unresolved_suppressed or quarantined_suppressed:
@@ -1628,7 +3437,9 @@ def register_tools(
         return _inject_banner(res, repo_name, file_path=file_path)
 
     @app.tool(
+        title="Get Entity",
         output_schema=GRAPH_OUTPUT_SCHEMA,
+        meta=_tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def get_entity(
@@ -1636,6 +3447,10 @@ def register_tools(
         repo: str | None = None,
         include_source: bool = False,
         response_format: str = "detailed",
+        include_metadata: bool = False,
+        metadata_keys: list[str] | None = None,
+        max_source_chars: int = 4000,
+        fields: list[str] | None = None,
     ) -> ToolResult:
         """Get detailed information about a single entity, including relationships and optionally source code.
 
@@ -1650,7 +3465,29 @@ def register_tools(
             repo: Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status).
             include_source: If True, includes source code from storage_views. Default: False.
             response_format: 'detailed' (default), 'concise'.
+            include_metadata: If True, include persisted entity metadata (bsg.* keys, etc.)
+                in the node's `metadata` field. Default False (metadata: {}).
+            metadata_keys: Optional subset of metadata keys to include (with include_metadata=True).
+            max_source_chars: Maximum characters of source content to return when
+                include_source=True (default 4000; capped at 100000).
+            fields: Optional projection of node fields (e.g. ["id","name","file",
+                "metadata.bsg.category"]). Only requested node fields are emitted.
+                Allowed fields: id, type, name, file, start_line, end_line,
+                signature, is_exported, fqn, parent_id, start_byte, end_byte,
+                metadata, metadata_truncated, source, or metadata.<key>.
         """
+        try:
+            metadata_keys = validate_metadata_keys(metadata_keys)
+            projection, eff_include_metadata, eff_metadata_keys = _resolve_field_projection(
+                fields, include_metadata, metadata_keys
+            )
+        except (ValueError, MetadataFilterError) as e:
+            return _err(str(e), error_type=CLIENT_ERROR, hint="metadata_keys must be a list of strings; fields must be valid node fields or metadata.<key>.")
+        if isinstance(max_source_chars, bool) or not isinstance(max_source_chars, int) or max_source_chars < 0:
+            return _err("max_source_chars must be a non-negative integer.",
+                        error_type=CLIENT_ERROR,
+                        hint=f"Use e.g. max_source_chars=4000 (max {limits_obj.max_source_chars}).")
+        max_source_chars = min(max_source_chars, limits_obj.max_source_chars)
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
@@ -1740,6 +3577,12 @@ def register_tools(
             total_nodes=1, total_edges=len(rels_rows),
             artifact_generation=gen,
             resolver=get_resolver(reader),
+            include_metadata=eff_include_metadata,
+            metadata_keys=eff_metadata_keys,
+            max_metadata_value_chars=limits_obj.max_metadata_value_chars,
+            include_source=include_source,
+            max_source_chars=max_source_chars,
+            projection=projection,
         )
         structured.setdefault("meta", {})["resolved_via"] = resolved_via
         if stub_refs_merged:
@@ -1749,7 +3592,9 @@ def register_tools(
         return _inject_banner(res, repo_name, file_path=entity_fp)
 
     @app.tool(
+        title="Trace Path",
         output_schema=TRACE_PATH_OUTPUT_SCHEMA,
+        meta=_tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     async def trace_path(
@@ -1762,6 +3607,9 @@ def register_tools(
         confidence_threshold: float | None = None,
         relation_direction: str = "outgoing",
         response_format: str = "concise",
+        include_metadata: bool = False,
+        metadata_keys: list[str] | None = None,
+        fields: list[str] | None = None,
         ctx: Context | None = None,
     ) -> ToolResult:
         """Find the shortest dependency path between two entities in the code graph using BFS.
@@ -1802,7 +3650,19 @@ def register_tools(
                 'incoming': follow edges where entity is the target (reverse BFS, target→source).
                 'both': follow edges in either direction.
             response_format: 'concise' (default), 'detailed'.
+            include_metadata: If True, include persisted entity metadata on path nodes. Default False.
+            metadata_keys: Optional subset of metadata keys to include (with include_metadata=True).
+            fields: Optional projection of path-node fields (e.g. ["id","name",
+                "metadata.bsg.category"]); structural entity_id/relation_type/direction
+                are always retained.
         """
+        try:
+            metadata_keys = validate_metadata_keys(metadata_keys)
+            projection, eff_include_metadata, eff_metadata_keys = _resolve_field_projection(
+                fields, include_metadata, metadata_keys
+            )
+        except (ValueError, MetadataFilterError) as e:
+            return _err(str(e), error_type=CLIENT_ERROR, hint="metadata_keys must be a list of strings; fields must be valid node fields or metadata.<key>.")
         role_mask, validation_err = _validate_rel_filters(symbol_roles, confidence_threshold, relation_direction)
         if validation_err is not None:
             return validation_err
@@ -2021,9 +3881,12 @@ def register_tools(
                          error_type=CLIENT_ERROR, retryable=True, hint="Try increasing max_depth, or verify both entity_ids using search_entities.")
 
         name_by_id: dict[str, str] = {}
+        row_by_id: dict[str, dict] = {}
         if agent_table.num_rows > 0:
             for row in agent_table.to_pylist():
-                name_by_id[row.get("entity_id", "")] = row.get("name", "")
+                rid = row.get("entity_id", "")
+                name_by_id[rid] = row.get("name", "")
+                row_by_id[rid] = row
 
         # Render path with per-hop direction indicators.
         # 'forward' (→) = source→target edge, 'reverse' (←) = target→source edge.
@@ -2036,6 +3899,15 @@ def register_tools(
                 lines.append(f"  ← [{rt}] {name}")
             else:
                 lines.append(f"  → [{rt}] {name}")
+            if eff_include_metadata:
+                meta_line = metadata_line_for_row(
+                    row_by_id.get(eid, {}),
+                    include_metadata=True,
+                    metadata_keys=eff_metadata_keys,
+                    max_metadata_value_chars=limits_obj.max_metadata_value_chars,
+                )
+                if meta_line:
+                    lines.append(f"    {meta_line}")
         lines.append(f"\nDepth: {len(path) - 1} hops")
 
         trace_applied_filters: dict = {}
@@ -2059,16 +3931,28 @@ def register_tools(
         if non_traversable_types:
             edge_priority_meta["non_traversable_requested"] = non_traversable_types
 
+        path_entries: list[dict[str, Any]] = []
+        for i, (eid, rt, direction) in enumerate(path):
+            entry: dict[str, Any] = {
+                "entity_id": eid,
+                "relation_type": rt,
+                "name": name_by_id.get(eid, eid),
+            }
+            if i > 0 and direction:
+                entry["direction"] = direction
+            if eff_include_metadata:
+                meta, truncated = project_metadata(
+                    row_by_id.get(eid, {}).get("metadata_json"),
+                    include_metadata=True,
+                    metadata_keys=eff_metadata_keys,
+                    max_metadata_value_chars=limits_obj.max_metadata_value_chars,
+                )
+                entry["metadata"] = meta
+                if truncated:
+                    entry["metadata_truncated"] = truncated
+            path_entries.append(_project_path_entry(entry, projection))
         structured = {
-            "path": [
-                {
-                    "entity_id": eid,
-                    "relation_type": rt,
-                    "name": name_by_id.get(eid, eid),
-                    **({"direction": direction} if i > 0 and direction else {}),
-                }
-                for i, (eid, rt, direction) in enumerate(path)
-            ],
+            "path": path_entries,
             "depth": len(path) - 1,
             "meta": {
                 "artifact_generation": _manifest_gen(reader),
@@ -2081,7 +3965,9 @@ def register_tools(
         return _inject_banner(res, repo_name)
 
     @app.tool(
-        output_schema=GRAPH_OUTPUT_SCHEMA,
+        title="Get File Graph",
+        output_schema=FILE_GRAPH_OUTPUT_SCHEMA,
+        meta=_tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def get_file_graph(
@@ -2090,6 +3976,9 @@ def register_tools(
         include_cross_file_refs: bool = True,
         response_format: str = "concise",
         max_tokens: int = 25000,
+        include_metadata: bool = False,
+        metadata_keys: list[str] | None = None,
+        fields: list[str] | None = None,
     ) -> ToolResult:
         """Get all entities and relationships within a single file.
 
@@ -2105,7 +3994,19 @@ def register_tools(
             include_cross_file_refs: If True (default), includes stub entities from cross-file references.
             response_format: 'concise' (default), 'detailed'.
             max_tokens: Maximum tokens for content field. Default: 25000.
+            include_metadata: If True, include persisted entity metadata (bsg.* keys, etc.)
+                in node `metadata` fields. Default False (metadata: {}).
+            metadata_keys: Optional subset of metadata keys to include (with include_metadata=True).
+            fields: Optional projection of node fields (e.g. ["id","name","file",
+                "metadata.bsg.category"]). Only requested node fields are emitted.
         """
+        try:
+            metadata_keys = validate_metadata_keys(metadata_keys)
+            projection, eff_include_metadata, eff_metadata_keys = _resolve_field_projection(
+                fields, include_metadata, metadata_keys
+            )
+        except (ValueError, MetadataFilterError) as e:
+            return _err(str(e), error_type=CLIENT_ERROR, hint="metadata_keys must be a list of strings; fields must be valid node fields or metadata.<key>.")
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
@@ -2193,6 +4094,10 @@ def register_tools(
             total_nodes=len(agent_rows), total_edges=len(rels_rows),
             artifact_generation=gen,
             resolver=resolver,
+            include_metadata=eff_include_metadata,
+            metadata_keys=eff_metadata_keys,
+            max_metadata_value_chars=limits_obj.max_metadata_value_chars,
+            projection=projection,
         )
         structured.setdefault("meta", {})["resolved_via"] = resolved_via
         structured["file_dependencies"] = file_dependencies
@@ -2200,7 +4105,9 @@ def register_tools(
         return _inject_banner(res, repo_name, file_path=norm_fp)
 
     @app.tool(
+        title="File Connectivity",
         output_schema=FILE_CONNECTIVITY_OUTPUT_SCHEMA,
+        meta=_tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def file_connectivity(
@@ -2356,7 +4263,9 @@ def register_tools(
         return _inject_banner(res, repo_name, file_path=norm_fp)
 
     @app.tool(
+        title="Search Entities",
         output_schema=SEARCH_ENTITIES_OUTPUT_SCHEMA,
+        meta=_tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def search_entities(
@@ -2369,6 +4278,10 @@ def register_tools(
         response_format: str = "concise",
         include_unresolved: bool = False,
         include_quarantined: bool = False,
+        include_metadata: bool = False,
+        metadata_keys: list[str] | None = None,
+        metadata_filters: list[dict[str, Any]] | None = None,
+        fields: list[str] | None = None,
     ) -> ToolResult:
         """Search for entities by name using substring regex match.
 
@@ -2410,7 +4323,28 @@ def register_tools(
             include_quarantined: If True, also return plugin-flagged entities
                 (metadata bsg.noise / bsg.quarantined). Default False:
                 flagged entities are suppressed so real code ranks first.
+            include_metadata: If True, include persisted entity metadata (bsg.* keys, etc.)
+                in each result's `metadata` field. Default False (no metadata key).
+            metadata_keys: Optional subset of metadata keys to include (with include_metadata=True).
+            metadata_filters: Optional list of {key, op, value} predicates over
+                persisted entity metadata (agent_views.metadata_json). ops:
+                eq | neq | exists | missing | in | not_in | contains |
+                contains_any | contains_all. Filters are ANDed and applied
+                before ranking/limit and total_matches.
+            fields: Optional projection of result node fields (e.g. ["id","name",
+                "metadata.bsg.category"]). Only requested node fields are emitted
+                (score remains alongside the projected node).
         """
+        try:
+            metadata_keys = validate_metadata_keys(metadata_keys)
+            metadata_filters = validate_metadata_filters(
+                metadata_filters, max_filters=limits_obj.max_filter_list
+            )
+            projection, eff_include_metadata, eff_metadata_keys = _resolve_field_projection(
+                fields, include_metadata, metadata_keys
+            )
+        except (ValueError, MetadataFilterError) as e:
+            return _err(str(e), error_type=CLIENT_ERROR, hint="Check metadata_keys/metadata_filters/fields format; allowed ops: eq, neq, exists, missing, in, not_in, contains, contains_any, contains_all; allowed fields: id, type, name, file, start_line, end_line, signature, is_exported, fqn, parent_id, start_byte, end_byte, metadata, metadata_truncated or metadata.<key>.")
         role_mask, validation_err = _validate_rel_filters(symbol_roles, None, "both")
         if validation_err is not None:
             return validation_err
@@ -2499,6 +4433,9 @@ def register_tools(
                     )
                 )
 
+        if metadata_filters:
+            table = _filter_table_by_metadata(table, metadata_filters)
+
         total = table.num_rows
 
         file_paths = _file_paths_map(reader)
@@ -2523,6 +4460,15 @@ def register_tools(
             if sl:
                 lr = f"L{sl}" if not el or el == sl else f"L{sl}-{el}"
             lines.append(f"- {name} [{etype}] {fp}:{lr} — `{eid}`")
+            if eff_include_metadata:
+                meta_line = metadata_line_for_row(
+                    row,
+                    include_metadata=True,
+                    metadata_keys=eff_metadata_keys,
+                    max_metadata_value_chars=limits_obj.max_metadata_value_chars,
+                )
+                if meta_line:
+                    lines.append(f"  {meta_line}")
         if unresolved_suppressed:
             lines.append(
                 f"- … {unresolved_suppressed} unresolved reference(s) suppressed "
@@ -2547,16 +4493,33 @@ def register_tools(
             applied_filters["include_unresolved"] = True
         if include_quarantined:
             applied_filters["include_quarantined"] = True
+        if metadata_filters:
+            applied_filters["metadata_filters"] = metadata_filters
 
         structured = {
             "results": [
                 {
-                    **build_node_dict_simple(r, file_paths),
+                    **project_node(
+                        build_node_dict_simple(
+                            r, file_paths,
+                            include_metadata=eff_include_metadata,
+                            metadata_keys=eff_metadata_keys,
+                            max_metadata_value_chars=limits_obj.max_metadata_value_chars,
+                        ),
+                        projection,
+                    ),
                     "score": score_by_id.get(r.get("entity_id", ""), 0),
                 }
                 for r in rows
             ],
-            "meta": {"total_matches": total, "returned": len(rows), "artifact_generation": gen},
+            "meta": {
+                "total_matches": total,
+                "returned": len(rows),
+                "artifact_generation": gen,
+                "pagination": _pagination_block(
+                    limit=limit, offset=0, total=total, returned=len(rows)
+                ),
+            },
         }
         if unresolved_suppressed:
             structured["meta"]["unresolved_suppressed"] = unresolved_suppressed
@@ -2571,7 +4534,12 @@ def register_tools(
     # Refinement-loop tools (SPEC: docs-local/tasks/task-11, task-12)
     # -------------------------------------------------------------------
 
-    @app.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True))
+    @app.tool(
+        title="Get Communities",
+        output_schema=GET_COMMUNITIES_OUTPUT_SCHEMA,
+        meta=_tool_meta("refinement", True),
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
+    )
     def get_communities(
         repo: str | None = None,
         detail: str = "summary",
@@ -2754,7 +4722,16 @@ def register_tools(
                 "config": config_echo,
                 "candidate_counts": candidate_counts,
                 "candidates_available": candidate_files is not None,
-                "meta": {**meta_block, "section": "summary"},
+                "meta": {
+                    **meta_block,
+                    "section": "summary",
+                    "pagination": _pagination_block(
+                        limit=len(summary_rows),
+                        offset=0,
+                        total=len(summary_rows),
+                        returned=len(summary_rows),
+                    ),
+                },
             }
             lines = [f"## Communities — {repo_name}", ""]
             for r in summary_rows[:12]:
@@ -2790,23 +4767,43 @@ def register_tools(
                         "member_digest": compute_member_digest(r.get("member_entity_ids") or []),
                         "derived": True,
                     })
+            matched_total = len(selected)
             selected, truncated = _tok_guard(selected)
             structured = {
                 "cards": selected,
-                "total": len(selected),
+                "total": matched_total,
                 "truncated": truncated,
-                "meta": {**meta_block, "section": "cards"},
+                "meta": {
+                    **meta_block,
+                    "section": "cards",
+                    "pagination": _pagination_block(
+                        limit=len(selected) if truncated else matched_total,
+                        offset=0,
+                        total=matched_total,
+                        returned=len(selected),
+                    ),
+                },
             }
             res = ToolResult(content=[TextContent(type="text", text=f"## Community cards — {len(selected)} (truncated: {truncated})")], structured_content=structured)
             return _inject_banner(res, repo_name)
 
         if detail == "candidates":
             candidate_files = _bundle_file("candidates.jsonl")
+            candidate_count = len(candidate_files or [])
             structured = {
                 "candidates": candidate_files or [],
-                "total": len(candidate_files or []),
+                "total": candidate_count,
                 "candidates_available": candidate_files is not None,
-                "meta": {**meta_block, "section": "candidates"},
+                "meta": {
+                    **meta_block,
+                    "section": "candidates",
+                    "pagination": _pagination_block(
+                        limit=candidate_count,
+                        offset=0,
+                        total=candidate_count,
+                        returned=candidate_count,
+                    ),
+                },
             }
             note = "" if candidate_files is not None else "\n\nReview bundle not found — run a lifecycle command (build/patch/apply) to regenerate."
             res = ToolResult(
@@ -2824,7 +4821,8 @@ def register_tools(
         truncated = False
         budget = max(1000, max_tokens)
         used = 0
-        for cid in sorted(set(int(c) for c in community_ids)):
+        requested_ids = sorted(set(int(c) for c in community_ids))
+        for cid in requested_ids:
             ids = list(by_id[cid].get("member_entity_ids") or [])
             item = {"community_id": cid, "member_count": len(ids), "member_ids": ids}
             cost = estimate_tokens(json.dumps(item, default=str))
@@ -2833,11 +4831,21 @@ def register_tools(
                 break
             member_rows.append(item)
             used += cost
+        member_total = len(requested_ids)
         structured = {
             "members": member_rows,
-            "total": len(member_rows),
+            "total": member_total,
             "truncated": truncated,
-            "meta": {**meta_block, "section": "members"},
+            "meta": {
+                **meta_block,
+                "section": "members",
+                "pagination": _pagination_block(
+                    limit=len(member_rows) if truncated else member_total,
+                    offset=0,
+                    total=member_total,
+                    returned=len(member_rows),
+                ),
+            },
         }
         hint = "Narrow community_ids to fit the token budget." if truncated else None
         res = ToolResult(content=[TextContent(type="text", text=f"## Community members — {len(member_rows)} communities (truncated: {truncated})")], structured_content=structured)
@@ -2846,7 +4854,12 @@ def register_tools(
                 res.structured_content.setdefault("meta", {})["hint"] = hint
         return _inject_banner(res, repo_name)
 
-    @app.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True))
+    @app.tool(
+        title="Profile Entities",
+        output_schema=PROFILE_ENTITIES_OUTPUT_SCHEMA,
+        meta=_tool_meta("refinement", True),
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
+    )
     def profile_entities(
         repo: str | None = None,
         entity_types: list[str] | None = None,
@@ -2857,6 +4870,8 @@ def register_tools(
         top_n: int = 30,
         include_quarantined: bool = False,
         preset: str | None = None,
+        samples: int = 0,
+        sample_metadata_keys: list[str] | None = None,
     ) -> ToolResult:
         """Analyze entity populations with engine-owned filter semantics: counts grouped by name, name suffix, directory, type, or metadata key — or a decision preset that returns the standard tables in one call.
 
@@ -2888,12 +4903,22 @@ def register_tools(
             entity_types: Filter to entity types (e.g. ["EXTERNAL_SYMBOL"]).
             file_patterns: Glob filters on the repo-relative file path (e.g. "batho/install/**").
             name_globs: Glob filters on the entity name, case-insensitive, with ** directory-style variants (e.g. "*.mkdir").
-            metadata_filters: List of {key, op, value} predicates over entity metadata. op: eq | neq | exists | missing | in | not_in. eq is fail-closed on a missing key; missing matches key absence.
+            metadata_filters: List of {key, op, value} predicates over entity metadata. op: eq | neq | exists | missing | in | not_in | contains | contains_any | contains_all. eq is fail-closed on a missing key; missing matches key absence; contains/contains_any/contains_all are list-aware (and substring for strings).
             group_by: Grouping key or list of up to 6 keys: name | name_last_segment | dir (top-level) | parent_dir | type | file | metadata:<key>.
             top_n: Maximum groups returned per section (default 30).
             include_quarantined: Include bsg.noise/bsg.quarantined entities (default excluded).
             preset: Decision preset returning the standard tables in one call: stub_disposition | domain_coverage | noise_paths | category_coverage. Mutually exclusive with the raw filter parameters.
+            samples: Attach up to N deterministic sample entity rows to each returned group (0..25; default 0 = no samples). Samples are the first N entities by ascending entity_id within each group.
+            sample_metadata_keys: Optional metadata keys to include in each sample row's `metadata` object (only used when samples > 0).
         """
+        if isinstance(samples, bool) or not isinstance(samples, int) or samples < 0 or samples > 25:
+            return _err("samples must be an integer between 0 and 25.",
+                        error_type=CLIENT_ERROR,
+                        hint="Use samples=3 (default 0 = no samples).")
+        try:
+            sample_metadata_keys = validate_metadata_keys(sample_metadata_keys)
+        except ValueError as e:
+            return _err(str(e), error_type=CLIENT_ERROR, hint="sample_metadata_keys must be a list of strings.")
         valid_groups = ("name", "name_last_segment", "dir", "parent_dir", "type", "file")
 
         def _bad_group_key(k: Any) -> bool:
@@ -2943,15 +4968,18 @@ def register_tools(
                     error_type=CLIENT_ERROR,
                     hint="Pass either a preset OR raw filter parameters — not both.",
                 )
-        ops_allowed = {"eq", "neq", "exists", "missing", "in", "not_in"}
-        for mf in metadata_filters or []:
-            if not isinstance(mf, dict) or "key" not in mf or mf.get("op") not in ops_allowed:
-                return _err(
-                    f"Invalid metadata filter: {mf!r}.",
-                    error_type=CLIENT_ERROR,
-                    hint="Each filter needs {key, op, value} with op in "
-                         f"{sorted(ops_allowed)} (value required except for exists/missing).",
-                )
+        try:
+            metadata_filters = validate_metadata_filters(
+                metadata_filters, max_filters=limits_obj.max_filter_list
+            )
+        except (ValueError, MetadataFilterError) as e:
+            return _err(
+                f"Invalid metadata filter: {e}.",
+                error_type=CLIENT_ERROR,
+                hint="Each filter needs {key, op, value} with op in "
+                     "['contains', 'contains_all', 'contains_any', 'eq', 'exists', "
+                     "'in', 'missing', 'neq', 'not_in'] (value required except for exists/missing).",
+            )
 
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
@@ -2987,28 +5015,6 @@ def register_tools(
 
         import fnmatch as _fnmatch
         quarantined_ids = set() if include_quarantined else _quarantined_entity_ids(table)
-
-        # Metadata predicates (fail-closed eq on missing key; missing = absent).
-        def _meta_ok(md: dict[str, Any], mf: dict[str, Any]) -> bool:
-            key, op = str(mf["key"]), str(mf["op"])
-            value = mf.get("value")
-            present = key in md
-            actual = md.get(key)
-            if op == "missing":
-                return not present
-            if op == "exists":
-                return present
-            if not present:
-                return False
-            if op == "eq":
-                return actual == value
-            if op == "neq":
-                return actual != value
-            if op == "in":
-                return actual in (value or [])
-            if op == "not_in":
-                return actual not in (value or [])
-            return False
 
         # One parameterized walk + one grouping helper serve the single-call,
         # multi-group_by, and preset shapes with identical engine semantics.
@@ -3048,51 +5054,100 @@ def register_tools(
                         md = json.loads(raw_md)
                     except (ValueError, TypeError):
                         md = {}
-                survivors_full.append((r["entity_id"], name, int(r.get("file_id", -1)), rel_path, md))
+                survivors_full.append((
+                    r["entity_id"], name, int(r.get("file_id", -1)), rel_path, md,
+                    str(r.get("entity_type") or "(unknown)"),
+                    r.get("start_line"), r.get("end_line"),
+                ))
             filtered_full = [
                 t for t in survivors_full
-                if all(_meta_ok(t[4], mf) for mf in (mfilters or []))
+                if metadata_matches(t[4], mfilters or [])
             ]
             return filtered_full, type_by_id
 
-        def _counts(filtered_full, gkey, type_by_id, cap):
-            def _group_key(name: str, rel: str | None, md: dict[str, Any]) -> str:
-                if gkey == "name":
-                    return name
-                if gkey == "name_last_segment":
-                    return name.rsplit(".", 1)[-1] if "." in name else name
-                if gkey == "dir":
-                    rel_norm = (rel or "").replace("\\", "/")
-                    return rel_norm.split("/")[0] if rel_norm else "(no file)"
-                if gkey == "parent_dir":
-                    rel_norm = (rel or "").replace("\\", "/")
-                    return rel_norm.rsplit("/", 1)[0] if "/" in rel_norm else "(root)"
-                if gkey == "file":
-                    return rel or "(no file)"
-                if gkey.startswith("metadata:"):
-                    key = gkey.split(":", 1)[1]
-                    return "(missing)" if key not in md else str(md.get(key))
-                return "(unknown)"
+        def _group_key_for(gkey: str, name: str, rel: str | None, md: dict[str, Any]) -> str:
+            if gkey == "name":
+                return name
+            if gkey == "name_last_segment":
+                return name.rsplit(".", 1)[-1] if "." in name else name
+            if gkey == "dir":
+                rel_norm = (rel or "").replace("\\", "/")
+                return rel_norm.split("/")[0] if rel_norm else "(no file)"
+            if gkey == "parent_dir":
+                rel_norm = (rel or "").replace("\\", "/")
+                return rel_norm.rsplit("/", 1)[0] if "/" in rel_norm else "(root)"
+            if gkey == "file":
+                return rel or "(no file)"
+            if gkey.startswith("metadata:"):
+                key = gkey.split(":", 1)[1]
+                return "(missing)" if key not in md else str(md.get(key))
+            return "(unknown)"
 
+        def _counts(filtered_full, gkey, type_by_id, cap):
             groups: dict[str, int] = {}
-            for eid, name, fid, rel, md in filtered_full:
+            for t in filtered_full:
+                eid, name, fid, rel, md = t[0], t[1], t[2], t[3], t[4]
                 if gkey == "type":
                     key = type_by_id.get(eid, "(unknown)")
                 else:
-                    key = _group_key(name, rel, md)
+                    key = _group_key_for(gkey, name, rel, md)
                 groups[key] = groups.get(key, 0) + 1
             ordered = sorted(groups.items(), key=lambda kv: (-kv[1], kv[0]))
             truncated = len(ordered) > max(1, cap)
             ordered = ordered[:max(1, cap)]
             return len(filtered_full), ordered, len(groups), truncated
 
+        def _samples_for_groups(filtered_full, gkey, type_by_id):
+            """Return {group_value: [sample rows]} (first N by entity_id asc)."""
+            if samples <= 0:
+                return {}
+            buckets: dict[str, list[tuple]] = {}
+            for t in filtered_full:
+                eid, name, rel, md = t[0], t[1], t[3], t[4]
+                key = type_by_id.get(eid, "(unknown)") if gkey == "type" else _group_key_for(gkey, name, rel, md)
+                buckets.setdefault(key, []).append(t)
+            result: dict[str, list[dict[str, Any]]] = {}
+            for key, rows in buckets.items():
+                rows_sorted = sorted(rows, key=lambda t: t[0])
+                sample_rows: list[dict[str, Any]] = []
+                for t in rows_sorted[:samples]:
+                    eid, name, rel, md = t[0], t[1], t[3], t[4]
+                    sample: dict[str, Any] = {
+                        "entity_id": eid,
+                        "name": name,
+                        "entity_type": t[5],
+                        "file": rel,
+                        "start_line": t[6],
+                        "end_line": t[7],
+                    }
+                    if sample_metadata_keys is not None:
+                        meta, truncated = project_metadata(
+                            md,
+                            include_metadata=True,
+                            metadata_keys=sample_metadata_keys,
+                            max_metadata_value_chars=limits_obj.max_metadata_value_chars,
+                        )
+                        sample["metadata"] = meta
+                        if truncated:
+                            sample["metadata_truncated"] = truncated
+                    sample_rows.append(sample)
+                result[key] = sample_rows
+            return result
+
         def _section(label, gkey, filtered_full, type_by_id, cap, filters_desc):
             total_matched, ordered, distinct, truncated = _counts(
                 filtered_full, gkey, type_by_id, cap)
+            sample_map = _samples_for_groups(filtered_full, gkey, type_by_id) if samples > 0 else {}
+            groups_out: list[dict[str, Any]] = []
+            for v, c in ordered:
+                group_entry: dict[str, Any] = {"value": v, "count": c}
+                if samples > 0:
+                    group_entry["samples"] = sample_map.get(v, [])
+                groups_out.append(group_entry)
             out: dict[str, Any] = {
                 "group_by": gkey,
                 "total_matched": total_matched,
-                "groups": [{"value": v, "count": c} for v, c in ordered],
+                "groups": groups_out,
                 "distinct_groups": distinct,
                 "truncated": truncated,
             }
@@ -3164,7 +5219,12 @@ def register_tools(
             structured = {
                 "sections": sections,
                 "total_rows": total_rows,
-                "meta": {"repo": repo_name, "resolved_via": resolved_via, "preset": preset},
+                "meta": {
+                    "repo": repo_name,
+                    "resolved_via": resolved_via,
+                    "preset": preset,
+                    **({"samples_requested": samples} if samples > 0 else {}),
+                },
             }
             sec_lines = []
             for s in sections:
@@ -3208,6 +5268,7 @@ def register_tools(
                         "metadata_filters": metadata_filters,
                         "include_quarantined": include_quarantined,
                     },
+                    **({"samples_requested": samples} if samples > 0 else {}),
                 },
             }
             sec_lines = [
@@ -3229,10 +5290,20 @@ def register_tools(
         total_matched, ordered, distinct_groups, truncated = _counts(
             filtered_full, group_keys[0], type_by_id, top_n)
 
+        single_groups: list[dict[str, Any]] = []
+        single_sample_map = (
+            _samples_for_groups(filtered_full, group_keys[0], type_by_id)
+            if samples > 0 else {}
+        )
+        for v, c in ordered:
+            group_entry: dict[str, Any] = {"value": v, "count": c}
+            if samples > 0:
+                group_entry["samples"] = single_sample_map.get(v, [])
+            single_groups.append(group_entry)
         structured = {
             "total_matched": total_matched,
             "total_rows": total_rows,
-            "groups": [{"value": v, "count": c} for v, c in ordered],
+            "groups": single_groups,
             "distinct_groups": distinct_groups,
             "truncated": truncated,
             "meta": {
@@ -3246,6 +5317,7 @@ def register_tools(
                     "metadata_filters": metadata_filters,
                     "include_quarantined": include_quarantined,
                 },
+                **({"samples_requested": samples} if samples > 0 else {}),
             },
         }
         # Text shows what top_n asked for (capped at 30 text lines for
@@ -3267,7 +5339,12 @@ def register_tools(
         )
         return _inject_banner(res, repo_name)
 
-    @app.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True))
+    @app.tool(
+        title="Refine Report",
+        output_schema=REFINE_REPORT_OUTPUT_SCHEMA,
+        meta=_tool_meta("refinement", True),
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
+    )
     def refine_report(repo: str | None = None, section: str = "summary") -> ToolResult:
         """Get the refinement-loop state for a repo: score, gaps, rule fitness, journal.
 
@@ -3613,7 +5690,9 @@ def register_tools(
         return _inject_banner(res, repo_name)
 
     @app.tool(
+        title="Get Delta",
         output_schema=GET_DELTA_OUTPUT_SCHEMA,
+        meta=_tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def get_delta(
@@ -3661,10 +5740,24 @@ def register_tools(
         markdown = format_delta_markdown(changes, delta_stats, run_info, response_format)
         structured = build_delta_structured(changes, delta_stats, run_info)
         structured.setdefault("meta", {})["resolved_via"] = resolved_via
+        _delta_total = delta_stats.get("_total_changes", len(changes))
+        _delta_offset = delta_stats.get("_offset", offset)
+        _delta_limit = delta_stats.get("_limit", limit)
+        structured["meta"]["pagination"] = _pagination_block(
+            limit=_delta_limit if isinstance(_delta_limit, int) else limit,
+            offset=_delta_offset if isinstance(_delta_offset, int) else offset,
+            total=_delta_total if isinstance(_delta_total, int) else len(changes),
+            returned=len(changes),
+        )
         res = ToolResult(content=[TextContent(type="text", text=markdown)], structured_content=structured)
         return _inject_banner(res, repo_name, file_path=file_path)
 
-    @app.tool(annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True, idempotentHint=False))
+    @app.tool(
+        title="Refine Trial",
+        output_schema=REFINE_TRIAL_OUTPUT_SCHEMA,
+        meta=_tool_meta("refinement", False),
+        annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True, idempotentHint=False),
+    )
     def refine_trial(
         repo: str | None = None,
         mode: str = "shadow",
@@ -3772,7 +5865,12 @@ def register_tools(
         res = ToolResult(content=[TextContent(type="text", text="\n".join(lines))], structured_content=structured)
         return _inject_banner(res, repo_name)
 
-    @app.tool(annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True, idempotentHint=True))
+    @app.tool(
+        title="Refine Apply",
+        output_schema=REFINE_APPLY_OUTPUT_SCHEMA,
+        meta=_tool_meta("refinement", False),
+        annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True, idempotentHint=True),
+    )
     def refine_apply(
         repo: str | None = None,
         dry_run: bool = False,
@@ -3822,6 +5920,17 @@ def register_tools(
             if artifact_err:
                 return _err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
         root = Path(entry.path).resolve() if entry else Path(repo_name).resolve()
+        confined_decisions_path: Path | None = None
+        if decisions_path:
+            try:
+                confined_decisions_path = _confine_decisions_path(root, decisions_path)
+            except PathSecurityError:
+                return _err(
+                    "decisions_path must be inside .batho/agent/decisions/",
+                    error_type=CLIENT_ERROR,
+                    retryable=False,
+                    hint="Pass a path under <repo>/.batho/agent/decisions/ (for example, decisions.json) or omit decisions_path to use the default.",
+                )
 
         validation_report: dict[str, Any] = {
             "validated_files": 0, "passed": True, "errors": [], "warnings": [],
@@ -4066,7 +6175,11 @@ def register_tools(
             from batho.cli.communities import run_communities_apply
             from batho.modules.agent_layer import decisions_dir
             from batho.modules.agent_layer.decision_fragments import collect_fragments
-            dp = Path(decisions_path).resolve() if decisions_path else decisions_dir(root) / "decisions.json"
+            dp = (
+                confined_decisions_path
+                if confined_decisions_path is not None
+                else decisions_dir(root) / "decisions.json"
+            )
             # Task 25: fragments alone are apply-worthy (fragment-only applies).
             if dp.exists() or collect_fragments(root):
                 ca = run_communities_apply(
@@ -4153,7 +6266,12 @@ def register_tools(
             )
         return _inject_banner(res, repo_name)
 
-    @app.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True))
+    @app.tool(
+        title="Read Artifact Table",
+        output_schema=READ_ARTIFACT_TABLE_OUTPUT_SCHEMA,
+        meta=_tool_meta("refinement", True),
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
+    )
     def read_artifact_table(
         repo: str | None = None,
         table: str = "agent_views",
@@ -4245,7 +6363,17 @@ def register_tools(
                 sections.append(section)
             structured = {
                 "tables": sections,
-                "meta": {"repo": repo_name, "resolved_via": resolved_via, "describe": True},
+                "meta": {
+                    "repo": repo_name,
+                    "resolved_via": resolved_via,
+                    "describe": True,
+                    "pagination": _pagination_block(
+                        limit=len(sections),
+                        offset=0,
+                        total=len(sections),
+                        returned=len(sections),
+                    ),
+                },
             }
             lines = []
             for s in sections:
@@ -4265,9 +6393,24 @@ def register_tools(
 
         src = reader._get_table(table)
         if src.num_rows == 0:
+            empty_limit = max(1, min(int(limit), 1000))
+            empty_offset = max(0, int(offset))
             structured = {
                 "rows": [], "total_unfiltered": 0, "truncated": False,
-                "columns_returned": [], "meta": {"repo": repo_name, "resolved_via": resolved_via, "table": table},
+                "columns_returned": [],
+                "meta": {
+                    "repo": repo_name,
+                    "resolved_via": resolved_via,
+                    "table": table,
+                    "offset": empty_offset,
+                    "limit": empty_limit,
+                    "pagination": _pagination_block(
+                        limit=empty_limit,
+                        offset=empty_offset,
+                        total=0,
+                        returned=0,
+                    ),
+                },
             }
             res = ToolResult(content=[TextContent(type="text", text=f"## {table} — empty")], structured_content=structured)
             return _inject_banner(res, repo_name)
@@ -4343,7 +6486,6 @@ def register_tools(
         limit_clamped = max(1, min(int(limit), 1000))
         offset_clamped = max(0, int(offset))
         window = filtered.slice(offset_clamped, limit_clamped)
-        truncated = (offset_clamped + limit_clamped) < total_unfiltered
 
         # Projection. run_artifacts payload columns are opt-in only — the
         # default view is metadata (run_uuid, created_at), never the blobs.
@@ -4369,6 +6511,13 @@ def register_tools(
                 parsed.append(r)
             rows = parsed
 
+        pagination = _pagination_block(
+            limit=limit_clamped,
+            offset=offset_clamped,
+            total=total_unfiltered,
+            returned=len(rows),
+        )
+        truncated = pagination["truncated"]
         structured = {
             "rows": rows,
             "total_unfiltered": total_unfiltered,
@@ -4380,6 +6529,7 @@ def register_tools(
                 "table": table,
                 "offset": offset_clamped,
                 "limit": limit_clamped,
+                "pagination": pagination,
             },
         }
         # Task: rows must be VISIBLE in text — a header-only text payload
@@ -4414,7 +6564,12 @@ def register_tools(
     # Phase 1 New Tools
     # -------------------------------------------------------------------
 
-    @app.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True))
+    @app.tool(
+        title="Batho Status",
+        output_schema=BATHO_STATUS_OUTPUT_SCHEMA,
+        meta=_tool_meta("diagnostics", True),
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
+    )
     def batho_status(repo: str | None = None) -> ToolResult:
         """Show artifact and watcher status for one or all repos.
 
@@ -4449,7 +6604,21 @@ def register_tools(
         results = []
         lines = ["## Batho System Status", ""]
 
+        primary_entry = None
+        if repo:
+            primary_entry = entries[0]
+        elif resolved_default is not None:
+            primary_entry = next(
+                (e for e in entries if e.name == resolved_default.name), None
+            )
+        if primary_entry is None:
+            primary_entry = next(
+                (e for e in entries if RepoRegistry.has_artifact(e)), entries[0]
+            )
+        health_reader: BathoBundleReader | None = None
+
         for entry in entries:
+            is_primary = entry is primary_entry
             has_art = RepoRegistry.has_artifact(entry)
             run_count = 0
             latest_run_uuid = None
@@ -4458,6 +6627,8 @@ def register_tools(
             if has_art:
                 try:
                     r = _pool.get_by_repo(entry.name) if registry and registry.get(entry.name) else _pool.get_by_root(entry.path)
+                    if is_primary:
+                        health_reader = r
                     runs = r.get_all_runs()
                     run_count = len(runs)
                     if runs:
@@ -4534,15 +6705,47 @@ def register_tools(
                 "debounce_ms": entry.debounce_ms,
             })
 
+        if health_reader is None and primary_entry is not None and RepoRegistry.has_artifact(primary_entry):
+            try:
+                health_reader = (
+                    _pool.get_by_repo(primary_entry.name)
+                    if registry and registry.get(primary_entry.name)
+                    else _pool.get_by_root(primary_entry.path)
+                )
+            except Exception:
+                health_reader = None
+
+        health_root = primary_entry.path if primary_entry is not None else None
+        identity = status_artifact_identity(health_reader)
+        coverage = status_metadata_coverage(health_reader, root=health_root)
+        reconciliation = status_reconcile_counts(health_reader)
+        from batho import __version__ as batho_version
+        server_block = status_server_status(
+            batho_version,
+            status_server_state.get("tool_count", 0),
+            status_server_state.get("transport", "stdio"),
+        )
         structured = {
             "repos": results,
             "total": len(results),
             "sticky_default": sticky_default,
             "resolved_via": resolved_via,
+            "artifact_schema_version": identity["artifact_schema_version"],
+            "generation": identity["generation"],
+            "active_tables": status_active_tables(health_reader),
+            "count_reconciliation": reconciliation,
+            "metadata_coverage": coverage,
+            "refinement": status_refinement_status(health_root),
+            "server": server_block,
         }
         return ToolResult(content=[TextContent(type="text", text="\n".join(lines).strip())], structured_content=structured)
 
-    @app.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True))
+    @app.tool(
+        title="Batho List Runs",
+        output_schema=BATHO_LIST_RUNS_OUTPUT_SCHEMA,
+        meta=_tool_meta("diagnostics", True),
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
+    )
     def batho_list_runs(
         repo: str | None = None,
         limit: int = 20,
@@ -4590,7 +6793,20 @@ def register_tools(
                 "git_commit": commit,
             })
 
-        structured = {"repo": repo_name, "runs": structured_runs, "total_runs": len(runs), "resolved_via": resolved_via}
+        structured = {
+            "repo": repo_name,
+            "runs": structured_runs,
+            "total_runs": len(runs),
+            "resolved_via": resolved_via,
+            "meta": {
+                "pagination": _pagination_block(
+                    limit=limit,
+                    offset=0,
+                    total=len(runs),
+                    returned=len(structured_runs),
+                ),
+            },
+        }
         return ToolResult(content=[TextContent(type="text", text="\n".join(lines))], structured_content=structured)
 
     # -------------------------------------------------------------------
@@ -4598,7 +6814,12 @@ def register_tools(
     # -------------------------------------------------------------------
 
 
-    @app.tool(annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=True, destructiveHint=True))
+    @app.tool(
+        title="Batho Build",
+        output_schema=BATHO_BUILD_OUTPUT_SCHEMA,
+        meta=_tool_meta("admin", False),
+        annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=True, destructiveHint=True),
+    )
     async def batho_build(
         repo: str | None = None,
         full: bool = False,
@@ -4672,7 +6893,12 @@ def register_tools(
             LOGGER.error("batho_build_failed", repo=repo_name, error=str(exc))
             return _err(f"Build failed: {exc}", error_type=EXTERNAL_ERROR, hint="Check permissions and repository integrity.")
 
-    @app.tool(annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=True, destructiveHint=True, idempotentHint=True))
+    @app.tool(
+        title="Batho Patch",
+        output_schema=BATHO_PATCH_OUTPUT_SCHEMA,
+        meta=_tool_meta("admin", False),
+        annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=True, destructiveHint=True, idempotentHint=True),
+    )
     async def batho_patch(
         repo: str | None = None,
         max_file_size_kb: int | None = None,
@@ -4765,7 +6991,12 @@ def register_tools(
 
     VALID_EXPORT_VIEWS = {"storage", "agent", "overview", "files", "symbols", "dependencies", "delta", "rel"}
 
-    @app.tool(annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=True, destructiveHint=True))
+    @app.tool(
+        title="Batho Export",
+        output_schema=BATHO_EXPORT_OUTPUT_SCHEMA,
+        meta=_tool_meta("admin", False),
+        annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=True, destructiveHint=True),
+    )
     async def batho_export(
         repo: str | None = None,
         view: str = "storage",
@@ -4865,7 +7096,12 @@ def register_tools(
             LOGGER.error("batho_export_failed", repo=repo_name, error=str(exc))
             return _err(f"Export failed: {exc}", error_type=EXTERNAL_ERROR, hint="Check logs for details and retry.")
 
-    @app.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True))
+    @app.tool(
+        title="Batho History",
+        output_schema=BATHO_HISTORY_OUTPUT_SCHEMA,
+        meta=_tool_meta("diagnostics", True),
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
+    )
     def batho_history(
         repo: str | None = None,
         run_id: str | None = None,
@@ -4958,10 +7194,27 @@ def register_tools(
                     lines.append(f"- [{item.get('change_kind')}] **{item.get('entity_name')}** [{item.get('entity_type')}] (`{item.get('base_run_uuid')}` → `{item.get('run_uuid')}`)")
             structured = {"file_path": norm_fp, "changes": results}
 
-        structured["meta"] = {"resolved_via": resolved_via}
+        history_items = structured.get("changes")
+        if history_items is None:
+            history_items = structured.get("history", [])
+        history_total = len(history_items)
+        structured["meta"] = {
+            "resolved_via": resolved_via,
+            "pagination": _pagination_block(
+                limit=history_total,
+                offset=0,
+                total=history_total,
+                returned=history_total,
+            ),
+        }
         return ToolResult(content=[TextContent(type="text", text="\n".join(lines))], structured_content=structured)
 
-    @app.tool(annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True))
+    @app.tool(
+        title="Batho GC",
+        output_schema=BATHO_GC_OUTPUT_SCHEMA,
+        meta=_tool_meta("admin", False),
+        annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True),
+    )
     async def batho_gc(
         repo: str | None = None,
         subcommand: str = "status",
@@ -5018,7 +7271,12 @@ def register_tools(
             LOGGER.error("batho_gc_failed", repo=repo_name, error=str(exc))
             return _err(f"GC failed: {exc}", error_type=EXTERNAL_ERROR, hint="Check logs for details and retry.")
 
-    @app.tool(annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True))
+    @app.tool(
+        title="Batho Fix",
+        output_schema=BATHO_FIX_OUTPUT_SCHEMA,
+        meta=_tool_meta("admin", False),
+        annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True),
+    )
     async def batho_fix(
         repo: str | None = None,
         deep: bool = False,
@@ -5113,7 +7371,12 @@ def register_tools(
             LOGGER.error("batho_fix_failed", repo=repo_name, error=str(exc))
             return _err(f"Fix failed: {exc}", error_type=EXTERNAL_ERROR, hint="Check logs for details and retry.")
 
-    @app.tool(annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True))
+    @app.tool(
+        title="Batho Load",
+        output_schema=BATHO_LOAD_OUTPUT_SCHEMA,
+        meta=_tool_meta("admin", False),
+        annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True),
+    )
     async def batho_load(
         artifact_path: str,
         repo: str | None = None,
@@ -5178,6 +7441,18 @@ def register_tools(
             LOGGER.error("batho_load_failed", repo=repo_name, error=str(exc))
             return _err(f"Load failed: {exc}", error_type=EXTERNAL_ERROR)
 
+    if session_service_obj is not None:
+        from batho.mcp.session_tools import register_session_tools
+
+        register_session_tools(
+            app,
+            session_service_obj,
+            registry=registry,
+            default_root=default_root,
+            config=sessions_cfg_obj,
+            bindings=session_bindings,
+        )
+
     # -------------------------------------------------------------------
     # Post-registration: remove disabled tools from the app so they
     # disappear from tools/list. This is done AFTER all decorators have
@@ -5192,10 +7467,45 @@ def register_tools(
             # Tool may not exist if it was never registered; safe to skip.
             pass
 
+    try:
+        status_server_state["tool_count"] = sum(
+            1 for component in app.local_provider._components.values()
+            if isinstance(component, Tool)
+        )
+    except Exception:
+        status_server_state["tool_count"] = len(
+            _ALL_TOOL_NAMES - _tools_to_remove()
+        )
 
-def build_node_dict_simple(row: dict, file_paths: dict[int, str]) -> dict:
+    if session_service_obj is not None:
+        app.add_middleware(
+            _SessionMiddleware(
+                session_service_obj,
+                registry=registry,
+                default_root=default_root,
+                bindings=session_bindings,
+            )
+        )
+    app.add_middleware(_SecurityLimitsMiddleware(limits_obj))
+    return SessionSurface(
+        service=session_service_obj,
+        config=sessions_cfg_obj,
+        bindings=session_bindings,
+        registry=registry,
+        default_root=default_root,
+    )
 
-    return {
+
+def build_node_dict_simple(
+    row: dict,
+    file_paths: dict[int, str],
+    *,
+    include_metadata: bool = False,
+    metadata_keys: list[str] | None = None,
+    max_metadata_value_chars: int = DEFAULT_MAX_METADATA_VALUE_CHARS,
+) -> dict:
+
+    node = {
         "id": row.get("entity_id", ""),
         "name": row.get("name", ""),
         "type": row.get("entity_type", ""),
@@ -5203,3 +7513,14 @@ def build_node_dict_simple(row: dict, file_paths: dict[int, str]) -> dict:
         "start_line": row.get("start_line"),
         "end_line": row.get("end_line"),
     }
+    if include_metadata:
+        meta, truncated = project_metadata(
+            row.get("metadata_json"),
+            include_metadata=True,
+            metadata_keys=metadata_keys,
+            max_metadata_value_chars=max_metadata_value_chars,
+        )
+        node["metadata"] = meta
+        if truncated:
+            node["metadata_truncated"] = truncated
+    return node

@@ -531,6 +531,29 @@ def get_config_with_root(root_dir: Path, auto_create: bool = False) -> dict[str,
     if env_mcp_tools_enabled is not None:
         _safe_set_nested(base_cfg, ["mcp", "tools", "enabled"], env_mcp_tools_enabled)
 
+    # MCP session overrides
+    _safe_set_nested(
+        base_cfg,
+        ["mcp", "sessions", "enabled"],
+        _env_bool(
+            "BATHO_MCP_SESSIONS_ENABLED",
+            _safe_get_nested(base_cfg, ["mcp", "sessions", "enabled"], True),
+        ),
+    )
+    env_mcp_sessions_store = _env("BATHO_MCP_SESSIONS_STORE")
+    if env_mcp_sessions_store is not None:
+        _safe_set_nested(
+            base_cfg, ["mcp", "sessions", "store_path"], env_mcp_sessions_store
+        )
+    _safe_set_nested(
+        base_cfg,
+        ["mcp", "sessions", "auto_resume"],
+        _env_bool(
+            "BATHO_MCP_SESSIONS_AUTO_RESUME",
+            _safe_get_nested(base_cfg, ["mcp", "sessions", "auto_resume"], True),
+        ),
+    )
+
     # BSG overrides
     _safe_set_nested(
         base_cfg,

@@ -1,0 +1,179 @@
+{
+  "args": {
+    "repo": "sample"
+  },
+  "schema": "batho.mcp-legacy-output.v1",
+  "structured_content": {
+    "active_tables": [
+      {
+        "rows": 3615,
+        "table": "agent_views"
+      },
+      {
+        "rows": 4,
+        "table": "communities"
+      },
+      {
+        "rows": 4,
+        "table": "file_tracking"
+      },
+      {
+        "rows": 15,
+        "table": "rels_views"
+      },
+      {
+        "rows": 1,
+        "table": "run_artifacts"
+      },
+      {
+        "rows": 1,
+        "table": "runs"
+      },
+      {
+        "rows": 3619,
+        "table": "storage_views"
+      }
+    ],
+    "artifact_schema_version": "batho-bundle.v1",
+    "count_reconciliation": {
+      "delta": {
+        "entities": 0,
+        "files": 0,
+        "relationships": -4
+      },
+      "note": "latest completed run <RUN_ID> differs from active views (entities +0, relationships -4, files +0); post-run enrichment or stale run counts — delta reported, not zeroed",
+      "runs_row": {
+        "entity_count": 3615,
+        "file_count": 4,
+        "rel_count": 19,
+        "run_uuid": "<RUN_ID>"
+      },
+      "status": "drift",
+      "views": {
+        "agent_views": 3615,
+        "file_tracking": 4,
+        "rels_views": 15
+      }
+    },
+    "generation": 5,
+    "metadata_coverage": {
+      "coverage_pct": {
+        "bsg.category": 0.5,
+        "bsg.domain": 0.0,
+        "bsg.generated": 0.0,
+        "bsg.index_id": 0.3,
+        "bsg.language": 0.4,
+        "bsg.noise": 0.0,
+        "bsg.quarantined": 0.0,
+        "bsg.rules": 0.5,
+        "bsg.scope_tier": 0.5,
+        "bsg.service_tag": 0.0,
+        "bsg.usn": 0.9
+      },
+      "gaps": {
+        "missing_category": 3598,
+        "missing_domain": 3615,
+        "pending_stubs": 1,
+        "unquarantined_noise": 0
+      },
+      "keys": [
+        {
+          "count": 17,
+          "coverage_pct": 0.5,
+          "key": "bsg.category"
+        },
+        {
+          "count": 0,
+          "coverage_pct": 0.0,
+          "key": "bsg.domain"
+        },
+        {
+          "count": 0,
+          "coverage_pct": 0.0,
+          "key": "bsg.generated"
+        },
+        {
+          "count": 11,
+          "coverage_pct": 0.3,
+          "key": "bsg.index_id"
+        },
+        {
+          "count": 14,
+          "coverage_pct": 0.4,
+          "key": "bsg.language"
+        },
+        {
+          "count": 0,
+          "coverage_pct": 0.0,
+          "key": "bsg.noise"
+        },
+        {
+          "count": 0,
+          "coverage_pct": 0.0,
+          "key": "bsg.quarantined"
+        },
+        {
+          "count": 17,
+          "coverage_pct": 0.5,
+          "key": "bsg.rules"
+        },
+        {
+          "count": 17,
+          "coverage_pct": 0.5,
+          "key": "bsg.scope_tier"
+        },
+        {
+          "count": 0,
+          "coverage_pct": 0.0,
+          "key": "bsg.service_tag"
+        },
+        {
+          "count": 34,
+          "coverage_pct": 0.9,
+          "key": "bsg.usn"
+        }
+      ],
+      "rows_scanned": 3615,
+      "rows_total": 3615
+    },
+    "refinement": {
+      "enabled": true,
+      "journal_head": 0,
+      "mode": "shadow",
+      "unattended_enabled": false
+    },
+    "repos": [
+      {
+        "dangling_edges": {
+          "count": 1,
+          "pct": 6.7
+        },
+        "debounce_ms": 2000,
+        "default": true,
+        "has_artifact": true,
+        "last_flush_reason": null,
+        "last_synced": null,
+        "latest_run_uuid": "<RUN_ID>",
+        "oldest_pending_age_s": 0,
+        "path": "<ROOT>",
+        "pending_sync_files": [],
+        "repo": "sample",
+        "run_count": 1,
+        "sync_state": "idle",
+        "unindexed_files": 0,
+        "vcs_op_hold": false,
+        "watch_mode": "auto",
+        "watching": false
+      }
+    ],
+    "resolved_via": "sole_artifact",
+    "server": {
+      "tool_count": 27,
+      "transport": "stdio",
+      "version": "2.0.1"
+    },
+    "sticky_default": null,
+    "total": 1
+  },
+  "tool": "batho_status"
+}

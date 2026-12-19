@@ -42,6 +42,25 @@ def register_mcp_parser(subparsers: argparse._SubParsersAction) -> None:
             "Overrides the mcp.tools.disabled list from batho.yaml."
         ),
     )
+    parser.add_argument(
+        "--session-store",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Override the session store path (mcp.sessions.store_path in "
+            "batho.yaml). Relative paths must resolve inside .batho/agent/ "
+            "under --root; absolute paths are allowed."
+        ),
+    )
+    parser.add_argument(
+        "--no-session-auto-resume",
+        action="store_true",
+        default=False,
+        help=(
+            "Disable stdio session auto-resume for this server process "
+            "(sets mcp.sessions.auto_resume=false)."
+        ),
+    )
     parser.set_defaults(func=cmd_mcp)
 
 
@@ -68,6 +87,38 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     if disabled is not None:
         disabled -= set(args.enable_tool)
 
+    session_store = getattr(args, "session_store", None)
+    no_session_auto_resume = bool(
+        getattr(args, "no_session_auto_resume", False)
+    )
+    raw_sessions = mcp_cfg.get("sessions") if isinstance(mcp_cfg, dict) else None
+    sessions_payload = (
+        dict(raw_sessions) if isinstance(raw_sessions, dict) else {}
+    )
+    if session_store is not None:
+        import sys
+
+        from batho.mcp.sessions import SessionConfigError, resolve_store_path
+
+        store_text = str(session_store).strip()
+        if not store_text:
+            print("error: --session-store path must not be empty", file=sys.stderr)
+            return 2
+        try:
+            resolve_store_path(store_text, root_resolved)
+        except SessionConfigError as exc:
+            print(f"error: invalid --session-store path: {exc}", file=sys.stderr)
+            return 2
+        sessions_payload["store_path"] = store_text
+    if no_session_auto_resume:
+        sessions_payload["auto_resume"] = False
+
+    sessions_config = None
+    if sessions_payload:
+        from batho.core.config.models import McpSessionsConfig
+
+        sessions_config = McpSessionsConfig(**sessions_payload)
+
     # Fail-open skill-pack sync: missing or version-drifted pack is
     # installed/refreshed before the server starts. Any failure degrades to a
     # single warning — sync must never prevent `batho mcp` from starting.
@@ -80,5 +131,10 @@ def cmd_mcp(args: argparse.Namespace) -> int:
 
         get_logger(__name__).warning("skill_pack_sync_failed", error=str(exc))
 
-    run_server(root=root_resolved, watch=not args.no_watch, disabled_tools=disabled)
+    run_server(
+        root=root_resolved,
+        watch=not args.no_watch,
+        disabled_tools=disabled,
+        sessions_config=sessions_config,
+    )
     return 0

@@ -1,0 +1,64 @@
+{
+  "args": {
+    "repo": "sample"
+  },
+  "schema": "batho.mcp-legacy-output.v1",
+  "structured_content": {
+    "meta": {
+      "artifact_generation": "<RUN_ID>",
+      "bundle_hash": "8a4938b522db666b",
+      "enrich_artifacts_available": true,
+      "repo": "sample",
+      "reported_generation": "<RUN_ID>",
+      "resolved_via": "explicit",
+      "section": "summary"
+    },
+    "sections": {
+      "summary": {
+        "best": null,
+        "budget": {
+          "budget_min": 45.0,
+          "remaining_min": 40.5,
+          "spent_min": 0,
+          "usable_min": 40.5
+        },
+        "bundle_hash": "8a4938b522db666b",
+        "components": {
+          "community": 0.0,
+          "hidden": 0.0,
+          "miscat": 0.0,
+          "noise": 0.0,
+          "stub": 0.0003,
+          "taxonomy": 0.9975
+        },
+        "components_active": [
+          "community",
+          "hidden",
+          "miscat",
+          "noise",
+          "stub",
+          "taxonomy"
+        ],
+        "gaps_firing": [
+          {
+            "count": 1,
+            "gap": "unresolved_stub_density",
+            "ratio": 0.0003
+          },
+          {
+            "count": 3598,
+            "gap": "low_category_coverage",
+            "ratio": null
+          }
+        ],
+        "integrity_violations": [],
+        "journal_head": 0,
+        "plugin_hashes": {},
+        "stall_streak": 0,
+        "stall_threshold": 3,
+        "val_bpb": 16.63
+      }
+    }
+  },
+  "tool": "refine_report"
+}

@@ -5,22 +5,20 @@ INSTRUCTIONS = """\
 
 Batho serves a precomputed code graph (Arrow IPC artifact). For structural
 questions — who calls X, what depends on Y, how A reaches B, architecture,
-impact, spec grounding — query Batho tools BEFORE grep/read. Read files only
-for editing, or after a graph tool has named the files worth reading.
+impact, spec grounding — query Batho tools BEFORE grep/read; read files only
+to edit or verify.
 
 ## Artifact freshness (check first)
 - Call batho_status before the first graph query in a session.
-- No artifact / stale artifact → tell the user to run `batho build` or
-  `batho patch` in the terminal (CLI), then re-check batho_status.
-- After any patch, call get_delta to see what changed structurally.
-- If batho_patch / batho_build appear in your tool list (Tier-3 enabled),
-  you may run them directly; otherwise use the CLI guidance above.
+- No/stale artifact → ask the user to run `batho build`/`batho patch` in the
+  terminal; re-check batho_status.
+- After any patch, call get_delta for structural changes.
+- If batho_patch / batho_build appear in your tool list, run them directly;
+  else use the CLI guidance above.
 
 ## Feature work flow
-For feature/change work, use the Batho skill pack flow:
-batho-specs (grounded spec) → batho-execute (plan + implement) →
-batho-review (verify). Every claim in a spec cites graph entities.
-Pack missing → ask the user to run `batho install`.
+For feature work use batho-specs → batho-execute → batho-review (every claim
+cites graph entities). Pack missing → ask the user to run `batho install`.
 
 ## Tool selection
 - Architecture / "what does this codebase do?" → graph_overview FIRST
@@ -38,19 +36,43 @@ Pack missing → ask the user to run `batho install`.
 - "Add repo X at path Y" → add_repo(name, path)
 - "Remove repo X" → remove_repo(name)
 - Query a specific repo → pass repo="name" to any query tool
-- If repo is omitted, the first registered repo is used as default
+- Omitted repo → zero-argument resolution order: explicit > session > sticky >
+  sole artifact > most recent > root fallback.
+
+## Sessions
+- Call batho_session_status first in long workflows (especially after restarts).
+- batho_session action="start" repo="…" starts a session (optional label,
+  context, ttl_seconds, idempotency_key); action="set_repo" focuses a repo per
+  session; action="end" closes it.
+- Global set_default_repo remains the persistent machine-wide default.
+- Read batho://session for the current read-only session snapshot.
+- mcp.sessions.enabled=false removes session tools and restores the legacy
+  27-tool surface (23 exposed by default).
+
+## Optional parameters
+- include_metadata=true adds node metadata (bsg.* keys); metadata_keys filters.
+- get_entity include_source=true adds node.source (raw_content,
+  original_chars, truncated, spans); max_source_chars caps it.
+- metadata_filters=[{key, op, value}] (ANDed) on graph_query/search_entities/
+  profile_entities; ops eq|neq|exists|missing|in|not_in|contains|contains_any|
+  contains_all (list-aware; substring for strings).
+- fields projects node fields; metadata.<key> implies metadata.
+- profile_entities samples=0..25 (+sample_metadata_keys) adds deterministic
+  samples; read_artifact_table where predicates are type-checked (mismatch →
+  hinted error).
+- batho_status adds generation, active_tables, count_reconciliation,
+  metadata_coverage, refinement, server; list-like tools add meta.pagination
+  (limit, offset, total, next_offset, truncated).
 
 ## Prompts
-Batho provides 7 workflow prompts with explicit tool routing:
-explore_codebase, understand_function, analyze_file, trace_dependency,
-review_changes, impact_analysis, architecture_overview.
+7 workflow prompts: explore_codebase, understand_function, analyze_file,
+trace_dependency, review_changes, impact_analysis, architecture_overview.
 
 ## What NOT to do
 - Do NOT use grep/read for structural questions — Batho is faster and exact.
-- Do NOT call graph_query or get_file_graph before graph_overview on
-  unfamiliar codebases.
-- Do NOT use graph_query for single-entity lookup — use get_entity.
-- Do NOT use graph_query for name search — use search_entities.
+- Do NOT call graph_query/get_file_graph before graph_overview on new codebases.
+- Do NOT use graph_query for single-entity lookup (get_entity) or name search
+  (search_entities).
 - Do NOT manually grep for call chains — trace_path uses BFS on the graph.
 - Do NOT re-scan the codebase after a patch — use get_delta.
 - Do NOT pass backslashes in file paths — use forward slashes.
@@ -62,11 +84,12 @@ review_changes, impact_analysis, architecture_overview.
 - No patch runs → run `batho patch --root <path>` first.
 
 ## Tool availability
-Tier-3 admin tools (batho_build, batho_export, batho_load, batho_gc) are
-disabled by default and will NOT appear in your tool list. Indexing is a
-background/CLI process; the agent is a pure consumer. Users can enable them
-via batho.yaml (mcp.tools / mcp.toolsets) or `batho mcp --enable-tool <name>`.
-Do NOT attempt to call tools that are not in your tool list.
+29 tools today (25 exposed by default; 4 admin disabled; with sessions
+disabled: 27 tools / 23 exposed). Tier-3 admin tools (batho_build,
+batho_export, batho_load, batho_gc) are absent by default — enable via
+batho.yaml (mcp.tools/mcp.toolsets) or `batho mcp --enable-tool`. Indexing is
+background/CLI; the agent is a pure consumer. See `batho://schema` for the
+authoritative tool list and `batho://session` for current session state.
 
 ## Tips
 - response_format: "summary" for orientation, "concise" for queries,

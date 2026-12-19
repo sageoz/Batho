@@ -7,6 +7,7 @@ This complements tools (which perform actions) and prompts (which guide workflow
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from fastmcp import FastMCP
 
@@ -24,6 +25,11 @@ from batho.mcp.registry import RepoRegistry
 def register_resources(
     app: FastMCP,
     registry: RepoRegistry | None = None,
+    *,
+    session_service: Any = None,
+    session_bindings: Any = None,
+    sessions_config: Any = None,
+    default_root: str | None = None,
 ) -> None:
     """Register all Batho MCP resources on the FastMCP app."""
 
@@ -85,3 +91,22 @@ def register_resources(
             "sticky_default": registry.default_name(),
             "resolved_via": resolved_via,
         }, indent=2)
+
+    @app.resource("batho://session")
+    def session() -> str:
+        """Read-only snapshot of the current MCP session (or its status).
+
+        Mirrors batho_session_status(view="current") without per-tool stats
+        by default. Returns structured status JSON when sessions are disabled,
+        unavailable, or no session is currently bound; never mutates state.
+        """
+        from batho.mcp.session_tools import build_session_resource_payload
+
+        payload = build_session_resource_payload(
+            session_service,
+            registry=registry,
+            default_root=default_root,
+            sessions_config=sessions_config,
+            bindings=session_bindings,
+        )
+        return json.dumps(payload, indent=2, sort_keys=True)

@@ -10,6 +10,13 @@ from __future__ import annotations
 import json
 
 from batho.core.schemas import INVERSE_TO_FORWARD
+from batho.mcp.metadata import (
+    DEFAULT_MAX_METADATA_VALUE_CHARS,
+    NodeProjection,
+    metadata_line_for_row,
+    project_metadata,
+    project_node,
+)
 
 TOKEN_HEURISTIC_DIVISOR = 4
 
@@ -65,7 +72,63 @@ def _line_range(start_line: int | None, end_line: int | None) -> str:
     return f"L{start_line}-{end_line}"
 
 
-def build_node_dict(agent_row: dict, storage_row: dict | None = None) -> dict:
+DEFAULT_MAX_SOURCE_CHARS = 100_000
+
+
+def select_storage_row(storage_rows: list[dict] | None) -> dict | None:
+    """Deterministic storage-row pick: first by (start_byte asc, end_byte asc)."""
+    if not storage_rows:
+        return None
+    def _key(row: dict) -> tuple:
+        sb = row.get("start_byte")
+        eb = row.get("end_byte")
+        return (sb is None, sb if sb is not None else 0, eb if eb is not None else 0)
+    return sorted(storage_rows, key=_key)[0]
+
+
+def build_source_dict(
+    storage_row: dict,
+    max_source_chars: int = DEFAULT_MAX_SOURCE_CHARS,
+) -> dict:
+    """Build the structured ``source`` object from a storage_views row."""
+    content = storage_row.get("raw_content")
+    if content is None:
+        content = ""
+    original_chars = len(content)
+    cap = max_source_chars if max_source_chars is not None else DEFAULT_MAX_SOURCE_CHARS
+    if cap < 0:
+        cap = 0
+    truncated = original_chars > cap
+    return {
+        "raw_content": content[:cap] if truncated else content,
+        "original_chars": original_chars,
+        "truncated": truncated,
+        "raw_bytes": storage_row.get("raw_bytes"),
+        "leading_ws": storage_row.get("leading_ws"),
+        "trailing_ws": storage_row.get("trailing_ws"),
+        "ast_node_type": storage_row.get("ast_node_type"),
+        "parent_id": storage_row.get("parent_id"),
+        "start_byte": storage_row.get("start_byte"),
+        "end_byte": storage_row.get("end_byte"),
+    }
+
+
+def build_node_dict(
+    agent_row: dict,
+    storage_row: dict | None = None,
+    *,
+    include_metadata: bool = False,
+    metadata_keys: list[str] | None = None,
+    max_metadata_value_chars: int = DEFAULT_MAX_METADATA_VALUE_CHARS,
+    include_source: bool = False,
+    max_source_chars: int = DEFAULT_MAX_SOURCE_CHARS,
+) -> dict:
+    metadata, truncated = project_metadata(
+        agent_row.get("metadata_json"),
+        include_metadata=include_metadata,
+        metadata_keys=metadata_keys,
+        max_metadata_value_chars=max_metadata_value_chars,
+    )
     node = {
         "id": agent_row.get("entity_id", ""),
         "type": agent_row.get("entity_type", ""),
@@ -77,12 +140,16 @@ def build_node_dict(agent_row: dict, storage_row: dict | None = None) -> dict:
         "is_exported": agent_row.get("is_exported", False),
         "fqn": agent_row.get("fqn"),
         "parent_id": None,
-        "metadata": {},
+        "metadata": metadata,
     }
+    if truncated:
+        node["metadata_truncated"] = truncated
     if storage_row:
         node["parent_id"] = storage_row.get("parent_id")
         node["start_byte"] = storage_row.get("start_byte")
         node["end_byte"] = storage_row.get("end_byte")
+    if include_source:
+        node["source"] = build_source_dict(storage_row, max_source_chars) if storage_row else None
     return node
 
 
@@ -172,6 +239,10 @@ def format_concise(
     agent_rows: list[dict],
     rels_rows: list[dict],
     file_paths: dict[int, str],
+    *,
+    include_metadata: bool = False,
+    metadata_keys: list[str] | None = None,
+    max_metadata_value_chars: int = DEFAULT_MAX_METADATA_VALUE_CHARS,
 ) -> str:
     lines: list[str] = []
     by_file: dict[str, list[dict]] = {}
@@ -211,6 +282,14 @@ def format_concise(
                 prefix += " ← " + ", ".join(in_parts)
             lines.append(prefix)
             lines.append(f"  `{eid}`")
+            meta_line = metadata_line_for_row(
+                row,
+                include_metadata=include_metadata,
+                metadata_keys=metadata_keys,
+                max_metadata_value_chars=max_metadata_value_chars,
+            )
+            if meta_line:
+                lines.append(f"  {meta_line}")
         lines.append("")
 
     footer = f"{len(agent_rows)} entities · {len(rels_rows)} relationships · {len(by_file)} files"
@@ -223,14 +302,23 @@ def format_detailed(
     rels_rows: list[dict],
     storage_rows: list[dict] | None,
     file_paths: dict[int, str],
+    *,
+    include_metadata: bool = False,
+    metadata_keys: list[str] | None = None,
+    max_metadata_value_chars: int = DEFAULT_MAX_METADATA_VALUE_CHARS,
+    include_source: bool = False,
+    max_source_chars: int = DEFAULT_MAX_SOURCE_CHARS,
 ) -> str:
     lines: list[str] = []
-    storage_by_id: dict[str, dict] = {}
+    storage_groups: dict[str, list[dict]] = {}
     if storage_rows:
         for sr in storage_rows:
             sid = sr.get("entity_id", "")
             if sid:
-                storage_by_id[sid] = sr
+                storage_groups.setdefault(sid, []).append(sr)
+    storage_by_id: dict[str, dict] = {
+        sid: select_storage_row(rows) for sid, rows in storage_groups.items() if rows
+    }
 
     by_file: dict[str, list[dict]] = {}
     for row in agent_rows:
@@ -271,6 +359,23 @@ def format_detailed(
                 extra.append(f"FQN: {fqn}")
             if extra:
                 lines.append(" · ".join(extra))
+            meta_line = metadata_line_for_row(
+                row,
+                include_metadata=include_metadata,
+                metadata_keys=metadata_keys,
+                max_metadata_value_chars=max_metadata_value_chars,
+            )
+            if meta_line:
+                lines.append(meta_line)
+            if include_source:
+                src_row = storage_by_id.get(eid)
+                if src_row:
+                    src = build_source_dict(src_row, max_source_chars)
+                    lines.append("```")
+                    lines.append(src["raw_content"])
+                    lines.append("```")
+                    if src["truncated"]:
+                        lines.append(f"(source truncated from {src['original_chars']} chars)")
 
             outgoing = rels_by_source.get(eid, [])
             if outgoing:
@@ -534,11 +639,29 @@ def build_dual_output(
     artifact_generation: int = 0,
     applied_filters: dict | None = None,
     resolver=None,
+    include_metadata: bool = False,
+    metadata_keys: list[str] | None = None,
+    max_metadata_value_chars: int = DEFAULT_MAX_METADATA_VALUE_CHARS,
+    include_source: bool = False,
+    max_source_chars: int = DEFAULT_MAX_SOURCE_CHARS,
+    projection: NodeProjection | None = None,
 ) -> tuple[str, dict]:
     if response_format == "detailed":
-        markdown = format_detailed(agent_rows, rels_rows, storage_rows, file_paths)
+        markdown = format_detailed(
+            agent_rows, rels_rows, storage_rows, file_paths,
+            include_metadata=include_metadata,
+            metadata_keys=metadata_keys,
+            max_metadata_value_chars=max_metadata_value_chars,
+            include_source=include_source,
+            max_source_chars=max_source_chars,
+        )
     else:
-        markdown = format_concise(agent_rows, rels_rows, file_paths)
+        markdown = format_concise(
+            agent_rows, rels_rows, file_paths,
+            include_metadata=include_metadata,
+            metadata_keys=metadata_keys,
+            max_metadata_value_chars=max_metadata_value_chars,
+        )
 
     truncated_md, was_truncated = truncate_to_budget(markdown, max_tokens)
     if was_truncated:
@@ -546,7 +669,28 @@ def build_dual_output(
         truncated_md += f"\n\n---\nTruncated to fit {max_tokens} token budget. "
         truncated_md += f"More: graph_query(offset={offset + limit}, limit={limit})"
 
-    nodes = [build_node_dict(r) for r in agent_rows]
+    storage_groups: dict[str, list[dict]] = {}
+    if include_source and storage_rows:
+        for sr in storage_rows:
+            sid = sr.get("entity_id", "")
+            if sid:
+                storage_groups.setdefault(sid, []).append(sr)
+    source_row_by_id = {
+        sid: select_storage_row(rows) for sid, rows in storage_groups.items() if rows
+    }
+    nodes = [
+        build_node_dict(
+            r,
+            storage_row=source_row_by_id.get(r.get("entity_id", "")) if include_source else None,
+            include_metadata=include_metadata,
+            metadata_keys=metadata_keys,
+            max_metadata_value_chars=max_metadata_value_chars,
+            include_source=include_source,
+            max_source_chars=max_source_chars,
+        )
+        for r in agent_rows
+    ]
+    nodes = [project_node(node, projection) for node in nodes]
     edges = [build_edge_dict(r, resolver=resolver) for r in rels_rows]
 
     tn = total_nodes if total_nodes is not None else len(agent_rows)

@@ -86,7 +86,8 @@ mcp:
     # Default: expensive administrative tools are CLI-only — the agent
     # detects missing/stale artifacts and instructs the user to run them
     # in the terminal, matching the Sourcegraph/Cursor/CodeGraph pattern.
-    # Set to [] to expose all 20 tools to the agent.
+    # 29 tools today; this default hides the 4 admin tools (25 exposed).
+    # Set to [] to expose all 29 tools to the agent (see batho://schema).
     disabled: [batho_build, batho_export, batho_load, batho_gc]
     # Optional allowlist — if set, ONLY these tools are registered
     # (disabled is ignored). null = no allowlist filtering.
@@ -104,6 +105,9 @@ mcp:
   #   registry:     list_repos, add_repo, remove_repo
   #   admin:        batho_build, batho_patch, batho_export, batho_gc,
   #                 batho_fix, batho_load
+  #   refinement:   refine_report, get_communities, profile_entities,
+  #                 refine_trial, refine_apply, read_artifact_table
+  #   session:      batho_session, batho_session_status
   # Example — expose everything including Tier-3 admin tools:
   # toolsets: {admin: true}
   # Example — minimal retrieval-only surface:
@@ -111,6 +115,34 @@ mcp:
   # Example — the batho-refine loop surface (plus retrieval for context):
   # toolsets: {refinement: true, retrieval: true, diagnostics: true, registry: true, admin: false}
   toolsets: null
+  # Payload and filter limits for MCP tool responses (Spec 01 PR-8).
+  # Outputs that exceed max_response_bytes are deterministically truncated
+  # with meta.response_truncated=true; oversized single payloads return a
+  # client_error response_too_large envelope.
+  limits:
+    max_response_bytes: 1048576
+    max_metadata_value_chars: 2000
+    max_source_chars: 100000
+    max_filter_list: 256
+  # Durable MCP sessions (Spec 01 SR-3). All keys are optional; defaults shown.
+  # Env overrides: BATHO_MCP_SESSIONS_ENABLED, BATHO_MCP_SESSIONS_STORE,
+  # BATHO_MCP_SESSIONS_AUTO_RESUME. Setting enabled=false unregisters the two
+  # session tools and restores the 27-tool surface (23 exposed by default).
+  sessions:
+    enabled: true
+    # Default: ~/.batho/mcp-sessions.db. Relative paths resolve against the
+    # server --root and must stay inside .batho/agent/.
+    store_path: null
+    idle_ttl_seconds: 86400
+    max_ttl_seconds: 604800
+    retention_days: 30
+    event_retention_days: 30
+    max_active_sessions: 200
+    max_context_bytes: 8192
+    max_label_chars: 120
+    auto_resume: true
+    track_stats: true
+    busy_timeout_ms: 5000
 
 # Consolidated Dependency Extraction Utility (CDEU)
 dependency:

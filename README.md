@@ -140,7 +140,7 @@ AI coding agents are powerful, but they burn tokens reading files and hallucinat
 |---|---|
 | [**Batho CLI**](#batho-cli) | Command-line interface for building, patching, exporting, and querying the code graph |
 | [**Batho Structured Graph (BSG)**](#batho-structured-graph-bsg) | Tree-sitter-parsed semantic graph capturing functions, classes, modules, and their relationships — calls, imports, inheritance, and overrides |
-| [**MCP Server**](#mcp-server) | Exposes 20 tools for structural queries (`get_entity`, `trace_path`, `search_entities`, and more) with built-in file watcher for incremental patching |
+| [**MCP Server**](#mcp-server) | Exposes 29 tools today (25 enabled by default; 4 admin tools disabled; 27/23 with sessions disabled) for structural queries (`get_entity`, `trace_path`, `search_entities`, and more) with built-in file watcher for incremental patching |
 | [**Batho Skill Pack**](#batho-skill-pack) | 6 pre-configured skills for AI coding agents — one-command install across 22 agents, full spec→implement→review lifecycle |
 | [**Language Support**](#language-support) | 34 languages & config formats — 27 tree-sitter grammars (Python, TypeScript, Rust, Go, Java, C/C++, and more) + 7 native parsers |
 | [**51 Built-in Analysis Plugins**](#51-built-in-analysis-plugins) | 38 auto-loaded core plugins + 13 config-gated external plugins (9 security/quality/optimization interceptors) — with custom rule support |
@@ -268,14 +268,15 @@ Learn more: **[Whitepaper](https://batho.sageoz.org/docs/whitepaper)**
 
 ### MCP Server
 
-Exposes the code graph to AI agents over the Model Context Protocol — retrieval instead of grep. The server reads pre-built `.batho` Arrow IPC artifacts and serves 20 tools, 7 workflow prompts, and 2 resources over stdio transport.
+Exposes the code graph to AI agents over the Model Context Protocol — retrieval instead of grep. The server reads pre-built `.batho` Arrow IPC artifacts and serves 29 tools today (25 exposed by default; 4 admin tools disabled; 27 tools / 23 exposed when `mcp.sessions.enabled=false`), 7 workflow prompts, and 3 resources over stdio transport.
 
 | Field | Detail |
 |---|---|
 | Transport | stdio (MCP standard) |
-| Tools | **20 total** — 16 enabled by default, 4 admin tools disabled |
+| Tools | **29 today** — 25 enabled by default, 4 admin tools disabled (27/23 with sessions disabled; see `batho://schema` for the live list) |
 | Prompts | 7 workflow prompts with explicit tool routing |
-| Resources | 2 (`batho://schema`, `batho://repos`) |
+| Resources | 3 (`batho://schema`, `batho://repos`, `batho://session`) |
+| Sessions | Durable SQLite sessions; `batho_session` / `batho_session_status`; auto-resume on stdio; zero-argument resolution explicit > session > sticky > sole artifact > most recent > root |
 | File watcher | `--watch` auto-patches on edits (2s debounce, 60s max staleness, 300-file flush threshold) |
 | Multi-repo | `list_repos` / `add_repo` / `remove_repo` registry — one server, many repos |
 | Server instructions | Injected via MCP `initialize` — guides agents to query Batho before grep/read |
@@ -285,8 +286,8 @@ Exposes the code graph to AI agents over the Model Context Protocol — retrieva
 
 | Tier | Count | Default | Learn more |
 |---|---|---|---|
-| **Read-only** | 14 | Always enabled | [MCP Tools](#mcp-tools) |
-| **Destructive** | 2 | Enabled (agent self-recovery) | [MCP Tools](#mcp-tools) |
+| **Read-only** | 17 | Always enabled | [MCP Tools](#mcp-tools) |
+| **Mutating (non-admin)** | 8 | Enabled (registry, refinement loop, sessions, agent self-recovery) | [MCP Tools](#mcp-tools) |
 | **Administrative** | 4 | **Disabled** — run in terminal | [Enabling Tier 3](#enabling-tier-3-tools) |
 
 Admin tools are disabled by default because a full rebuild blocks the conversation, and export/load/gc are terminal or CI operations. Three ways to opt in: `batho.yaml` config, environment variables, or `--enable-tool` CLI flags. See [Enabling Tier 3 tools](#enabling-tier-3-tools) below.
@@ -295,15 +296,16 @@ Admin tools are disabled by default because a full rebuild blocks the conversati
 
 ### MCP Tools
 
-Batho exposes **20 MCP tools** organized into three tiers. By default, **16 tools** are available to your AI agent — the 4 administrative tools are disabled to keep the agent's tool surface focused on retrieval and diagnostics (matching the Sourcegraph/Cursor/CodeGraph pattern where indexing is a background process and the agent is a pure consumer).
+Batho exposes **29 MCP tools today** organized into three tiers. By default, **25 tools** are available to your AI agent — the 4 administrative tools are disabled to keep the agent's tool surface focused on retrieval and diagnostics (matching the Sourcegraph/Cursor/CodeGraph pattern where indexing is a background process and the agent is a pure consumer). Setting `mcp.sessions.enabled=false` removes the two session tools and restores the legacy 27-tool surface (23 exposed). The authoritative live list is served at `batho://schema`.
 
-#### All 20 tools
+#### All 29 tools
 
 | Tool | Tier | Toolset | Default | Purpose |
 |---|---|---|---|---|
 | `list_repos` | Read-only | registry | Enabled | List all registered repos with status |
-| `add_repo` | Read-only | registry | Enabled | Register a repository in the MCP registry |
-| `remove_repo` | Read-only | registry | Enabled | Remove a repository from the registry |
+| `add_repo` | Mutating | registry | Enabled | Register a repository in the MCP registry |
+| `remove_repo` | Mutating | registry | Enabled | Remove a repository from the registry |
+| `set_default_repo` | Mutating | registry | Enabled | Pin the sticky default repository for repo-less calls |
 | `graph_overview` | Read-only | retrieval | Enabled | High-level codebase summary: entities, relationships, communities |
 | `graph_query` | Read-only | retrieval | Enabled | Filtered graph query by file, type, or name pattern |
 | `get_entity` | Read-only | retrieval | Enabled | Detailed info for a single entity + relationships |
@@ -312,17 +314,29 @@ Batho exposes **20 MCP tools** organized into three tiers. By default, **16 tool
 | `file_connectivity` | Read-only | retrieval | Enabled | File-level dependency picture in both directions for impact assessment |
 | `search_entities` | Read-only | retrieval | Enabled | Substring/regex search across entity names |
 | `get_delta` | Read-only | retrieval | Enabled | Incremental changes from the latest patch |
+| `get_communities` | Read-only | refinement | Enabled | Community bundle: summary, evidence cards, merge/split candidates, or members |
+| `profile_entities` | Read-only | refinement | Enabled | Grouped entity counts and metadata coverage profiling |
+| `refine_report` | Read-only | refinement | Enabled | Refinement-loop state: score, gaps, rule fitness, journal |
+| `refine_trial` | Mutating | refinement | Enabled | Evaluate a pending plugin candidate in an isolated trial |
+| `refine_apply` | Mutating | refinement | Enabled | Apply plugin metadata and community decisions (dry-run supported) |
+| `read_artifact_table` | Read-only | refinement | Enabled | Raw rows from an allowlisted artifact table (with schema discovery) |
 | `batho_status` | Read-only | diagnostics | Enabled | Artifact status, generation, and run info for a repo |
 | `batho_list_runs` | Read-only | diagnostics | Enabled | List all build/patch runs with metadata |
 | `batho_history` | Read-only | diagnostics | Enabled | Node-level changes across runs, entities, or files |
-| `batho_patch` | Destructive | admin | Enabled | Incremental update of an existing artifact after file edits |
-| `batho_fix` | Destructive | admin | Enabled | Verify and repair artifact database integrity |
+| `batho_session` | Mutating | session | Enabled | Start, resume, set_repo, or end a durable MCP session |
+| `batho_session_status` | Read-only | session | Enabled | Current session snapshot or list of owned sessions with effective resolution |
+| `batho_patch` | Mutating | admin | Enabled | Incremental update of an existing artifact after file edits |
+| `batho_fix` | Mutating | admin | Enabled | Verify and repair artifact database integrity |
 | `batho_build` | Administrative | admin | **Disabled** | Full index build (first-time setup or forced rebuild) |
 | `batho_export` | Administrative | admin | **Disabled** | Export a JSON view or Pack artifact to disk |
 | `batho_load` | Administrative | admin | **Disabled** | Unpack a transport `.batho` ZIP into an artifact |
 | `batho_gc` | Administrative | admin | **Disabled** | Garbage collection and database maintenance |
 
-**Tier 2 (Destructive)** tools modify the artifact but are useful for agent self-recovery. MCP clients should prompt for confirmation via `destructiveHint=True`.
+Optional parameters: `include_metadata`/`metadata_keys` expose persisted entity metadata (`bsg.*`); `metadata_filters` filters nodes with metadata predicates (`eq`, `neq`, `exists`, `missing`, `in`, `not_in`, `contains`, `contains_any`, `contains_all`); `fields` projects node fields (including `metadata.<key>`); `get_entity(include_source=true)` returns stored source (capped by `max_source_chars`); `profile_entities` accepts `samples`/`sample_metadata_keys`; and list-like tools include `meta.pagination` (`limit`, `offset`, `total`, `next_offset`, `truncated`). `batho_status` also reports `generation`, `active_tables`, `count_reconciliation`, `metadata_coverage`, `refinement`, and a `server` health block.
+
+**Sessions:** call `batho_session_status` first in long workflows (especially after restarts). `batho_session action="start" repo="…"` creates a session, `action="set_repo"` focuses a repo for zero-argument calls, and `action="end"` closes it; `set_default_repo` remains the persistent machine-wide default. Zero-argument repo resolution is explicit > session > sticky > sole artifact > most recent > root fallback. Read `batho://session` for a read-only current session snapshot, and see [`mcp.sessions`](#mcp) for config/env/CLI controls (`--session-store`, `--no-session-auto-resume`).
+
+**Mutating (non-admin)** tools modify the registry or artifact but are useful for agent self-recovery and the refinement loop. MCP clients should prompt for confirmation where `destructiveHint=True`; `set_default_repo` is persistent but non-destructive.
 
 **Tier 3 (Administrative)** tools are expensive or setup/CI operations. The agent should detect when they're needed and instruct the user to run them in the terminal — not call them mid-conversation.
 
@@ -346,6 +360,7 @@ Each prompt provides explicit tool routing and negative guidance to prevent hall
 |---|---|---|
 | Schema | `batho://schema` | Entity types, relation types, categories, response formats, change kinds |
 | Repos | `batho://repos` | Registered repos with name, path, artifact status |
+| Session | `batho://session` | Read-only current session snapshot (or disabled/unavailable/no-session status) |
 
 #### File watcher
 
@@ -369,7 +384,7 @@ Three ways to opt in — pick whichever fits your workflow:
 mcp:
   enabled: true
   tools:
-    disabled: [] # empty list = all 20 tools enabled
+    disabled: [] # empty list = all 29 tools enabled
     # Or enable specific tools only:
     # disabled: [batho_build, batho_load]  # keeps export + gc enabled
     enabled: null # optional allowlist (overrides disabled if set)
@@ -706,10 +721,30 @@ mcp:
   tools:
     disabled: [batho_build, batho_export, batho_load, batho_gc]
     enabled: null
+  limits:
+    max_response_bytes: 1048576
+    max_metadata_value_chars: 2000
+    max_source_chars: 100000
+    max_filter_list: 256
+  sessions:
+    enabled: true
+    store_path: null
+    idle_ttl_seconds: 86400
+    max_ttl_seconds: 604800
+    retention_days: 30
+    event_retention_days: 30
+    max_active_sessions: 200
+    max_context_bytes: 8192
+    max_label_chars: 120
+    auto_resume: true
+    track_stats: true
+    busy_timeout_ms: 5000
 ```
 
-- `disabled`: blocklist of tool names to hide. Set to `[]` to expose all 20 tools.
+- `disabled`: blocklist of tool names to hide. Set to `[]` to expose all 29 tools.
 - `enabled`: optional allowlist. If set, only these tools are registered and `disabled` is ignored.
+- `limits`: response/filter caps (`max_response_bytes`, `max_metadata_value_chars`, `max_source_chars`, `max_filter_list`); see `batho.yaml.example`.
+- `sessions`: durable SQLite session store and lifecycle (`enabled`, `store_path`, TTLs, retention, per-principal quota, context/label caps, `auto_resume`, `track_stats`, `busy_timeout_ms`). `enabled=false` unregisters the session tools → 27 tools / 23 exposed. `store_path=null` uses `~/.batho/mcp-sessions.db`; relative paths must stay inside `.batho/agent/`. Env overrides: `BATHO_MCP_SESSIONS_ENABLED`, `BATHO_MCP_SESSIONS_STORE`, `BATHO_MCP_SESSIONS_AUTO_RESUME`.
 
 #### Step 1 — Pick a tool set
 
@@ -736,6 +771,8 @@ CLI flags:
 
 ```bash
 batho mcp --enable-tool batho_build --enable-tool batho_gc
+batho mcp --session-store /path/to/sessions.db
+batho mcp --no-session-auto-resume
 batho mcp --no-watch
 batho mcp --root /path/to/repo
 ```
@@ -745,6 +782,8 @@ Environment variables:
 ```bash
 BATHO_MCP_TOOLS_DISABLED="batho_build,batho_gc" batho mcp
 BATHO_MCP_TOOLS_ENABLED="list_repos,graph_overview" batho mcp
+BATHO_MCP_SESSIONS_ENABLED=true BATHO_MCP_SESSIONS_STORE=/path/to/sessions.db batho mcp
+BATHO_MCP_SESSIONS_AUTO_RESUME=false batho mcp
 ```
 
 #### Step 3 — Connect your agent

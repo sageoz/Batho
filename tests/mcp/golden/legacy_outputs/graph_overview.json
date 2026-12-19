@@ -1,0 +1,133 @@
+{
+  "args": {
+    "repo": "sample"
+  },
+  "schema": "batho.mcp-legacy-output.v1",
+  "structured_content": {
+    "meta": {
+      "artifact_generation": 5,
+      "resolved_via": "explicit",
+      "token_budget": 25000,
+      "tokens_used": "<TOKENS_USED>",
+      "truncated": false
+    },
+    "overview": {
+      "communities": [
+        {
+          "description": "<ROOT> · key: main, App.run_[f4ca89], App",
+          "entity_count": 5,
+          "file_count": 2,
+          "file_paths": [
+            "<ROOT>/main.py",
+            "<ROOT>/utils.py"
+          ],
+          "id": 1,
+          "level": 1,
+          "name": "Fixture Sample Repo (2)",
+          "parent_id": 0,
+          "top_entities": [
+            "main",
+            "App.run_[f4ca89]",
+            "App",
+            "helper_[ef2e96]",
+            "App.__init___[f4ca89]"
+          ]
+        },
+        {
+          "description": "<ROOT> · key: User, Admin, Admin.__init___[fc7ed5]",
+          "entity_count": 5,
+          "file_count": 1,
+          "file_paths": [
+            "<ROOT>/models.py"
+          ],
+          "id": 2,
+          "level": 1,
+          "name": "Fixture Sample Repo (3)",
+          "parent_id": 0,
+          "top_entities": [
+            "User",
+            "Admin",
+            "Admin.__init___[fc7ed5]",
+            "User.__init___[88e313]",
+            "User.get_name_[f4ca89]"
+          ]
+        },
+        {
+          "description": "<ROOT> · key: main, models, utils",
+          "entity_count": 3,
+          "file_count": 3,
+          "file_paths": [
+            "<ROOT>/main.py",
+            "<ROOT>/models.py",
+            "<ROOT>/utils.py"
+          ],
+          "id": 3,
+          "level": 0,
+          "name": "Fixture Sample Repo (4)",
+          "parent_id": null,
+          "top_entities": [
+            "main",
+            "models",
+            "utils"
+          ]
+        }
+      ],
+      "stats": {
+        "ambiguous_edge_count": 0,
+        "artifact_generation": 5,
+        "dangling_edges": 1,
+        "duplicate_entity_rows": 0,
+        "entity_breakdown": {
+          "CLASS": 3,
+          "CONSTRUCTOR": 3,
+          "EXTERNAL_SYMBOL": 3598,
+          "FUNCTION": 3,
+          "METHOD": 2,
+          "MODULE": 3
+        },
+        "files": [
+          {
+            "entities": 3598,
+            "indexed": true,
+            "path": "__external_symbols__"
+          },
+          {
+            "entities": 5,
+            "indexed": true,
+            "path": "main.py"
+          },
+          {
+            "entities": 6,
+            "indexed": true,
+            "path": "models.py"
+          },
+          {
+            "entities": 3,
+            "indexed": true,
+            "path": "utils.py"
+          }
+        ],
+        "files_skipped": [],
+        "git_commit": null,
+        "quarantined_entities": 0,
+        "relationship_breakdown": {
+          "CALLS": 4,
+          "CONTAINS": 5,
+          "INHERITS": 2,
+          "READS": 4
+        },
+        "run_id": "<RUN_ID>",
+        "stub_entity_count": 3,
+        "stub_states": {
+          "pending": 1,
+          "resolved": 2
+        },
+        "total_entities": 3612,
+        "total_files": 4,
+        "total_relationships": 15,
+        "unresolved_refs": 3
+      }
+    }
+  },
+  "tool": "graph_overview"
+}
