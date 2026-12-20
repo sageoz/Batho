@@ -35,6 +35,8 @@ rules:
     name: test-{rule_suffix}-rule
     description: Fixture rule {rule_suffix}
     severity: warning
+    priority: 10
+    enabled: true
     matchers:
       file_patterns:
         - "**/{rule_suffix}.txt"

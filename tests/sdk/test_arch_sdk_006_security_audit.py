@@ -73,7 +73,12 @@ def test_default_call_produces_nonempty_plugin_audit(tmp_path: Path):
     assert entry["plugin_id"] == "custom_file"
     assert entry["interceptions"] == 1
     assert entry["rule_details"] == [
-        {"rule": "audit-hit", "severity": "block", "hits": 1}
+        {
+            "rule_id": "audit-hit",
+            "rule": "audit-hit",
+            "severity": "block",
+            "hits": 1,
+        }
     ]
 
 

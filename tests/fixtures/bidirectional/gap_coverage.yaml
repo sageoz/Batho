@@ -29,4 +29,4 @@ expect:
     - rule_id: validate-gap-coverage
       entity_count: 1
   metadata:
-    bsg.bidirectional.coverage_validated: true
+    bsg.verify_coverage: true

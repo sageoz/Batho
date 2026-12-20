@@ -107,7 +107,10 @@ enabled: true
 rules:
   - rule_id: tax-app
     name: tax-app
+    description: taxonomy app rule
     severity: info
+    priority: 10
+    enabled: true
     matchers:
       file_patterns: ['app/**']
     actions:
@@ -125,7 +128,10 @@ enabled: true
 rules:
   - rule_id: quarantine-all
     name: quarantine-all
+    description: flood quarantine rule
     severity: warning
+    priority: 10
+    enabled: true
     matchers:
       name_patterns: ["*"]
     actions:
@@ -146,7 +152,10 @@ enabled: true
 rules:
   - rule_id: tax-app-b
     name: tax-app-b
+    description: taxonomy app rule b
     severity: info
+    priority: 10
+    enabled: true
     matchers:
       file_patterns: ['app/**']
     actions:

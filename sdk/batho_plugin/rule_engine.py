@@ -1,12 +1,13 @@
 """batho_plugin/rule_engine.py — Rule plugins for Batho Structured Graph (BSG).
 
-Moved from ``batho/modules/compression/rules.py`` (T05). Behavior is
-byte-identical to the pre-move engine EXCEPT one deliberate delta: the
-post-rule ``apply_rule_plugins`` pass that renamed ``ENTRY_POINT`` entities
-to ``__main__`` via ``bsg.normalized_name`` was removed (spec risk register —
-"normalize_entry_point removal": deferred; the capability stays
-declared-unused until the SDK schema rework). See the
-``normalize_entry_point`` action site for the marker it still stamps.
+Moved from ``batho/modules/compression/rules.py`` (T05).
+
+Runtime identity is the stable ``rule_id``: registration, disable/override
+selection, provenance (``bsg.rules``), hit counters, telemetry and conflict
+diagnostics key on ``rule_id``; ``name`` is display-only. Rules execute in
+canonical order ``(priority desc, rule_id asc)`` with first-writer-wins scalar
+metadata ownership; full-graph application is two-phase per rule so a rule
+never observes another rule's uncommitted writes.
 
 This module is the Tier-3 rule backend inside the
 SDK: it is deliberately ENGINE-COUPLED (imports ``batho.core.schemas`` and
@@ -67,7 +68,7 @@ _CAPTURE_REF_NAME_RE = re.compile(r"[A-Za-z_]\w*\Z")
 _CAPTURE_REF_BODY_RE = re.compile(r"\d+|[A-Za-z_]\w*\Z")
 
 _SCHEMA_VERSION = "bsg-plugin.v2"
-_CACHE_SCHEMA_VERSION = "bsg-rules-cache.v2"
+_CACHE_SCHEMA_VERSION = "bsg-rules-cache.v3"
 _CACHE_FILENAME = "rules_cache.bin"
 
 _VALID_METADATA_OPERATORS = frozenset({
@@ -222,18 +223,13 @@ _PLUGIN_ALIASES: dict[str, str] = {
     "bsg_framework_react": "react",
     "bsg_framework_vue": "vue",
     "bsg_bidirectional_foundation": "bidirectional_foundation",
-    "test_bidirectional_gap_coverage": "gap_coverage",
-    "test_bidirectional_integrity": "integrity",
-    "test_bidirectional_reconstruction": "reconstruction",
     "bsg_api_contract_guardian": "api_contract_guardian",
     "bsg_auth_boundary_shield": "auth_boundary_shield",
     "bsg_dependency_blast_radius": "dependency_blast_radius",
     "bsg_hardcoded_secret_catcher": "hardcoded_secret_catcher",
     "bsg_iac_drift_sentinel": "iac_drift_sentinel",
     "bsg_nplus1_query_catcher": "nplus1_query_catcher",
-    # Collides with core/bidirectional/reconstruction.yaml — the external
-    # copy is namespaced in the catalog (see _discover_packaged_plugins).
-    "bsg_reconstruction_interceptors": "external/reconstruction",
+    "bsg_reconstruction_interceptors": "reconstruction",
     "bsg_resource_leak_preventer": "resource_leak_preventer",
     "bsg_schema_migration_enforcer": "schema_migration_enforcer",
     "bsg_silent_failure_catcher": "silent_failure_catcher",
@@ -465,7 +461,9 @@ class ASTEdgeMatcher:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "_target_entity_types_set", set(self.target_entity_types))
-        object.__setattr__(self, "_target_usn_tags_any_set", set(self.target_usn_tags_any))
+        object.__setattr__(
+            self, "_target_usn_tags_any_set", {str(t).strip().lower() for t in self.target_usn_tags_any}
+        )
         object.__setattr__(self, "_target_name_patterns_lower", tuple(p.lower() for p in self.target_name_patterns))
 
 
@@ -549,7 +547,9 @@ class RuleMatch:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "_entity_types_set", set(self.entity_types))
-        object.__setattr__(self, "_usn_tags_any_set", set(self.usn_tags_any))
+        object.__setattr__(
+            self, "_usn_tags_any_set", {str(t).strip().lower() for t in self.usn_tags_any}
+        )
         object.__setattr__(self, "_name_patterns_lower", tuple(p.lower() for p in self.name_patterns))
         object.__setattr__(self, "_file_patterns_lower", tuple(p.lower() for p in self.file_patterns))
         # FIX 15: pre-lower content_patterns at construction time
@@ -579,7 +579,6 @@ class RuleActions:
     # BSG Optimization transformations
     truncate_docstring: bool = False
     max_docstring_length: int = 150
-    normalize_entry_point: bool = False
     # Detection actions
     detect_language: dict[str, Any] = field(default_factory=dict)
     detect_framework: dict[str, Any] = field(default_factory=dict)
@@ -593,7 +592,6 @@ class RuleActions:
     verify_integrity: bool = False
     add_reconstruction_metadata: dict[str, Any] = field(default_factory=dict)
     flag_for_reconstruction: bool = False
-    apply_token_budget: int | None = None
 
 
 
@@ -662,7 +660,6 @@ class RuleDefinition:
                 "derive_service_tag": self.actions.derive_service_tag,
                 "truncate_docstring": self.actions.truncate_docstring,
                 "max_docstring_length": self.actions.max_docstring_length,
-                "normalize_entry_point": self.actions.normalize_entry_point,
                 "detect_language": dict(self.actions.detect_language),
                 "detect_framework": dict(self.actions.detect_framework),
                 "detect_package_manager": dict(self.actions.detect_package_manager),
@@ -674,7 +671,6 @@ class RuleDefinition:
                 "verify_integrity": self.actions.verify_integrity,
                 "add_reconstruction_metadata": dict(self.actions.add_reconstruction_metadata),
                 "flag_for_reconstruction": self.actions.flag_for_reconstruction,
-                "apply_token_budget": self.actions.apply_token_budget,
             },
         }
 
@@ -688,6 +684,15 @@ class RuleDefinition:
             schema_version=schema_version,
             plugin_bidirectional=bool(raw.get("bidirectional", False)),
         )
+
+
+def rule_sort_key(rule: RuleDefinition) -> tuple[int, str]:
+    """Canonical execution key: priority descending, then rule_id ascending."""
+    return (-int(rule.priority), str(rule.rule_id))
+
+
+def _sort_rules_canonical(rules: Iterable[RuleDefinition]) -> list[RuleDefinition]:
+    return sorted(rules, key=rule_sort_key)
 
 
 _PLUGIN_SCHEMA_CACHE: dict[str, dict[str, Any]] = {}
@@ -727,10 +732,10 @@ def _get_plugin_validator(schema_version: str = _SCHEMA_VERSION) -> Any:
     once per schema version even under concurrent BSG build calls.
     """
 
-    if schema_version not in (_SCHEMA_VERSION, "bsg-plugin.v1"):
+    if schema_version != _SCHEMA_VERSION:
         raise ValueError(
             f"Unsupported plugin schema_version '{schema_version}'. "
-            f"Expected '{_SCHEMA_VERSION}' or 'bsg-plugin.v1'."
+            f"Expected '{_SCHEMA_VERSION}'."
         )
 
     validator = _PLUGIN_VALIDATORS.get(schema_version)
@@ -751,7 +756,7 @@ def _get_plugin_validator(schema_version: str = _SCHEMA_VERSION) -> Any:
                 f"({type(exc).__name__}: {exc})"
             ) from exc
 
-        schema_file = _schema_v1_path() if schema_version == "bsg-plugin.v1" else _schema_path()
+        schema_file = _schema_path()
         try:
             schema_doc = json.loads(schema_file.read_text(encoding="utf-8"))
         except OSError as exc:
@@ -1211,22 +1216,25 @@ def _normalize_actions(raw_actions: Any) -> dict[str, Any]:
         raise ValueError("'actions' must be a mapping")
 
     metadata = raw_actions.get("metadata")
-    if metadata is None:
-        metadata = raw_actions.get("set_metadata")
-    if metadata is None:
-        metadata = {}
-    if not isinstance(metadata, dict):
+    set_metadata = raw_actions.get("set_metadata")
+    if metadata is not None and not isinstance(metadata, dict):
         raise ValueError("'actions.metadata' must be a mapping")
+    if set_metadata is not None and not isinstance(set_metadata, dict):
+        raise ValueError("'actions.set_metadata' must be a mapping")
+    merged_metadata: dict[str, Any] = {}
+    if isinstance(set_metadata, dict):
+        merged_metadata.update(set_metadata)
+    if isinstance(metadata, dict):
+        merged_metadata.update(metadata)
 
     result: dict[str, Any] = {
-        "metadata": dict(metadata),
+        "metadata": merged_metadata,
         "add_usn_tags": _as_str_list(raw_actions.get("add_usn_tags"), "add_usn_tags"),
         "derive_scope_tier": bool(raw_actions.get("derive_scope_tier", False)),
         "derive_service_tag": bool(raw_actions.get("derive_service_tag", False)),
         # BSG Optimization transformations
         "truncate_docstring": bool(raw_actions.get("truncate_docstring", False)),
         "max_docstring_length": int(raw_actions.get("max_docstring_length", 150)),
-        "normalize_entry_point": bool(raw_actions.get("normalize_entry_point", False)),
         # Detection actions
         "detect_language": _as_dict(
             raw_actions.get("detect_language"), "detect_language"
@@ -1252,8 +1260,6 @@ def _normalize_actions(raw_actions: Any) -> dict[str, Any]:
         result["add_reconstruction_metadata"] = dict(raw_actions.get("add_reconstruction_metadata"))
     if raw_actions.get("flag_for_reconstruction") is not None:
         result["flag_for_reconstruction"] = bool(raw_actions.get("flag_for_reconstruction"))
-    if raw_actions.get("apply_token_budget") is not None:
-        result["apply_token_budget"] = int(raw_actions.get("apply_token_budget"))
 
     # Preserve the `when` block only when declared so the normalised document
     # stays minimal for plugins that don't use action gates.
@@ -1319,7 +1325,6 @@ def _normalize_rule_dict(raw_rule: dict[str, Any]) -> dict[str, Any]:
         "derive_service_tag",
         "truncate_docstring",
         "max_docstring_length",
-        "normalize_entry_point",
         "detect_language",
         "detect_framework",
         "detect_package_manager",
@@ -1329,7 +1334,6 @@ def _normalize_rule_dict(raw_rule: dict[str, Any]) -> dict[str, Any]:
         "verify_integrity",
         "add_reconstruction_metadata",
         "flag_for_reconstruction",
-        "apply_token_budget",
         "when",
     ):
         if key in normalized:
@@ -1392,22 +1396,21 @@ def _normalize_plugin_document(
     plugin_id: str,
     fallback_name: str,
 ) -> dict[str, Any]:
-    if isinstance(raw_data, list):
-        rules_raw = raw_data
-        plugin_meta: dict[str, Any] = {}
-    elif isinstance(raw_data, dict):
-        plugin_meta = dict(raw_data)
-        if isinstance(plugin_meta.get("rules"), list):
-            rules_raw = plugin_meta.get("rules") or []
-        elif "name" in plugin_meta or "rule_id" in plugin_meta:
-            rules_raw = [plugin_meta]
-            plugin_meta = {}
-        else:
-            raise ValueError(
-                "Plugin YAML must be a list, a rule mapping, or contain a 'rules' list"
-            )
-    else:
-        raise ValueError("Plugin YAML must be a list or mapping")
+    """Canonicalize a raw-validated v2 plugin document.
+
+    Callers MUST validate the raw payload against bsg-plugin-schema-v2.json
+    before invoking this function; missing required keys, unknown keys and
+    legacy list/rule-mapping shorthands are rejected at the raw boundary.
+    """
+    if not isinstance(raw_data, dict):
+        raise ValueError(
+            "Plugin YAML must be a v2 plugin document mapping with a 'rules' list"
+        )
+    rules_raw = raw_data.get("rules")
+    if not isinstance(rules_raw, list):
+        raise ValueError(
+            "Plugin YAML must be a v2 plugin document mapping with a 'rules' list"
+        )
 
     normalized_rules: list[dict[str, Any]] = []
     for raw_rule in rules_raw:
@@ -1415,22 +1418,26 @@ def _normalize_plugin_document(
             raise ValueError("Rule entries must be mappings")
         normalized_rules.append(_normalize_rule_dict(raw_rule))
 
-    schema_version = str(plugin_meta.get("schema_version", _SCHEMA_VERSION))
+    schema_version = str(raw_data.get("schema_version", _SCHEMA_VERSION))
     doc: dict[str, Any] = {
         "schema_version": schema_version,
-        "plugin_id": str(plugin_meta.get("plugin_id", plugin_id)),
-        "name": str(plugin_meta.get("name", fallback_name)),
-        "version": str(plugin_meta.get("version", "1.0.0")),
-        "enabled": bool(plugin_meta.get("enabled", True)),
-        "description": str(plugin_meta.get("description", "")),
+        "plugin_id": str(raw_data.get("plugin_id", plugin_id)),
+        "name": str(raw_data.get("name", fallback_name)),
+        "version": str(raw_data.get("version", "1.0.0")),
+        "enabled": bool(raw_data.get("enabled", True)),
+        "description": str(raw_data.get("description", "")),
         "rules": normalized_rules,
     }
-    if "bidirectional" in plugin_meta:
-        doc["bidirectional"] = bool(plugin_meta["bidirectional"])
+    if "bidirectional" in raw_data:
+        doc["bidirectional"] = bool(raw_data["bidirectional"])
 
-    depends_on_raw = plugin_meta.get("depends_on")
+    depends_on_raw = raw_data.get("depends_on")
     if depends_on_raw is not None:
         doc["depends_on"] = _as_str_list(depends_on_raw, "depends_on")
+
+    for optional_key in ("class", "state", "state_reason"):
+        if optional_key in raw_data:
+            doc[optional_key] = raw_data[optional_key]
 
     return doc
 
@@ -1471,13 +1478,19 @@ def _find_line_hint(source_text: str, pointer: str) -> int | None:
 
 
 def _validate_plugin_document(
-    plugin_doc: dict[str, Any],
+    plugin_doc: Any,
     source_name: str,
     source_text: str,
     schema_version: str | None = None,
 ) -> None:
-    target_version = schema_version or str(
-        plugin_doc.get("schema_version", _SCHEMA_VERSION)
+    if not isinstance(plugin_doc, dict):
+        raise ValueError(
+            f"{source_name}: plugin document must be a mapping "
+            f"({_SCHEMA_VERSION})"
+        )
+    declared = plugin_doc.get("schema_version")
+    target_version = schema_version or (
+        declared if isinstance(declared, str) and declared.strip() else _SCHEMA_VERSION
     )
     if target_version != _SCHEMA_VERSION:
         raise ValueError(
@@ -1486,7 +1499,10 @@ def _validate_plugin_document(
         )
 
     validator = _get_plugin_validator(target_version)
-    errors = sorted(validator.iter_errors(plugin_doc), key=lambda item: list(item.path))
+    errors = sorted(
+        validator.iter_errors(plugin_doc),
+        key=lambda item: (list(item.path), item.message),
+    )
     if not errors:
         return
 
@@ -1498,6 +1514,34 @@ def _validate_plugin_document(
             f"{source_name}: line {line_hint}: {first_error.message} ({pointer})"
         )
     raise ValueError(f"{source_name}: {first_error.message} ({pointer})")
+
+
+def _load_plugin_document_raw(
+    raw_data: Any,
+    source_name: str,
+    source_text: str,
+    fallback_plugin_id: str,
+    fallback_name: str,
+) -> dict[str, Any]:
+    """Validate raw v2 plugin YAML first, then canonicalize it."""
+    if not isinstance(raw_data, dict):
+        raise ValueError(
+            f"{source_name}: plugin document must be a mapping "
+            f"({_SCHEMA_VERSION})"
+        )
+    declared = raw_data.get("schema_version")
+    if isinstance(declared, str) and declared.strip() and declared.strip() != _SCHEMA_VERSION:
+        raise ValueError(
+            f"{source_name}: unsupported schema_version '{declared.strip()}'. "
+            f"Expected '{_SCHEMA_VERSION}'."
+        )
+    _validate_plugin_document(
+        raw_data,
+        source_name,
+        source_text,
+        schema_version=(declared.strip() if isinstance(declared, str) and declared.strip() else _SCHEMA_VERSION),
+    )
+    return _normalize_plugin_document(raw_data, fallback_plugin_id, fallback_name)
 
 
 def _metadata_conditions_from_list(raw_list: Any) -> tuple[MetadataCondition, ...]:
@@ -1784,7 +1828,6 @@ def _rule_from_plugin_rule(
             derive_service_tag=bool(actions_raw.get("derive_service_tag", False)),
             truncate_docstring=bool(actions_raw.get("truncate_docstring", False)),
             max_docstring_length=int(actions_raw.get("max_docstring_length", 150)),
-            normalize_entry_point=bool(actions_raw.get("normalize_entry_point", False)),
             detect_language=dict(actions_raw.get("detect_language", {})),
             detect_framework=dict(actions_raw.get("detect_framework", {})),
             detect_package_manager=dict(actions_raw.get("detect_package_manager", {})),
@@ -1796,7 +1839,6 @@ def _rule_from_plugin_rule(
             verify_integrity=bool(actions_raw.get("verify_integrity", False)),
             add_reconstruction_metadata=dict(actions_raw.get("add_reconstruction_metadata", {})),
             flag_for_reconstruction=bool(actions_raw.get("flag_for_reconstruction", False)),
-            apply_token_budget=actions_raw.get("apply_token_budget"),
         ),
     )
 
@@ -1879,10 +1921,16 @@ def _rule_to_document(rule: RuleDefinition) -> dict[str, Any]:
             "add_usn_tags": list(rule.actions.add_usn_tags),
             "derive_scope_tier": rule.actions.derive_scope_tier,
             "derive_service_tag": rule.actions.derive_service_tag,
+            "truncate_docstring": rule.actions.truncate_docstring,
+            "max_docstring_length": rule.actions.max_docstring_length,
+            "detect_language": dict(rule.actions.detect_language),
+            "detect_framework": dict(rule.actions.detect_framework),
+            "detect_package_manager": dict(rule.actions.detect_package_manager),
+            "detect_infra": dict(rule.actions.detect_infra),
+            "assign_category": dict(rule.actions.assign_category),
         },
     }
 
-    # Emit optional fields only when non-empty to keep serialised docs tidy.
     if rule.score:
         doc["score"] = rule.score
     if rule.tags:
@@ -1893,6 +1941,16 @@ def _rule_to_document(rule: RuleDefinition) -> dict[str, Any]:
         ]
     if not rule.actions.when.is_empty:
         doc["actions"]["when"] = _when_clause_to_dict(rule.actions.when)
+    if rule.actions.verify_coverage:
+        doc["actions"]["verify_coverage"] = True
+    if rule.actions.verify_integrity:
+        doc["actions"]["verify_integrity"] = True
+    if rule.actions.add_reconstruction_metadata:
+        doc["actions"]["add_reconstruction_metadata"] = dict(
+            rule.actions.add_reconstruction_metadata
+        )
+    if rule.actions.flag_for_reconstruction:
+        doc["actions"]["flag_for_reconstruction"] = True
 
     # Bidirectional matchers (v2) — emit only when non-default
     if rule.match.gap_entity_types:
@@ -1907,20 +1965,6 @@ def _rule_to_document(rule: RuleDefinition) -> dict[str, Any]:
         doc["matchers"]["byte_range_end"] = rule.match.byte_range_end
     if rule.match.content_hash_pattern is not None:
         doc["matchers"]["content_hash_pattern"] = rule.match.content_hash_pattern
-
-    # Bidirectional actions (v2) — emit only when non-default
-    if rule.actions.verify_coverage:
-        doc["actions"]["verify_coverage"] = rule.actions.verify_coverage
-    if rule.actions.verify_integrity:
-        doc["actions"]["verify_integrity"] = rule.actions.verify_integrity
-    if rule.actions.add_reconstruction_metadata:
-        doc["actions"]["add_reconstruction_metadata"] = dict(
-            rule.actions.add_reconstruction_metadata
-        )
-    if rule.actions.flag_for_reconstruction:
-        doc["actions"]["flag_for_reconstruction"] = rule.actions.flag_for_reconstruction
-    if rule.actions.apply_token_budget is not None:
-        doc["actions"]["apply_token_budget"] = rule.actions.apply_token_budget
 
     return doc
 
@@ -2055,30 +2099,132 @@ def _rules_config_fingerprint(
     return _hash_bytes(payload.encode("utf-8"))
 
 
+def _topological_plugin_order(
+    entries: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Stable topological order over plugin entries by declared plugin_id.
+
+    Dependencies are plugin_ids from ``depends_on``. Missing dependencies add
+    no edge (reported separately). Cyclic components are appended in original
+    deterministic order so their rules still load/validate in lenient mode.
+    """
+    id_to_indices: dict[str, list[int]] = defaultdict(list)
+    for index, entry in enumerate(entries):
+        id_to_indices[str(entry["plugin_id"])].append(index)
+    n = len(entries)
+    dependencies: dict[int, set[int]] = {i: set() for i in range(n)}
+    dependents: dict[int, set[int]] = defaultdict(set)
+    for index, entry in enumerate(entries):
+        for dep in entry.get("deps") or []:
+            for target_index in id_to_indices.get(str(dep), ()):
+                # Self-dependency is a cycle; keep the edge so cycle detection
+                # sees it, but never let it block compiling the plugin.
+                if target_index != index:
+                    dependencies[index].add(target_index)
+                    dependents[target_index].add(index)
+    indegree = {i: len(dependencies[i]) for i in range(n)}
+    import heapq
+
+    ready = [i for i in range(n) if indegree[i] == 0]
+    heapq.heapify(ready)
+    ordered_indices: list[int] = []
+    while ready:
+        current = heapq.heappop(ready)
+        ordered_indices.append(current)
+        for dependent in sorted(dependents.get(current, ())):
+            indegree[dependent] -= 1
+            if indegree[dependent] == 0:
+                heapq.heappush(ready, dependent)
+
+    remaining = [i for i in range(n) if i not in set(ordered_indices)]
+    cycle_issues: list[dict[str, Any]] = []
+    for index, entry in enumerate(entries):
+        if str(entry["plugin_id"]) in (entry.get("deps") or []):
+            pid = str(entry["plugin_id"])
+            cycle_issues.append(
+                {
+                    "plugin": pid,
+                    "cycle": [pid],
+                    "resolution": "remove the self-dependency from depends_on",
+                }
+            )
+    # Deterministic SCC decomposition (Tarjan) over remaining cyclic nodes.
+    index_counter = [0]
+    stack: list[int] = []
+    on_stack: set[int] = set()
+    indices: dict[int, int] = {}
+    lowlinks: dict[int, int] = {}
+
+    def _strongconnect(v: int) -> None:
+        indices[v] = index_counter[0]
+        lowlinks[v] = index_counter[0]
+        index_counter[0] += 1
+        stack.append(v)
+        on_stack.add(v)
+        for w in sorted(dependencies.get(v, ())):
+            if w not in remaining_set:
+                continue
+            if w not in indices:
+                _strongconnect(w)
+                lowlinks[v] = min(lowlinks[v], lowlinks[w])
+            elif w in on_stack:
+                lowlinks[v] = min(lowlinks[v], indices[w])
+        if lowlinks[v] == indices[v]:
+            component: list[int] = []
+            while True:
+                w = stack.pop()
+                on_stack.discard(w)
+                component.append(w)
+                if w == v:
+                    break
+            # Only cycles (size > 1) or explicit self-dependencies.
+            if len(component) > 1:
+                ids = sorted({str(entries[i]["plugin_id"]) for i in component})
+                cycle_issues.append(
+                    {
+                        "plugin": ids[0],
+                        "cycle": ids,
+                        "resolution": "remove or break the depends_on cycle",
+                    }
+                )
+
+    remaining_set = set(remaining)
+    for node in sorted(remaining):
+        if node in remaining_set and node not in indices:
+            _strongconnect(node)
+    cycle_issues.sort(
+        key=lambda item: (item.get("plugin", ""), tuple(item.get("cycle", [])))
+    )
+    ordered = [entries[i] for i in ordered_indices] + [entries[i] for i in remaining]
+    return ordered, cycle_issues
+
+
 def _detect_dependency_issues(
     plugin_dependencies: dict[str, list[str]],
     loaded_plugins: set[str],
+    cycle_issues: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Identify missing plugin dependencies.
+    """Identify missing and cyclic plugin dependencies.
 
-    Returns a list of issue dicts with keys: plugin, missing, resolution.
+    Missing issues carry keys: plugin, missing, resolution. Cycle issues carry
+    keys: plugin, cycle, resolution.
     """
-
     issues: list[dict[str, Any]] = []
     for plugin_id, deps in sorted(plugin_dependencies.items()):
         for dep in deps:
-            normalized_dep = _plugin_alias(dep)
-            if normalized_dep not in loaded_plugins and dep not in loaded_plugins:
+            if dep not in loaded_plugins:
                 issues.append(
                     {
                         "plugin": plugin_id,
                         "missing": dep,
                         "resolution": (
-                            f"add '{dep}' to rules.builtin_plugins or "
-                            "enable the plugin in your batho.yaml"
+                            f"add plugin_id '{dep}' (or enable its plugin) in "
+                            "rules.builtin_plugins / custom plugin sources"
                         ),
                     }
                 )
+    if cycle_issues:
+        issues.extend(cycle_issues)
     return issues
 
 
@@ -2171,8 +2317,10 @@ def _detect_rule_conflicts(
             for reason in reasons:
                 warnings.append(
                     {
-                        "rule_a": rule_list[i].name,
-                        "rule_b": rule_list[j].name,
+                        "rule_a": rule_list[i].rule_id,
+                        "rule_b": rule_list[j].rule_id,
+                        "rule_a_name": rule_list[i].name,
+                        "rule_b_name": rule_list[j].name,
                         "plugin_a": rule_list[i].plugin,
                         "plugin_b": rule_list[j].plugin,
                         "priority_a": rule_list[i].priority,
@@ -2197,7 +2345,7 @@ def _load_rules_from_cache(cache_payload: dict[str, Any]) -> list[RuleDefinition
         except Exception as exc:
             _LOGGER.debug("cached_rule_restore_skipped", error=str(exc))
             continue
-    return rules
+    return _sort_rules_canonical(rules)
 
 
 def _rule_ids_by_plugin_file(paths: list[Path]) -> dict[str, Path]:
@@ -2225,21 +2373,22 @@ def _rule_ids_by_plugin_file(paths: list[Path]) -> dict[str, Path]:
 
 
 def _register_rule(
-    rules_by_name: dict[str, RuleDefinition],
+    rules_by_id: dict[str, RuleDefinition],
     rule: RuleDefinition,
     stats: dict[str, Any],
 ) -> None:
-    key = rule.name.lower()
-    previous = rules_by_name.get(key)
+    key = rule.rule_id
+    previous = rules_by_id.get(key)
     if previous is not None:
         stats.setdefault("shadowed_rules", []).append(
             {
+                "rule_id": rule.rule_id,
                 "rule": rule.name,
                 "previous_plugin": previous.plugin,
                 "new_plugin": rule.plugin,
             }
         )
-    rules_by_name[key] = rule
+    rules_by_id[key] = rule
 
 
 def _plugin_matches(rule_plugin: str, override_plugin: str) -> bool:
@@ -2252,16 +2401,16 @@ def _plugin_matches(rule_plugin: str, override_plugin: str) -> bool:
 
 
 def _apply_rule_overrides(
-    rules_by_name: dict[str, RuleDefinition],
+    rules_by_id: dict[str, RuleDefinition],
     overrides: Any,
     strict_validation: bool,
     stats: dict[str, Any],
     logger: Any,
 ) -> dict[str, RuleDefinition]:
     if not overrides:
-        return rules_by_name
+        return rules_by_id
 
-    updated = dict(rules_by_name)
+    updated = dict(rules_by_id)
 
     def _handle_error(message: str) -> None:
         stats["errors"].append(message)
@@ -2281,14 +2430,13 @@ def _apply_rule_overrides(
         """Apply a single patch dict to an existing rule and re-register it."""
         merged_rule = _merge_dict(_rule_to_document(existing), patch)
         try:
-            normalized = _normalize_rule_dict(merged_rule)
             wrapper_doc = {
                 "schema_version": existing.schema_version,
                 "plugin_id": existing.plugin,
                 "name": existing.plugin,
                 "version": "1.0.0",
                 "enabled": True,
-                "rules": [normalized],
+                "rules": [merged_rule],
             }
             _validate_plugin_document(
                 wrapper_doc,
@@ -2296,6 +2444,7 @@ def _apply_rule_overrides(
                 "",
                 schema_version=existing.schema_version,
             )
+            normalized = _normalize_rule_dict(merged_rule)
             compiled = _rule_from_plugin_rule(
                 existing.plugin,
                 normalized,
@@ -2306,66 +2455,70 @@ def _apply_rule_overrides(
             _handle_error(f"Invalid override for {override_key}: {exc}")
             return
 
-        lookup = existing.name.lower()
-        if compiled.name.lower() != lookup:
+        lookup = existing.rule_id
+        if compiled.rule_id != lookup:
             updated.pop(lookup, None)
         _register_rule(updated, compiled, stats)
         stats["overrides_applied"] = int(stats.get("overrides_applied", 0)) + 1
 
-    # Detect flat rule_overrides format: {rule_name: {severity: ...}}
-    # vs nested plugins_overrides format: {plugin_id: {rule_name: {severity: ...}}}
-    rule_names_lower = {k.lower() for k in updated.keys()}
-    override_keys_lower = [str(k).lower() for k in overrides.keys()]
-    is_flat = bool(rule_names_lower) and all(
-        k in rule_names_lower for k in override_keys_lower
-    )
+    # Flat format: {rule_id: patch} vs nested plugins_overrides format:
+    # {plugin_id: {rule_id: patch}}. Both key on stable rule_id only.
+    rule_ids = set(updated.keys())
+    override_keys = [str(k).strip() for k in overrides.keys()]
+    is_flat = bool(rule_ids) and all(k in rule_ids for k in override_keys)
+    if not is_flat and override_keys and all(
+        isinstance(value, dict)
+        and not any(isinstance(inner, dict) for inner in value.values())
+        for value in overrides.values()
+    ):
+        # Flat map targeting missing rule_id(s): report not-found rather than
+        # misinterpreting the unknown rule id as a plugin namespace.
+        is_flat = True
 
     if is_flat:
-        # Flat format: {rule_name: patch_dict}
-        for rule_name, patch in overrides.items():
+        for rule_id, patch in overrides.items():
             if not isinstance(patch, dict):
-                _handle_error(f"rule_overrides.{rule_name} must be a mapping")
+                _handle_error(f"rule_overrides.{rule_id} must be a mapping")
                 continue
-            lookup = str(rule_name).strip().lower()
+            lookup = str(rule_id).strip()
             if not lookup:
-                _handle_error("rule_overrides contains an empty rule name")
+                _handle_error("rule_overrides contains an empty rule id")
                 continue
             existing = updated.get(lookup)
             if existing is None:
-                _handle_error(f"Override target not found: rule={rule_name}")
+                _handle_error(f"Override target not found: rule={rule_id}")
                 continue
-            _apply_patch_to_rule(existing, patch, f"rule:{rule_name}")
+            _apply_patch_to_rule(existing, patch, f"rule:{rule_id}")
         return updated
 
-    # Nested format: {plugin_id: {rule_name: patch_dict}}
     for plugin_name, plugin_overrides in overrides.items():
         plugin_key = str(plugin_name)
         if not isinstance(plugin_overrides, dict):
             _handle_error(f"plugins.overrides.{plugin_key} must be a mapping")
             continue
 
-        for rule_name, patch in plugin_overrides.items():
+        for rule_id, patch in plugin_overrides.items():
             if not isinstance(patch, dict):
                 _handle_error(
-                    f"plugins.overrides.{plugin_key}.{rule_name} must be a mapping"
+                    f"plugins.overrides.{plugin_key}.{rule_id} must be a mapping"
                 )
                 continue
 
-            lookup = str(rule_name).strip().lower()
+            lookup = str(rule_id).strip()
             if not lookup:
                 _handle_error(
-                    f"plugins.overrides.{plugin_key} contains an empty rule name"
+                    f"plugins.overrides.{plugin_key} contains an empty rule id"
                 )
                 continue
 
             existing = updated.get(lookup)
             if existing is None or not _plugin_matches(existing.plugin, plugin_key):
                 _handle_error(
-                    f"Override target not found: plugin={plugin_key} rule={rule_name}"
+                    f"Override target not found: plugin={plugin_key} rule={rule_id}"
                 )
                 continue
 
-            _apply_patch_to_rule(existing, patch, f"{plugin_key}.{rule_name}")
+            _apply_patch_to_rule(existing, patch, f"{plugin_key}.{rule_id}")
 
     return updated
 
@@ -2650,88 +2803,114 @@ def load_effective_rules(
             stats["rules_loaded"] = len(cached_rules)
             return cached_rules, stats
 
-    rules_by_name: dict[str, RuleDefinition] = {}
+    rules_by_id: dict[str, RuleDefinition] = {}
     loaded_plugin_versions: dict[str, str] = {}
     loaded_plugin_schema_versions: dict[str, str] = {}
     plugin_dependencies: dict[str, list[str]] = {}
-    # plugin_id (as stamped on rules) -> source YAML path — persisted into
-    # run_artifacts.rule_stats so fitness scores attribute rules to files.
+    # plugin attribution name (as stamped on rules) -> source YAML path —
+    # persisted into run_artifacts.rule_stats so fitness scores attribute
+    # rules to files.
     plugin_files: dict[str, str] = {}
+    plugin_entries: list[dict[str, Any]] = []
+
+    def _add_plugin_entry(
+        *,
+        kind: str,
+        plugin_name: str,
+        plugin_doc: dict[str, Any],
+        plugin_schema_version: str,
+        plugin_path: Path | None,
+        alias_name: str = "",
+        skip_rule_ids: set[str] | None = None,
+    ) -> None:
+        plugin_id = str(plugin_doc.get("plugin_id") or plugin_name)
+        version = str(plugin_doc.get("version", "1.0.0"))
+        deps = [str(dep).strip() for dep in (plugin_doc.get("depends_on") or []) if str(dep).strip()]
+        if deps:
+            plugin_dependencies.setdefault(plugin_id, [])
+            for dep in deps:
+                if dep not in plugin_dependencies[plugin_id]:
+                    plugin_dependencies[plugin_id].append(dep)
+        loaded_plugin_versions[plugin_id] = version
+        loaded_plugin_schema_versions[plugin_id] = plugin_schema_version
+        if plugin_path is not None:
+            plugin_files[plugin_name] = plugin_path.as_posix()
+        plugin_entries.append(
+            {
+                "kind": kind,
+                "plugin_name": plugin_name,
+                "plugin_id": plugin_id,
+                "plugin_doc": plugin_doc,
+                "schema_version": plugin_schema_version,
+                "path": plugin_path,
+                "alias_name": alias_name,
+                "deps": deps,
+                "skip_rule_ids": skip_rule_ids or set(),
+            }
+        )
 
     for alias_name, plugin_name, plugin_path in selected_plugins:
         try:
             raw_data, source_text = _read_yaml_with_text(plugin_path)
-            plugin_doc = _normalize_plugin_document(raw_data, plugin_name, plugin_name)
-            plugin_schema_version = str(
-                plugin_doc.get("schema_version", _SCHEMA_VERSION)
-            )
-            _validate_plugin_document(
-                plugin_doc,
+            plugin_doc = _load_plugin_document_raw(
+                raw_data,
                 plugin_path.as_posix(),
                 source_text,
-                schema_version=plugin_schema_version,
+                plugin_name,
+                plugin_name,
             )
-            if not plugin_doc.get("enabled", True):
-                continue
-
-            stats["builtin_plugins_loaded"] += 1
-            plugin_files[plugin_name] = plugin_path.as_posix()
-            loaded_plugin_versions[plugin_name] = str(
-                plugin_doc.get("version", "1.0.0")
-            )
-            loaded_plugin_schema_versions[plugin_name] = plugin_schema_version
-
-            deps = plugin_doc.get("depends_on") or []
-            if deps:
-                plugin_dependencies[plugin_name] = list(deps)
-
-            plugin_bidirectional = bool(plugin_doc.get("bidirectional", False))
-            for raw_rule in plugin_doc.get("rules", []):
-                compiled = _rule_from_plugin_rule(
-                    plugin_name,
-                    raw_rule,
-                    schema_version=plugin_schema_version,
-                    plugin_bidirectional=plugin_bidirectional,
-                )
-                _register_rule(rules_by_name, compiled, stats)
         except Exception as exc:
             _handle_error(f"Invalid built-in plugin '{alias_name}': {exc}")
+            continue
+        if not plugin_doc.get("enabled", True):
+            continue
+        stats["builtin_plugins_loaded"] += 1
+        _add_plugin_entry(
+            kind="builtin",
+            plugin_name=plugin_name,
+            plugin_doc=plugin_doc,
+            plugin_schema_version=str(plugin_doc.get("schema_version", _SCHEMA_VERSION)),
+            plugin_path=plugin_path,
+            alias_name=alias_name,
+        )
 
     custom_inline = cfg.get("custom_rules_inline") or []
     if not isinstance(custom_inline, list):
         _handle_error("rules.custom_rules_inline must be a list")
         custom_inline = []
-
     stats["custom_inline_count"] = len(custom_inline)
     if custom_inline:
         try:
-            plugin_doc = _normalize_plugin_document(
-                custom_inline, "custom_inline", "custom_inline"
-            )
-            plugin_schema_version = str(
-                plugin_doc.get("schema_version", _SCHEMA_VERSION)
-            )
+            inline_raw = {
+                "schema_version": _SCHEMA_VERSION,
+                "plugin_id": "custom_inline",
+                "name": "custom_inline",
+                "version": "1.0.0",
+                "enabled": True,
+                "rules": custom_inline,
+            }
             _validate_plugin_document(
-                plugin_doc,
+                inline_raw,
                 "rules.custom_rules_inline",
                 "",
-                schema_version=plugin_schema_version,
+                schema_version=_SCHEMA_VERSION,
             )
-            plugin_bidirectional = bool(plugin_doc.get("bidirectional", False))
-            for raw_rule in plugin_doc.get("rules", []):
-                compiled = _rule_from_plugin_rule(
-                    "custom_inline",
-                    raw_rule,
-                    schema_version=plugin_schema_version,
-                    plugin_bidirectional=plugin_bidirectional,
-                )
-                _register_rule(rules_by_name, compiled, stats)
+            inline_doc = _normalize_plugin_document(
+                inline_raw, "custom_inline", "custom_inline"
+            )
+            _add_plugin_entry(
+                kind="inline",
+                plugin_name="custom_inline",
+                plugin_doc=inline_doc,
+                plugin_schema_version=_SCHEMA_VERSION,
+                plugin_path=None,
+            )
         except Exception as exc:
             _handle_error(f"Invalid inline custom rules: {exc}")
 
-    custom_plugin_files: list[tuple[Path, str]] = []
+    custom_plugin_files: list[tuple[Path, str, str]] = []
     if custom_rules_path is not None:
-        custom_plugin_files.append((custom_rules_path, "custom_file"))
+        custom_plugin_files.append((custom_rules_path, "custom_file", "custom_file"))
     for path in custom_rules_dir_files:
         # RUL-08: a custom_rules_path inside custom_rules_dir would load the
         # same YAML twice (double stats + spurious shadowed_rules).
@@ -2739,48 +2918,35 @@ def load_effective_rules(
             continue
         # RUL-07: full filename keeps same-stem .yaml/.yml pairs distinct
         # (retry.yaml vs retry.yml) instead of colliding on the stem.
-        custom_plugin_files.append((path, f"custom_dir:{path.name}"))
+        custom_plugin_files.append((path, f"custom_dir:{path.name}", "custom_dir"))
 
-    for plugin_path, plugin_name in custom_plugin_files:
+    for plugin_path, plugin_name, kind in custom_plugin_files:
         try:
             raw_data, source_text = _read_yaml_with_text(plugin_path)
-            plugin_doc = _normalize_plugin_document(
+            plugin_doc = _load_plugin_document_raw(
                 raw_data,
+                plugin_path.as_posix(),
+                source_text,
                 plugin_name,
                 plugin_path.stem,
             )
-            plugin_schema_version = str(
-                plugin_doc.get("schema_version", _SCHEMA_VERSION)
-            )
-            _validate_plugin_document(
-                plugin_doc,
-                plugin_path.as_posix(),
-                source_text,
-                schema_version=plugin_schema_version,
-            )
             rules_in_file = len(plugin_doc.get("rules", []))
             stats["custom_file_count"] += rules_in_file
-            plugin_files[plugin_name] = plugin_path.as_posix()
-            if plugin_name.startswith("custom_dir:"):
+            if kind == "custom_dir":
                 stats["custom_dir_rule_count"] += rules_in_file
-            plugin_bidirectional = bool(plugin_doc.get("bidirectional", False))
+            if not plugin_doc.get("enabled", True):
+                continue
             # Dual-home rule-id precedence (A4): repo-home rules whose ids
             # the agent layer claims are replaced, not double-loaded.
             skip_rule_ids = repo_shadowed_rule_ids.get(plugin_path.as_posix())
-            for raw_rule in plugin_doc.get("rules", []):
-                if (
-                    skip_rule_ids
-                    and isinstance(raw_rule, dict)
-                    and str(raw_rule.get("rule_id") or "").strip() in skip_rule_ids
-                ):
-                    continue
-                compiled = _rule_from_plugin_rule(
-                    plugin_name,
-                    raw_rule,
-                    schema_version=plugin_schema_version,
-                    plugin_bidirectional=plugin_bidirectional,
-                )
-                _register_rule(rules_by_name, compiled, stats)
+            _add_plugin_entry(
+                kind=kind,
+                plugin_name=plugin_name,
+                plugin_doc=plugin_doc,
+                plugin_schema_version=str(plugin_doc.get("schema_version", _SCHEMA_VERSION)),
+                plugin_path=plugin_path,
+                skip_rule_ids=skip_rule_ids,
+            )
         except yaml.YAMLError as exc:
             line_hint = None
             mark = getattr(exc, "problem_mark", None)
@@ -2799,8 +2965,50 @@ def load_effective_rules(
                 f"Failed to load custom rule file '{plugin_path}': {exc}"
             )
 
-    rules_by_name = _apply_rule_overrides(
-        rules_by_name=rules_by_name,
+    ordered_entries, cycle_issues = _topological_plugin_order(plugin_entries)
+    for entry in ordered_entries:
+        plugin_doc = entry["plugin_doc"]
+        plugin_name = entry["plugin_name"]
+        plugin_schema_version = entry["schema_version"]
+        plugin_bidirectional = bool(plugin_doc.get("bidirectional", False))
+        skip_rule_ids = entry["skip_rule_ids"]
+        kind = entry["kind"]
+        plugin_path = entry["path"]
+        alias_name = entry["alias_name"]
+        for raw_rule in plugin_doc.get("rules", []):
+            try:
+                if (
+                    skip_rule_ids
+                    and isinstance(raw_rule, dict)
+                    and str(raw_rule.get("rule_id") or "").strip() in skip_rule_ids
+                ):
+                    continue
+                compiled = _rule_from_plugin_rule(
+                    plugin_name,
+                    raw_rule,
+                    schema_version=plugin_schema_version,
+                    plugin_bidirectional=plugin_bidirectional,
+                )
+                _register_rule(rules_by_id, compiled, stats)
+            except Exception as exc:
+                rule_label = (
+                    str(raw_rule.get("rule_id") or "?")
+                    if isinstance(raw_rule, dict)
+                    else "?"
+                )
+                if kind == "builtin":
+                    _handle_error(
+                        f"Invalid built-in plugin '{alias_name}': rule '{rule_label}': {exc}"
+                    )
+                elif kind == "inline":
+                    _handle_error(f"Invalid inline custom rules: rule '{rule_label}': {exc}")
+                else:
+                    _handle_error(
+                        f"Failed to load custom rule file '{plugin_path}': rule '{rule_label}': {exc}"
+                    )
+
+    rules_by_id = _apply_rule_overrides(
+        rules_by_id=rules_by_id,
         overrides=cfg.get("plugins_overrides") or cfg.get("rule_overrides") or {},
         strict_validation=strict_validation,
         stats=stats,
@@ -2808,23 +3016,21 @@ def load_effective_rules(
     )
 
     effective_rules: list[RuleDefinition] = []
-    for rule in sorted(
-        rules_by_name.values(), key=lambda item: (item.priority, item.name.lower())
-    ):
+    for rule in _sort_rules_canonical(rules_by_id.values()):
         if not rule.enabled:
             stats["rules_disabled"] += 1
             continue
-        if rule.name.lower() in disabled_rules:
+        if rule.rule_id in disabled_rules:
             stats["rules_disabled"] += 1
             continue
         effective_rules.append(rule)
 
     stats["rules_loaded"] = len(effective_rules)
 
-    # Phase 1: dependency + conflict detection, executed after effective set resolved.
     dependency_issues = _detect_dependency_issues(
         plugin_dependencies,
         loaded_plugins=set(loaded_plugin_versions.keys()),
+        cycle_issues=cycle_issues,
     )
     conflict_warnings = _detect_rule_conflicts(effective_rules)
 
@@ -2837,10 +3043,16 @@ def load_effective_rules(
     stats["conflict_warnings"] = conflict_warnings
 
     for issue in dependency_issues:
-        msg = (
-            f"plugin dependency issue: {issue['plugin']} -> "
-            f"{issue['missing']}"
-        )
+        if issue.get("cycle"):
+            msg = (
+                "plugin dependency cycle: "
+                + " -> ".join(issue.get("cycle"))
+            )
+        else:
+            msg = (
+                f"plugin dependency issue: {issue.get('plugin')} -> "
+                f"{issue.get('missing')}"
+            )
         if strict_validation:
             stats["errors"].append(msg)
         else:
@@ -3194,7 +3406,8 @@ def _infer_semantic_tags(entity: Entity, rel_file_path: str) -> set[str]:
 def _apply_semantic_usn_tags(graph: "GraphBackend", root_path: Path) -> int:
     updated = 0
 
-    for entity_id, entity in list(graph.entities.items()):
+    for entity_id in sorted(graph.entities):
+        entity = graph.entities[entity_id]
         rel_file_path = _to_relative_posix(entity.file, root_path)
         inferred = _infer_semantic_tags(entity, rel_file_path)
         if not inferred:
@@ -3241,6 +3454,21 @@ def _relationship_type_name(relation: Any) -> str:
     return _normalize_edge_name(str(rel_type))
 
 
+def _relationship_sort_key(relation: Any) -> tuple[str, str, str, str]:
+    """Canonical input-relationship order for deterministic derivations."""
+    metadata = getattr(relation, "metadata", None)
+    if isinstance(metadata, dict):
+        metadata_key = repr(sorted((str(k), repr(v)) for k, v in metadata.items()))
+    else:
+        metadata_key = ""
+    return (
+        str(getattr(relation, "source_id", "")),
+        str(getattr(relation, "target_id", "")),
+        _relationship_type_name(relation),
+        metadata_key,
+    )
+
+
 def _looks_like_cleanup_target(entity: Entity) -> bool:
     tokens = _tokenize_identifier(entity.name)
     if entity.signature:
@@ -3251,12 +3479,12 @@ def _looks_like_cleanup_target(entity: Entity) -> bool:
 def _derive_semantic_relations(graph: "GraphBackend") -> list[Relationship]:
     semantic_relations: list[Relationship] = []
     tags_by_entity = {
-        entity_id: _entity_usn_tags(entity)
-        for entity_id, entity in graph.entities.items()
+        entity_id: _entity_usn_tags(graph.entities[entity_id])
+        for entity_id in sorted(graph.entities)
     }
     key_tokens_by_entity = {
-        entity_id: _semantic_key_tokens(entity.name)
-        for entity_id, entity in graph.entities.items()
+        entity_id: _semantic_key_tokens(graph.entities[entity_id].name)
+        for entity_id in sorted(graph.entities)
     }
     seen = {
         (str(rel.source_id), str(rel.target_id), _relationship_type_name(rel))
@@ -3285,7 +3513,7 @@ def _derive_semantic_relations(graph: "GraphBackend") -> list[Relationship]:
             )
         )
 
-    for relation in graph.relationships:
+    for relation in sorted(graph.relationships, key=_relationship_sort_key):
         source_id = str(getattr(relation, "source_id", ""))
         target_id = str(getattr(relation, "target_id", ""))
         if source_id not in graph.entities or target_id not in graph.entities:
@@ -3367,8 +3595,12 @@ def _derive_semantic_relations(graph: "GraphBackend") -> list[Relationship]:
                     "db_inside_loop_scope",
                 )
 
-    infra_entities = graph.entity_ids_by_type(EntityType.INFRASTRUCTURE_CONFIG)
-    env_entities = graph.entity_ids_by_type(EntityType.ENVIRONMENT_VARIABLE)
+    infra_entities = sorted(
+        graph.entity_ids_by_type(EntityType.INFRASTRUCTURE_CONFIG)
+    )
+    env_entities = sorted(
+        graph.entity_ids_by_type(EntityType.ENVIRONMENT_VARIABLE)
+    )
 
     infra_token_index: dict[str, set[str]] = defaultdict(set)
     infra_tokens_by_id: dict[str, set[str]] = {}
@@ -3635,7 +3867,8 @@ def _derive_tag_driven_relations(
 
     # File grouping shared by the enclosing_or_nearest selector.
     ents_by_file: dict[str, list[tuple[str, Entity]]] = defaultdict(list)
-    for eid, ent in graph.entities.items():
+    for eid in sorted(graph.entities):
+        ent = graph.entities[eid]
         ents_by_file[getattr(ent, "file", "") or ""].append((eid, ent))
     for members in ents_by_file.values():
         members.sort(key=lambda item: (item[1].start_line, item[0]))
@@ -3644,7 +3877,8 @@ def _derive_tag_driven_relations(
     # RUL-06: one-time indexes — without them each hint linearly scans all
     # entities (O(hints × N), quadratic when hints ~ N).
     fqn_index: dict[str, list[str]] = defaultdict(list)
-    for _eid, _ent in graph.entities.items():
+    for _eid in sorted(graph.entities):
+        _ent = graph.entities[_eid]
         fqn_index[getattr(_ent, "fqn", "")].append(_eid)
     pattern_cache: dict[str, list[str]] = {}
     for eid in sorted(graph.entities):
@@ -3686,7 +3920,8 @@ def _derive_tag_driven_relations(
 
     # --- Pass 2: semantic-family similarity (directory-bounded, top-K) ---
     families: dict[str, tuple[float, list[str]]] = {}
-    for eid, ent in graph.entities.items():
+    for eid in sorted(graph.entities):
+        ent = graph.entities[eid]
         md = ent.metadata if isinstance(ent.metadata, dict) else {}
         if entity_is_quarantined(eid, md):
             continue  # ghosts/noise never enter similarity edges
@@ -3760,7 +3995,8 @@ def _derive_tag_driven_relations(
     }
     name_index: dict[str, list[str]] = defaultdict(list)
     stem_index: dict[str, list[str]] = defaultdict(list)
-    for eid, ent in graph.entities.items():
+    for eid in sorted(graph.entities):
+        ent = graph.entities[eid]
         name_index[str(ent.name).lower()].append(eid)
         stem = _file_stem_lower(getattr(ent, "file", "") or "")
         if stem:
@@ -4394,6 +4630,123 @@ def _validate_capture_references(
         _validate_value_captures(rule_id, key, value, compiled)
 
 
+class _RuleApplyState(dict):
+    """Per-entity tag cache carrying ownership + verification context.
+
+    A dict subclass keeps the public ``_apply_rule_actions`` positional
+    signature unchanged (Wave 1D isolation tests monkeypatch it) while giving
+    the action engine out-of-band state: ``owned_keys`` implements
+    first-writer-wins scalar metadata ownership, ``coverage_reports`` carries
+    the per-file grouping used by ``verify_coverage``.
+    """
+
+    def __init__(
+        self,
+        initial: dict[str, set[str]] | None = None,
+        *,
+        owned_keys: set[str] | None = None,
+        coverage_reports: dict[str, tuple[bool, str]] | None = None,
+    ) -> None:
+        super().__init__(initial or {})
+        self.owned_keys: set[str] | None = owned_keys
+        self.coverage_reports = coverage_reports
+
+
+def _build_coverage_reports(
+    entities: Iterable[Entity], root_path: Path
+) -> dict[str, tuple[bool, str]]:
+    """Per-file contiguity/overlap check over entity byte spans."""
+    grouped: dict[str, list[Entity]] = defaultdict(list)
+    for entity in entities:
+        rel = _to_relative_posix(getattr(entity, "file", "") or "", root_path)
+        grouped[rel].append(entity)
+    reports: dict[str, tuple[bool, str]] = {}
+    for rel, file_entities in grouped.items():
+        ordered = sorted(
+            file_entities,
+            key=lambda ent: (
+                int(ent.start_byte or 0),
+                int(ent.end_byte or 0),
+                str(ent.id),
+            ),
+        )
+        cursor = 0
+        ok = True
+        reason = ""
+        for ent in ordered:
+            start = int(ent.start_byte or 0)
+            end = int(ent.end_byte or 0)
+            if end < start:
+                ok, reason = False, "invalid_byte_range"
+                break
+            if start > cursor:
+                ok, reason = False, "coverage_gap"
+                break
+            if start < cursor:
+                ok, reason = False, "coverage_overlap"
+                break
+            cursor = end
+        if ok and rel:
+            candidate = Path(root_path) / rel
+            try:
+                if candidate.is_file():
+                    file_size = candidate.stat().st_size
+                    if cursor < file_size:
+                        ok, reason = False, "coverage_gap"
+                    elif cursor > file_size:
+                        ok, reason = False, "coverage_beyond_file"
+            except OSError as exc:
+                _LOGGER.debug(
+                    "coverage_file_stat_failed", path=rel, error=str(exc)
+                )
+        reports[rel] = (ok, reason)
+    return reports
+
+
+def _verify_entity_coverage(
+    entity: Entity,
+    rel_file_path: str,
+    coverage_reports: dict[str, tuple[bool, str]] | None,
+) -> tuple[bool, str]:
+    raw_bytes = getattr(entity, "raw_bytes", None)
+    raw_content = getattr(entity, "raw_content", None)
+    if raw_bytes is None and raw_content is None:
+        return False, "missing_raw_content"
+    start = int(entity.start_byte or 0)
+    end = int(entity.end_byte or 0)
+    if end < start:
+        return False, "invalid_byte_range"
+    if raw_bytes is not None:
+        byte_length = len(raw_bytes)
+    else:
+        byte_length = len(str(raw_content).encode("utf-8"))
+    if end - start != byte_length:
+        return False, "byte_span_mismatch"
+    if coverage_reports is not None:
+        report = coverage_reports.get(rel_file_path)
+        if report is not None and not report[0]:
+            return False, report[1] or "coverage_gap"
+    return True, ""
+
+
+def _verify_entity_integrity(entity: Entity) -> tuple[bool, str]:
+    content_hash = getattr(entity, "content_hash", None)
+    if not isinstance(content_hash, str) or not content_hash.strip():
+        return False, "missing_content_hash"
+    raw_bytes = getattr(entity, "raw_bytes", None)
+    raw_content = getattr(entity, "raw_content", None)
+    if raw_bytes is not None:
+        payload = bytes(raw_bytes)
+    elif raw_content is not None:
+        payload = str(raw_content).encode("utf-8")
+    else:
+        return False, "missing_raw_content"
+    actual = hashlib.sha256(payload).hexdigest()
+    if actual != content_hash.strip().lower():
+        return False, "hash_mismatch"
+    return True, ""
+
+
 def _apply_rule_actions(
     rule: "RuleDefinition",
     entity: "Entity",
@@ -4405,8 +4758,9 @@ def _apply_rule_actions(
     """Apply all actions of a matched rule to *metadata* in-place.
 
     Returns ``(changed, updated_entity_tags)`` so callers can propagate tag
-    cache updates without re-deriving them.  ``entity_tags_cache`` is mutated
-    when ``add_usn_tags`` fires.
+    cache updates without re-deriving them. ``entity_tags_cache`` is mutated
+    when ``add_usn_tags`` fires; callers may pass a :class:`_RuleApplyState`
+    to enable first-writer-wins scalar ownership and verification context.
 
     ``regex_match`` is the rule's first regex-pattern match (T36): metadata
     string values carrying capture references are substituted from it.
@@ -4416,8 +4770,20 @@ def _apply_rule_actions(
     changed = False
     entity_id = entity.id
     entity_tags = entity_tags_cache.get(entity_id, set())
+    owned_keys: set[str] | None = getattr(entity_tags_cache, "owned_keys", None)
+    coverage_reports = getattr(entity_tags_cache, "coverage_reports", None)
+
+    def _claim_key(key: str) -> bool:
+        if owned_keys is None:
+            return True
+        if key in owned_keys:
+            return False
+        owned_keys.add(key)
+        return True
 
     for key, value in rule.actions.metadata.items():
+        if not _claim_key(key):
+            continue
         final_value = value
         if isinstance(value, str) and "{" in value:
             final_value = _substitute_capture_refs(value, regex_match)
@@ -4437,13 +4803,13 @@ def _apply_rule_actions(
             entity_tags = {str(t).strip().lower() for t in merged_tags if str(t).strip()}
             entity_tags_cache[entity_id] = entity_tags
 
-    if rule.actions.derive_scope_tier:
+    if rule.actions.derive_scope_tier and _claim_key("bsg.scope_tier"):
         scope_tier = _derive_scope_tier(entity)
         if metadata.get("bsg.scope_tier") != scope_tier:
             metadata["bsg.scope_tier"] = scope_tier
             changed = True
 
-    if rule.actions.derive_service_tag:
+    if rule.actions.derive_service_tag and _claim_key("bsg.service_tag"):
         service_tag = _derive_service_tag(rel_file_path)
         if service_tag and metadata.get("bsg.service_tag") != service_tag:
             metadata["bsg.service_tag"] = service_tag
@@ -4453,38 +4819,11 @@ def _apply_rule_actions(
         docstring = metadata.get("docstring")
         if docstring and isinstance(docstring, str):
             max_len = rule.actions.max_docstring_length
-            if max_len > 0 and len(docstring) > max_len:
+            if max_len > 0 and len(docstring) > max_len and _claim_key("docstring"):
                 metadata["docstring"] = docstring[:max_len] + "..."
                 changed = True
 
-    if (
-        rule.actions.normalize_entry_point
-        and entity.type == EntityType.ENTRY_POINT
-    ):
-        # Declared-unused (spec risk register): stamps the bsg.normalized_name
-        # marker but does NOT rename the entity — the post-rule rename pass
-        # was deliberately removed so entity names stay stable across rule
-        # changes. Nothing reads bsg.normalized_name today; the marker feeds
-        # the deferred SDK schema rework.
-        raw_value = metadata.get("invocation_snippet")
-        raw_snippet = (
-            str(raw_value)
-            if isinstance(raw_value, str) and raw_value.strip()
-            else entity.name
-        )
-        normalized_snippet = raw_snippet.replace("'", '"')
-        if (
-            (
-                "__name__" in normalized_snippet
-                and '"__main__"' in normalized_snippet
-            )
-            or raw_snippet == "__name__"
-        ) and entity.name != "__main__":
-            metadata["invocation_snippet"] = raw_snippet
-            metadata["bsg.normalized_name"] = "__main__"
-            changed = True
-
-    if rule.actions.detect_language:
+    if rule.actions.detect_language and _claim_key("bsg.language"):
         language = rule.actions.detect_language.get("language")
         if language and metadata.get("bsg.language") != language:
             metadata["bsg.language"] = language
@@ -4501,13 +4840,13 @@ def _apply_rule_actions(
             if framework not in current_frameworks:
                 metadata["bsg.frameworks"] = current_frameworks + [framework]
                 framework_added = True
-            if language and metadata.get("bsg.language") != language:
+            if language and _claim_key("bsg.language") and metadata.get("bsg.language") != language:
                 metadata["bsg.language"] = language
                 changed = True
             elif framework_added:
                 changed = True
 
-    if rule.actions.detect_package_manager:
+    if rule.actions.detect_package_manager and _claim_key("bsg.package_manager"):
         package_manager = rule.actions.detect_package_manager.get("package_manager")
         if package_manager and metadata.get("bsg.package_manager") != package_manager:
             metadata["bsg.package_manager"] = package_manager
@@ -4523,33 +4862,65 @@ def _apply_rule_actions(
                 metadata["bsg.infra"] = current_infra + [infra_type]
                 changed = True
 
-    if rule.actions.assign_category:
+    if rule.actions.assign_category and _claim_key("bsg.category"):
         category = rule.actions.assign_category.get("category")
         if category and metadata.get("bsg.category") != category:
             metadata["bsg.category"] = category
             changed = True
 
-    if rule.actions.verify_coverage:
-        metadata["bsg.verify_coverage"] = True
+    if rule.actions.verify_coverage and _claim_key("bsg.verify_coverage"):
+        passed, reason = _verify_entity_coverage(
+            entity, rel_file_path, coverage_reports
+        )
+        metadata["bsg.verify_coverage"] = passed
         changed = True
+        if passed:
+            if "bsg.verify_coverage_error" in metadata:
+                metadata.pop("bsg.verify_coverage_error", None)
+        else:
+            metadata["bsg.verify_coverage_error"] = reason
+            _LOGGER.warning(
+                "bsg_rule_verification_failed",
+                rule_id=rule.rule_id,
+                rule=rule.name,
+                plugin=rule.plugin,
+                entity_id=entity_id,
+                check="verify_coverage",
+                reason=reason,
+            )
 
-    if rule.actions.verify_integrity:
-        metadata["bsg.verify_integrity"] = True
+    if rule.actions.verify_integrity and _claim_key("bsg.verify_integrity"):
+        passed, reason = _verify_entity_integrity(entity)
+        metadata["bsg.verify_integrity"] = passed
         changed = True
+        if passed:
+            if "bsg.verify_integrity_error" in metadata:
+                metadata.pop("bsg.verify_integrity_error", None)
+        else:
+            metadata["bsg.verify_integrity_error"] = reason
+            _LOGGER.warning(
+                "bsg_rule_verification_failed",
+                rule_id=rule.rule_id,
+                rule=rule.name,
+                plugin=rule.plugin,
+                entity_id=entity_id,
+                check="verify_integrity",
+                reason=reason,
+            )
 
     if rule.actions.add_reconstruction_metadata:
         for key, value in rule.actions.add_reconstruction_metadata.items():
-            if metadata.get(f"bsg.reconstruction.{key}") != value:
-                metadata[f"bsg.reconstruction.{key}"] = value
+            metadata_key = f"bsg.reconstruction.{key}"
+            if not _claim_key(metadata_key):
+                continue
+            if metadata.get(metadata_key) != value:
+                metadata[metadata_key] = value
                 changed = True
 
-    if rule.actions.flag_for_reconstruction:
-        metadata["bsg.flag_for_reconstruction"] = True
-        changed = True
-
-    if rule.actions.apply_token_budget is not None:
-        metadata["bsg.token_budget"] = rule.actions.apply_token_budget
-        changed = True
+    if rule.actions.flag_for_reconstruction and _claim_key("bsg.flag_for_reconstruction"):
+        if metadata.get("bsg.flag_for_reconstruction") is not True:
+            metadata["bsg.flag_for_reconstruction"] = True
+            changed = True
 
     return changed, entity_tags
 
@@ -4629,16 +5000,18 @@ def apply_rule_plugins(
     semantic_tags_added = int(semantic_stats.get("semantic_tags_added", 0))
     semantic_edges_added = int(semantic_stats.get("semantic_edges_added", 0))
 
+    # Canonical execution order on every path: (priority desc, rule_id asc).
+    rules = _sort_rules_canonical(rules)
     outbound: dict[str, list[Any]] = {}
     inbound: dict[str, list[Any]] = {}
     for relation in graph.relationships:
         outbound.setdefault(relation.source_id, []).append(relation)
         inbound.setdefault(relation.target_id, []).append(relation)
 
-    rule_hits: dict[str, int] = {rule.name: 0 for rule in rules}
-    rule_timings_ns: dict[str, int] = {rule.name: 0 for rule in rules}
-    rule_match_calls: dict[str, int] = {rule.name: 0 for rule in rules}
-    rule_when_skipped: dict[str, int] = {rule.name: 0 for rule in rules}
+    rule_hits: dict[str, int] = {rule.rule_id: 0 for rule in rules}
+    rule_timings_ns: dict[str, int] = {rule.rule_id: 0 for rule in rules}
+    rule_match_calls: dict[str, int] = {rule.rule_id: 0 for rule in rules}
+    rule_when_skipped: dict[str, int] = {rule.rule_id: 0 for rule in rules}
     updated_entities = 0
 
     # File content cache to avoid repeated I/O for content_patterns matching
@@ -4648,47 +5021,54 @@ def apply_rule_plugins(
     trace_log: list[dict[str, Any]] = []
     rule_errors: list[dict[str, Any]] = []
 
-    # Rules pre-filtering by entity type cache
-    rules_by_type_cache: dict[str, list[RuleDefinition]] = {}
-
-    def get_rules_for_type(ent_type_lower: str) -> list[RuleDefinition]:
-        if ent_type_lower not in rules_by_type_cache:
-            rules_by_type_cache[ent_type_lower] = [
-                r for r in rules
-                if not r.match.entity_types
-                or "*" in r.match._entity_types_set
-                or ent_type_lower in r.match._entity_types_set
-            ]
-        return rules_by_type_cache[ent_type_lower]
-
-    entity_tags_cache: dict[str, set[str]] = {}
+    entity_ids = sorted(str(eid) for eid in graph.entities.keys())
+    entity_tags_cache: dict[str, set[str]] = {
+        eid: _entity_usn_tags(graph.get_entity(eid))
+        for eid in entity_ids
+        if graph.get_entity(eid) is not None
+    }
+    owned_keys_by_entity: dict[str, set[str]] = {eid: set() for eid in entity_ids}
+    coverage_reports = _build_coverage_reports(
+        (
+            graph.get_entity(eid)
+            for eid in entity_ids
+            if graph.get_entity(eid) is not None
+        ),
+        root_path,
+    )
 
     def get_entity_tags(ent_id: str, ent: Entity) -> set[str]:
         if ent_id not in entity_tags_cache:
             entity_tags_cache[ent_id] = _entity_usn_tags(ent)
-        return entity_tags_cache[ent_id]
+        return set(entity_tags_cache[ent_id])
 
     overall_start_ns = time.perf_counter_ns()
 
-    for entity_id, entity in list(graph.entities.items()):
-        rel_file_path = _to_relative_posix(entity.file, root_path)
-        rel_file_path_lower = rel_file_path.lower()
-        entity_name_lower = entity.name.lower()
-        entity_type_lower = str(entity.type).lower()
+    # Two-phase per rule (ARCH-SDK-007): evaluate every canonically ordered
+    # entity against the committed state snapshot, stage metadata/tag writes,
+    # then commit the rule's writes before the next rule evaluates. No rule
+    # observes another rule's uncommitted writes; entity insertion order can
+    # never affect outcomes. Per-entity/per-rule isolation is preserved: one
+    # failing entity/rule records an error and keeps the rest of the pass.
+    for rule in rules:
+        staged: list[tuple[str, dict[str, Any], set[str], set[str]]] = []
+        for entity_id in entity_ids:
+            entity = graph.get_entity(entity_id)
+            if entity is None:
+                continue
+            entity_type_lower = str(entity.type).lower()
+            if (
+                rule.match.entity_types
+                and "*" not in rule.match._entity_types_set
+                and entity_type_lower not in rule.match._entity_types_set
+            ):
+                continue
+            rel_file_path = _to_relative_posix(entity.file, root_path)
+            rel_file_path_lower = rel_file_path.lower()
+            entity_name_lower = entity.name.lower()
 
-        metadata = dict(entity.metadata or {})
-        matched_rules: list[str] = []
-        changed = False
-
-        entity_rules = get_rules_for_type(entity_type_lower)
-        entity_tags = get_entity_tags(entity_id, entity)
-
-        for rule in entity_rules:
             match_start_ns = time.perf_counter_ns() if profile else 0
-            rule_match_calls[rule.name] += 1
-            # T36: holder threaded into _matches_rule — the FIRST regex
-            # pattern's match object, reused for metadata templating (no
-            # re-scan at action time).
+            rule_match_calls[rule.rule_id] += 1
             first_regex_match: list[Any] = []
             match_exc: Exception | None = None
             matched = False
@@ -4706,7 +5086,7 @@ def apply_rule_plugins(
                     entity_type_lower=entity_type_lower,
                     entity_name_lower=entity_name_lower,
                     rel_file_path_lower=rel_file_path_lower,
-                    entity_tags=entity_tags,
+                    entity_tags=set(entity_tags_cache.get(entity_id, set())),
                     get_entity_tags_fn=get_entity_tags,
                     root_path=root_path,
                     regex_match_out=first_regex_match,
@@ -4715,7 +5095,7 @@ def apply_rule_plugins(
                 match_exc = exc
             finally:
                 if profile:
-                    rule_timings_ns[rule.name] += (
+                    rule_timings_ns[rule.rule_id] += (
                         time.perf_counter_ns() - match_start_ns
                     )
             if match_exc is not None:
@@ -4737,40 +5117,47 @@ def apply_rule_plugins(
                             "entity_id": entity_id,
                             "entity_name": entity.name,
                             "file": rel_file_path,
+                            "rule_id": rule.rule_id,
                             "rule": rule.name,
+                            "rule_name": rule.name,
                             "plugin": rule.plugin,
                             "matched": False,
                         }
                     )
                 continue
 
-            try:
-                # Conditional action gate: matcher fires but actions are suppressed
-                # when the `when` clause does not hold on this entity.
-                if not _matches_when_clause(entity, rule.actions.when):
-                    rule_when_skipped[rule.name] += 1
-                    if trace:
-                        trace_log.append(
-                            {
-                                "entity_id": entity_id,
-                                "entity_name": entity.name,
-                                "file": rel_file_path,
-                                "rule": rule.name,
-                                "plugin": rule.plugin,
-                                "matched": True,
-                                "when_skipped": True,
-                            }
-                        )
-                    continue
+            if not _matches_when_clause(entity, rule.actions.when):
+                rule_when_skipped[rule.rule_id] += 1
+                if trace:
+                    trace_log.append(
+                        {
+                            "entity_id": entity_id,
+                            "entity_name": entity.name,
+                            "file": rel_file_path,
+                            "rule_id": rule.rule_id,
+                            "rule": rule.name,
+                            "rule_name": rule.name,
+                            "plugin": rule.plugin,
+                            "matched": True,
+                            "when_skipped": True,
+                        }
+                    )
+                continue
 
-                rule_metadata = dict(metadata)
-                rule_tag_cache = {entity_id: set(entity_tags)}
+            metadata = dict(entity.metadata or {})
+            local_owned = set(owned_keys_by_entity.get(entity_id, set()))
+            state = _RuleApplyState(
+                {entity_id: set(entity_tags_cache.get(entity_id, set()))},
+                owned_keys=local_owned,
+                coverage_reports=coverage_reports,
+            )
+            try:
                 action_changed, new_tags = _apply_rule_actions(
                     rule,
                     entity,
                     rel_file_path,
-                    rule_metadata,
-                    rule_tag_cache,
+                    metadata,
+                    state,
                     first_regex_match[0] if first_regex_match else None,
                 )
             except Exception as exc:
@@ -4785,41 +5172,42 @@ def apply_rule_plugins(
                 )
                 continue
 
-            metadata = rule_metadata
-            if new_tags != entity_tags:
-                entity_tags = new_tags
-                entity_tags_cache[entity_id] = set(new_tags)
+            existing_rules = metadata.get("bsg.rules")
+            existing_list = existing_rules if isinstance(existing_rules, list) else []
+            if rule.rule_id not in existing_list:
+                metadata["bsg.rules"] = sorted(
+                    {str(item) for item in existing_list} | {rule.rule_id}
+                )
+                action_changed = True
 
-            matched_rules.append(rule.name)
-            rule_hits[rule.name] += 1
-
+            staged.append((entity_id, metadata, local_owned, set(new_tags)))
+            rule_hits[rule.rule_id] += 1
             if trace:
                 trace_log.append(
                     {
                         "entity_id": entity_id,
                         "entity_name": entity.name,
                         "file": rel_file_path,
+                        "rule_id": rule.rule_id,
                         "rule": rule.name,
+                        "rule_name": rule.name,
                         "plugin": rule.plugin,
                         "matched": True,
                         "when_skipped": False,
                     }
                 )
 
-            if action_changed:
-                changed = True
-
-        if matched_rules:
-            existing_rules = metadata.get("bsg.rules")
-            existing_list = existing_rules if isinstance(existing_rules, list) else []
-            combined = sorted(set(existing_list + matched_rules))
-            if existing_rules != combined:
-                metadata["bsg.rules"] = combined
-                changed = True
-
-        if changed:
-            graph.update_entity(entity_id, entity.model_copy(update={"metadata": metadata}))
-            updated_entities += 1
+        for entity_id, metadata, local_owned, new_tags in staged:
+            entity = graph.get_entity(entity_id)
+            if entity is None:
+                continue
+            owned_keys_by_entity.setdefault(entity_id, set()).update(local_owned)
+            entity_tags_cache[entity_id] = set(new_tags)
+            if metadata != (entity.metadata or {}):
+                graph.update_entity(
+                    entity_id, entity.model_copy(update={"metadata": metadata})
+                )
+                updated_entities += 1
 
     if rule_errors and bool((rules_config or {}).get("fail_on_rule_error", False)):
         raise RuleApplicationError(rule_errors)
@@ -4827,7 +5215,7 @@ def apply_rule_plugins(
     applied_count = sum(1 for count in rule_hits.values() if count > 0)
     plugin_hits: dict[str, int] = {}
     for rule in rules:
-        hit_count = int(rule_hits.get(rule.name, 0))
+        hit_count = int(rule_hits.get(rule.rule_id, 0))
         if hit_count <= 0:
             continue
         plugin_hits[rule.plugin] = int(plugin_hits.get(rule.plugin, 0)) + hit_count
@@ -4841,10 +5229,11 @@ def apply_rule_plugins(
     # Maps plugin_id -> list of {rule, severity, hits} for rules with hits > 0.
     plugin_rule_details: dict[str, list[dict[str, Any]]] = {}
     for rule in rules:
-        hit_count = int(rule_hits.get(rule.name, 0))
+        hit_count = int(rule_hits.get(rule.rule_id, 0))
         if hit_count <= 0:
             continue
         plugin_rule_details.setdefault(rule.plugin, []).append({
+            "rule_id": rule.rule_id,
             "rule": rule.name,
             "severity": rule.severity,
             "hits": hit_count,
@@ -4901,11 +5290,11 @@ def apply_rule_plugins(
     if profile:
         rule_perf = {}
         for rule in rules:
-            hits = int(rule_hits.get(rule.name, 0))
-            match_calls = int(rule_match_calls.get(rule.name, 0))
-            total_ns = int(rule_timings_ns.get(rule.name, 0))
-            when_skipped = int(rule_when_skipped.get(rule.name, 0))
-            rule_perf[rule.name] = {
+            hits = int(rule_hits.get(rule.rule_id, 0))
+            match_calls = int(rule_match_calls.get(rule.rule_id, 0))
+            total_ns = int(rule_timings_ns.get(rule.rule_id, 0))
+            when_skipped = int(rule_when_skipped.get(rule.rule_id, 0))
+            rule_perf[rule.rule_id] = {
                 "plugin": rule.plugin,
                 "priority": rule.priority,
                 "hits": hits,
@@ -4974,18 +5363,19 @@ def validate_plugin_content(
             raise ValueError("Plugin content must be YAML text or a mapping")
 
         plugin_stem = Path(source_name).stem or source_name
-        plugin_doc = _normalize_plugin_document(raw_data, plugin_stem, plugin_stem)
+        if isinstance(raw_data, dict) and isinstance(raw_data.get("schema_version"), str):
+            result["schema_version"] = raw_data.get("schema_version")
+        plugin_doc = _load_plugin_document_raw(
+            raw_data,
+            source_name,
+            source_text,
+            plugin_stem,
+            plugin_stem,
+        )
 
         schema_version = str(plugin_doc.get("schema_version", _SCHEMA_VERSION))
         result["schema_version"] = schema_version
         result["depends_on"] = list(plugin_doc.get("depends_on", []) or [])
-
-        _validate_plugin_document(
-            plugin_doc,
-            source_name,
-            source_text,
-            schema_version=schema_version,
-        )
 
         rules = plugin_doc.get("rules", [])
         result["rule_count"] = len(rules) if isinstance(rules, list) else 0
@@ -5159,9 +5549,9 @@ def apply_bsg_rules_to_entities(
 
     When ``perf_out`` is a dict, per-rule match-call counts and total
     evaluation nanoseconds are accumulated into it
-    (``{rule_name: {"match_calls": int, "total_ns": int}}``) — the
-    extraction workers forward this through ``local_hits`` so the
-    orchestrator can persist real `rule_perf` telemetry.
+    (``{rule_id: {"match_calls": int, "total_ns": int}}``) — the extraction
+    workers forward this through ``local_hits`` so the orchestrator can
+    persist real `rule_perf` telemetry.
     """
     if not entities or not rules:
         return entities, {}
@@ -5172,8 +5562,10 @@ def apply_bsg_rules_to_entities(
     rel_file_path = _to_relative_posix(file_path, root)
     rel_file_path_lower = rel_file_path.lower()
 
-    # Filter to non-bidirectional rules only
-    applicable_rules = [r for r in rules if not r.bidirectional]
+    # Filter to non-bidirectional rules only, then force canonical order.
+    applicable_rules = _sort_rules_canonical(
+        [r for r in rules if not r.bidirectional]
+    )
     if not applicable_rules:
         return entities, {}
 
@@ -5204,12 +5596,7 @@ def apply_bsg_rules_to_entities(
             ]
         return rules_by_type_cache[ent_type_lower]
 
-    entity_tags_cache: dict[str, set[str]] = {}
-
-    def get_entity_tags(ent_id: str, ent: Entity) -> set[str]:
-        if ent_id not in entity_tags_cache:
-            entity_tags_cache[ent_id] = _entity_usn_tags(ent)
-        return entity_tags_cache[ent_id]
+    coverage_reports = _build_coverage_reports(entities, root)
 
     updated_entities = []
     file_security_audit: dict[str, Any] = {
@@ -5217,7 +5604,7 @@ def apply_bsg_rules_to_entities(
         "plugins": {},
     }
     plugin_hits: dict[str, int] = {}
-    file_rule_hits: dict[str, int] = {}  # rule_name -> hit count (per-file)
+    file_rule_hits: dict[str, int] = {}  # rule_id -> hit count (per-file)
     rule_errors: list[dict[str, Any]] = []
 
     for entity in entities:
@@ -5228,9 +5615,10 @@ def apply_bsg_rules_to_entities(
         metadata = dict(entity.metadata or {})
         matched_rules: list[str] = []
         changed = False
+        owned_keys: set[str] = set()
 
         entity_rules = get_rules_for_type(ent_type_lower)
-        entity_tags = get_entity_tags(entity_id, entity)
+        entity_tags = set(_entity_usn_tags(entity))
 
         for rule in entity_rules:
             _rule_t0 = time.perf_counter_ns() if perf_out is not None else 0
@@ -5298,13 +5686,17 @@ def apply_bsg_rules_to_entities(
                     continue
 
                 rule_metadata = dict(metadata)
-                rule_tag_cache = {entity_id: set(entity_tags)}
+                rule_state = _RuleApplyState(
+                    {entity_id: set(entity_tags)},
+                    owned_keys=set(owned_keys),
+                    coverage_reports=coverage_reports,
+                )
                 action_changed, new_tags = _apply_rule_actions(
                     rule,
                     entity,
                     rel_file_path,
                     rule_metadata,
-                    rule_tag_cache,
+                    rule_state,
                     first_regex_match,
                 )
             except Exception as exc:
@@ -5320,26 +5712,25 @@ def apply_bsg_rules_to_entities(
             finally:
                 if perf_out is not None:
                     pr = perf_out.setdefault(
-                        rule.name, {"match_calls": 0, "total_ns": 0}
+                        rule.rule_id, {"match_calls": 0, "total_ns": 0}
                     )
                     pr["match_calls"] += 1
                     pr["total_ns"] += time.perf_counter_ns() - _rule_t0
 
             metadata = rule_metadata
-            if new_tags != entity_tags:
-                entity_tags = new_tags
-                entity_tags_cache[entity_id] = set(new_tags)
+            owned_keys.update(rule_state.owned_keys or set())
+            entity_tags = set(new_tags)
 
-            matched_rules.append(rule.name)
+            matched_rules.append(rule.rule_id)
             plugin_hits[rule.plugin] = plugin_hits.get(rule.plugin, 0) + 1
-            file_rule_hits[rule.name] = file_rule_hits.get(rule.name, 0) + 1
+            file_rule_hits[rule.rule_id] = file_rule_hits.get(rule.rule_id, 0) + 1
             if action_changed:
                 changed = True
 
         if matched_rules:
             existing_rules = metadata.get("bsg.rules")
             existing_list = existing_rules if isinstance(existing_rules, list) else []
-            combined = sorted(set(existing_list + matched_rules))
+            combined = sorted(set(existing_list) | set(matched_rules))
             if existing_rules != combined:
                 metadata["bsg.rules"] = combined
                 changed = True
@@ -5351,14 +5742,20 @@ def apply_bsg_rules_to_entities(
 
     # Build per-file security_audit fragment from the already-computed hit
     # counters (no extra config gate: production callers always get detail).
-    rule_severity_map = {r.name: r.severity for r in rules}
-    rule_plugin_map = {r.name: r.plugin for r in rules}
+    rule_severity_map = {r.rule_id: r.severity for r in rules}
+    rule_plugin_map = {r.rule_id: r.plugin for r in rules}
+    rule_name_map = {r.rule_id: r.name for r in rules}
     for plugin_id, hits in plugin_hits.items():
         if hits > 0:
             details = [
-                {"rule": name, "severity": rule_severity_map.get(name, "unknown"), "hits": count}
-                for name, count in file_rule_hits.items()
-                if count > 0 and rule_plugin_map.get(name) == plugin_id
+                {
+                    "rule_id": rule_id,
+                    "rule": rule_name_map.get(rule_id, rule_id),
+                    "severity": rule_severity_map.get(rule_id, "unknown"),
+                    "hits": count,
+                }
+                for rule_id, count in sorted(file_rule_hits.items())
+                if count > 0 and rule_plugin_map.get(rule_id) == plugin_id
             ]
             file_security_audit["plugins"][plugin_id] = {
                 "plugin_id": plugin_id,
@@ -5380,10 +5777,10 @@ def build_rule_telemetry(
 ) -> list[dict[str, Any]]:
     """Per-rule match telemetry for a build/patch run (T05).
 
-    Aggregates entity ``bsg.rules`` metadata (rule names stamped by
+    Aggregates entity ``bsg.rules`` metadata (stable rule_id stamped by
     :func:`apply_bsg_rules_to_entities`) into per-rule counters joined back
-    to the loaded :class:`RuleDefinition` records for plugin, severity and
-    emitted-tag context.
+    to the loaded :class:`RuleDefinition` records for display name, plugin,
+    severity and emitted-tag context.
 
     Args:
         entities: Iterable of entity objects with ``.metadata`` and ``.file``.
@@ -5405,24 +5802,25 @@ def build_rule_telemetry(
         applied = meta.get("bsg.rules")
         if not isinstance(applied, list):
             continue
-        for rule_name in applied:
-            per_rule_entities[rule_name] = per_rule_entities.get(rule_name, 0) + 1
-            per_rule_files.setdefault(rule_name, set()).add(
+        for rule_id in applied:
+            key = str(rule_id)
+            per_rule_entities[key] = per_rule_entities.get(key, 0) + 1
+            per_rule_files.setdefault(key, set()).add(
                 getattr(ent, "file", "") or ""
             )
 
-    rule_defs = {r.name: r for r in rules}
+    rule_defs = {r.rule_id: r for r in rules}
     telemetry: list[dict[str, Any]] = []
-    for rule_name in sorted(per_rule_entities):
-        rd = rule_defs.get(rule_name)
+    for rule_id in sorted(per_rule_entities):
+        rd = rule_defs.get(rule_id)
         telemetry.append(
             {
-                "rule_id": getattr(rd, "rule_id", rule_name),
-                "rule": rule_name,
+                "rule_id": rule_id,
+                "rule": rd.name if rd else rule_id,
                 "plugin": getattr(rd, "plugin", "") or "",
                 "severity": getattr(rd, "severity", "") or "",
-                "entities_matched": per_rule_entities[rule_name],
-                "files_touched": len(per_rule_files[rule_name]),
+                "entities_matched": per_rule_entities[rule_id],
+                "files_touched": len(per_rule_files[rule_id]),
                 "tags_emitted": sorted(rd.actions.add_usn_tags) if rd else [],
             }
         )

@@ -73,7 +73,10 @@ enabled: true
 rules:
   - rule_id: quarantine-all
     name: quarantine-all
+    description: quarantine all entities
     severity: warning
+    priority: 10
+    enabled: true
     matchers:
       name_patterns: ["*"]
     actions:
@@ -297,7 +300,10 @@ enabled: true
 rules:
   - rule_id: tested-by-hint
     name: tested-by-hint
+    description: edge hint for tested entities
     severity: info
+    priority: 10
+    enabled: true
     matchers:
       name_patterns: ["test_*"]
     actions:
@@ -418,7 +424,10 @@ class TestPluginsApplyPhase2:
             tmp_path,
             """  - rule_id: stamp-noise
     name: stamp-noise
+    description: stamp noise on foo entities
     severity: info
+    priority: 10
+    enabled: true
     matchers:
       name_patterns: ["foo*"]
     actions:
@@ -426,7 +435,10 @@ class TestPluginsApplyPhase2:
         bsg.noise: true
   - rule_id: tested-by-hint
     name: tested-by-hint
+    description: edge hint for tested entities
     severity: info
+    priority: 10
+    enabled: true
     matchers:
       name_patterns: ["test_*"]
     actions:
@@ -452,7 +464,10 @@ class TestPluginsApplyPhase2:
             tmp_path,
             """  - rule_id: quarantine-v2
     name: quarantine-v2
+    description: quarantine all entities v2
     severity: warning
+    priority: 10
+    enabled: true
     matchers:
       name_patterns: ["*"]
     actions:
@@ -520,7 +535,10 @@ class TestPluginsApplyPhase2:
             tmp_path,
             """  - rule_id: meta-match
     name: meta-match
+    description: match unpersisted metadata
     severity: info
+    priority: 10
+    enabled: true
     matchers:
       regex_patterns:
         - target: metadata
@@ -550,7 +568,10 @@ class TestPluginsApplyPhase2:
             tmp_path,
             """  - rule_id: doc-match
     name: doc-match
+    description: match docstring metadata
     severity: info
+    priority: 10
+    enabled: true
     matchers:
       metadata_conditions:
         - key: docstring
@@ -839,7 +860,10 @@ def test_apply_detection_failure_retains_file_and_zeroes_review(
         tmp_path,
         """  - rule_id: no-match
     name: no-match
+    description: matches nothing
     severity: info
+    priority: 10
+    enabled: true
     matchers:
       name_patterns: ["zz-no-match"]
     actions:
@@ -892,7 +916,10 @@ def test_apply_community_change_warning_names_replay(tmp_path):
         tmp_path,
         """  - rule_id: no-match
     name: no-match
+    description: matches nothing
     severity: info
+    priority: 10
+    enabled: true
     matchers:
       name_patterns: ["zz-no-match"]
     actions:

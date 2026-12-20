@@ -36,6 +36,8 @@ rules:
     name: {plugin_id}-rule
     description: Fixture rule
     severity: warning
+    priority: 10
+    enabled: true
     matchers:
       file_patterns:
         - "**/{plugin_id}.txt"

@@ -265,6 +265,7 @@ def test_run_rule_completion_pass_stamps_module_entities(tmp_path: Path):
             "custom_rules_inline": [{
                 "rule_id": "quarantine-test-noise",
                 "name": "quarantine-test-noise",
+                "description": "quarantine test path modules",
                 "severity": "warning",
                 "priority": 10,
                 "enabled": True,
@@ -348,6 +349,7 @@ def test_run_rule_completion_pass_stub_postpass_rules(tmp_path: Path):
             "custom_rules_inline": [{
                 "rule_id": "quarantine-pruned",
                 "name": "quarantine-pruned",
+                "description": "quarantine pruned stubs",
                 "severity": "warning",
                 "priority": 10,
                 "enabled": True,
@@ -404,6 +406,7 @@ def test_run_rule_completion_pass_skips_non_stub_postpass_ruleless(tmp_path: Pat
             "custom_rules_inline": [{
                 "rule_id": "name-only-rule",
                 "name": "name-only-rule",
+                "description": "name-only probe",
                 "severity": "info",
                 "priority": 10,
                 "enabled": True,

@@ -45,9 +45,9 @@ def _rule(name: str, plugin: str = "custom_dir:test", severity: str = "warning",
 class TestBuildRuleTelemetry:
     def test_aggregates_per_rule_counts(self):
         entities = [
-            _Ent("a.py", ["r1", "r2"]),
-            _Ent("a.py", ["r1"]),
-            _Ent("b.py", ["r1"]),
+            _Ent("a.py", ["rid-r1", "rid-r2"]),
+            _Ent("a.py", ["rid-r1"]),
+            _Ent("b.py", ["rid-r1"]),
             _Ent("c.py", None),
             _Ent("d.py", []),
         ]
@@ -155,7 +155,10 @@ enabled: true
 rules:
   - rule_id: r-p
     name: r-p
+    description: telemetry probe rule
     severity: warning
+    priority: 10
+    enabled: true
     matchers:
       file_patterns: ["**/x.txt"]
     actions:

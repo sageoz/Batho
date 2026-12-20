@@ -237,7 +237,7 @@ rules:
     - cloud_providers
     - test_frameworks
     - token_optimization
-  disabled_rules: []
+  disabled_rules: []       # stable rule_ids to disable (display names are not keys)
   custom_rules_path: null   # Path to YAML file with custom rules
   # Directory of *.yaml/*.yml plugin files. null (unset) keeps the schema
   # null (default) = the agent layer's plugins dir, derived dynamically
@@ -250,17 +250,32 @@ rules:
   strict_validation: false  # Fail on invalid plugin/custom rules
   fail_on_rule_error: false
 
-  # Example custom rules:
+  # Example custom rules (raw v2 rule schema; plugin_id is added by the
+  # inline wrapper, every rule carries the v2 required fields):
   # custom_rules_inline:
-  #   - name: mark-test-files
-  #     file_patterns: ["tests/**", "**/*_test.py"]
-  #     metadata:
-  #       bsg.category: TEST
-  #   - name: payment-cluster
-  #     entity_types: ["function", "method"]
-  #     name_patterns: ["*payment*", "*invoice*"]
-  #     metadata:
-  #       bsg.cluster_hint: billing
+  #   - rule_id: mark-test-files
+  #     name: mark-test-files
+  #     description: mark test files with TEST category
+  #     severity: info
+  #     priority: 100
+  #     enabled: true
+  #     matchers:
+  #       file_patterns: ["tests/**", "**/*_test.py"]
+  #     actions:
+  #       metadata:
+  #         bsg.category: TEST
+  #   - rule_id: payment-cluster
+  #     name: payment-cluster
+  #     description: hint billing cluster names
+  #     severity: info
+  #     priority: 100
+  #     enabled: true
+  #     matchers:
+  #       entity_types: ["function", "method"]
+  #       name_patterns: ["*payment*", "*invoice*"]
+  #     actions:
+  #       metadata:
+  #         bsg.cluster_hint: billing
 
 plugins:
   core:

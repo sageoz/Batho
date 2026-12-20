@@ -54,8 +54,8 @@ def data_hash(data: PluginData) -> str:
     """SHA-256 hex of the canonical serialization of a PluginData tree."""
     payload = {
         "sets": {
-            key: sorted(canon) for key, canon in
-            ((k, canonicalize(v)) for k, v in data.sets.items())
+            key: canonicalize(value)
+            for key, value in data.sets.items()
         },
         "maps": {key: canonicalize(v) for key, v in data.maps.items()},
         "per_language": {

@@ -6,9 +6,9 @@ Two related fixtures:
   * rule-application order invariance for rules discovered from that plugin
     directory when graph entities are inserted in reversed order.
 
-Baseline note (ARCH-SDK-007): rule outcomes depend on graph insertion order
-(the same-pass tag cache is consulted while entities are still unvisited), so
-the insertion-order probe fails on baseline and is strict-xfail.
+ARCH-SDK-007 closure: full-graph rule application is two-phase (per canonical
+rule order) and derived-edge emission is canonical, so both entity insertion
+order and reversed relationship input are invariant.
 """
 
 from __future__ import annotations
@@ -132,13 +132,6 @@ def _apply_chain_rules(
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "ARCH-SDK-007: full-graph rule outcomes depend on graph entity "
-        "insertion order (same-pass tag cache)"
-    ),
-)
 def test_arch_sdk_007_plugin_directory_rules_entity_order_invariant(tmp_path: Path) -> None:
     root = copy_fixture("plugin_dir", tmp_path / "plugin_repo")
 
@@ -148,3 +141,78 @@ def test_arch_sdk_007_plugin_directory_rules_entity_order_invariant(tmp_path: Pa
         "rule metadata differs by entity insertion order: "
         f"target-first={forward!r} caller-first={reversed_order!r}"
     )
+
+
+def test_arch_sdk_007_reversed_relationships_derived_edge_order(tmp_path: Path) -> None:
+    from batho_plugin.rule_engine import apply_semantic_overlay
+
+    def _keys(order_reversed: bool) -> list[tuple[str, str, str]]:
+        src = Entity(
+            type=EntityType.FUNCTION,
+            name="api_handler",
+            file="src/api.py",
+            start_line=1,
+            end_line=3,
+            id_override="e-api",
+        )
+        auth = Entity(
+            type=EntityType.FUNCTION,
+            name="auth_middleware_check",
+            file="src/auth.py",
+            start_line=1,
+            end_line=3,
+            id_override="e-auth",
+        )
+        loop = Entity(
+            type=EntityType.FUNCTION,
+            name="loop_query",
+            file="src/db.py",
+            start_line=1,
+            end_line=3,
+            id_override="e-loop",
+        )
+        db = Entity(
+            type=EntityType.FUNCTION,
+            name="database_execute",
+            file="src/db.py",
+            start_line=5,
+            end_line=8,
+            id_override="e-db",
+        )
+        rels = [
+            Relationship(
+                source_id="e-api", target_id="e-auth",
+                type=RelationshipType.USES,
+            ),
+            Relationship(
+                source_id="e-api", target_id="e-loop",
+                type=RelationshipType.CALLS,
+            ),
+            Relationship(
+                source_id="e-loop", target_id="e-db",
+                type=RelationshipType.CALLS,
+            ),
+        ]
+        if order_reversed:
+            rels = list(reversed(rels))
+        graph = InMemoryGraph(
+            entities={
+                "e-api": src, "e-auth": auth, "e-loop": loop, "e-db": db,
+            },
+            relationships=rels,
+        )
+        apply_semantic_overlay(graph, tmp_path)
+        return [
+            (
+                str(r.source_id),
+                str(r.target_id),
+                r.type.name if hasattr(r.type, "name") else str(r.type),
+            )
+            for r in graph.relationships
+            if (getattr(r, "metadata", None) or {}).get("semantic")
+        ]
+
+    forward = _keys(False)
+    reversed_ = _keys(True)
+    assert forward, "fixture must produce derived semantic edges"
+    assert forward == reversed_

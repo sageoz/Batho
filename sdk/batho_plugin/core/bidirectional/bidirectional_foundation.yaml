@@ -6,7 +6,7 @@ enabled: true
 bidirectional: true
 description: Foundation rules for bidirectional flow validation, gap entity management, and reconstruction verification.
 depends_on:
-  - graph_foundation
+  - bsg_graph_foundation
 
 rules:
   - rule_id: validate-gap-coverage
@@ -22,10 +22,6 @@ rules:
         - IMPORT_BLOCK
       has_raw_content: true
     actions:
-      metadata:
-        bsg.bidirectional.coverage_validated: true
-      add_usn_tags:
-        - GapCoverageValidated
       verify_coverage: true
 
   - rule_id: verify-file-integrity
@@ -41,11 +37,7 @@ rules:
         - MODULE
       content_hash_pattern: "^[a-f0-9]{6,}$"
     actions:
-      metadata:
-        bsg.bidirectional.integrity_verified: true
       verify_integrity: true
-      add_usn_tags:
-        - IntegrityVerified
 
   - rule_id: flag-reconstruction-needed
     name: flag-reconstruction-needed
@@ -62,7 +54,6 @@ rules:
       flag_for_reconstruction: true
       add_usn_tags:
         - ReconstructionNeeded
-      apply_token_budget: 500
 
   - rule_id: add-reconstruction-metadata
     name: add-reconstruction-metadata

@@ -133,7 +133,10 @@ enabled: true
 rules:
   - rule_id: quarantine-gc
     name: quarantine-gc
+    description: quarantine gc entities
     severity: warning
+    priority: 10
+    enabled: true
     matchers:
       name_patterns: ["gc"]
     actions:
@@ -141,7 +144,10 @@ rules:
         bsg.quarantined: true
   - rule_id: tag-domain
     name: tag-domain
+    description: tag domain entities
     severity: info
+    priority: 10
+    enabled: true
     matchers:
       name_patterns: ["f*"]
     actions:
@@ -564,7 +570,10 @@ enabled: true
 rules:
   - rule_id: drift-stamp
     name: drift-stamp
+    description: stamp drifted domain
     severity: info
+    priority: 10
+    enabled: true
     matchers:
       name_patterns: ["f*"]
     actions:

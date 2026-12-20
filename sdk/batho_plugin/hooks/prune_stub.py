@@ -62,9 +62,8 @@ def should_prune(
         filepath: Repo-relative file path (engine skips pruning for
             pseudo-files without separators, e.g. ``__external_symbols__``).
         prune_enabled: Config gate (cached by the engine, FIX pattern).
-        imported_names: Pre-built O(1) import index (FIX 10); falls back to
-            "not imported" when None (engine's file_imports scan is done
-            engine-side before calling).
+        imported_names: Pre-built O(1) import index passed by the engine
+            (FIX 10); falls back to "not imported" when None.
         builtins: Language builtins from the language pack.
         noise_symbols: Language noise symbols from the language pack
             (unioned with the cross-language floor).

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,15 +28,9 @@ class PluginContext:
         source_bytes: Raw file bytes; worker stages only (never serialized).
         tree_root: tree-sitter root ``Node``; worker stages only (Any to keep
             the SDK import-time free of tree-sitter — C1).
-        imported_names: Pre-built set of module paths and from-import symbols
-            for O(1) membership checks in the prune hook (FIX 10 pattern).
-        file_imports: ``(module_path, symbols, ...)`` tuples as built by the
-            extractor's import index.
         entities: Mutable entity buffer for the file (ON_POST_ENTITIES).
         relationship_buffer: Relationship buffer; READ-ONLY in v1 — hooks may
             not create, delete, or retarget relationships (spec §6.4).
-        run_id: Run nonce for this build/patch invocation.
-        config: Read-only view of the effective ``plugins.*`` configuration.
         hook_marks: ``id(entity) → {plugin_ids}`` provenance map filled by
             hooks via :meth:`record_hook_mark`; the engine turns it into the
             ``bsg.hooks`` entity key when ``plugins.telemetry.hooks_metadata``
@@ -48,12 +42,8 @@ class PluginContext:
     language: str | None = None
     source_bytes: bytes | None = None
     tree_root: Any = None
-    imported_names: frozenset[str] = frozenset()
-    file_imports: tuple[Any, ...] = ()
     entities: list[Any] = field(default_factory=list)
     relationship_buffer: list[Any] = field(default_factory=list)
-    run_id: str = ""
-    config: Mapping[str, Any] = field(default_factory=dict)
     hook_marks: dict[int, set[str]] = field(default_factory=dict)
 
     def record_hook_mark(self, plugin_id: str, entity: Any) -> None:

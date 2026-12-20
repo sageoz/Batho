@@ -21,4 +21,4 @@ expect:
     - rule_id: verify-file-integrity
       entity_count: 1
   metadata:
-    bsg.bidirectional.integrity_verified: true
+    bsg.verify_integrity: false

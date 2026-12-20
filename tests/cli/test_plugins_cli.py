@@ -28,7 +28,10 @@ enabled: true
 rules:
   - rule_id: r-p
     name: r-p
+    description: tag x files
     severity: warning
+    priority: 10
+    enabled: true
     matchers:
       file_patterns: ["**/x.txt"]
     actions:
@@ -59,7 +62,10 @@ enabled: true
 rules:
   - rule_id: tag-func0
     name: tag-func0
+    description: tag func0 in f0.py
     severity: info
+    priority: 10
+    enabled: true
     matchers:
       file_patterns: ["**/f0.py"]
       name_patterns: ["func0"]
@@ -188,7 +194,10 @@ class TestValidate:
         conflict = HITTING_PLUGIN + """\
   - rule_id: tag-func0-alt
     name: tag-func0-alt
+    description: conflicting tag for func0
     severity: warning
+    priority: 20
+    enabled: true
     matchers:
       file_patterns: ["**/f0.py"]
       name_patterns: ["func0"]
@@ -250,7 +259,10 @@ enabled: true
 rules:
   - rule_id: dom-a
     name: dom-a
+    description: demo domain rule
     severity: warning
+    priority: 10
+    enabled: true
     matchers:
       file_patterns: ["**/f0.py"]
       name_patterns: ["func0"]
@@ -268,7 +280,10 @@ enabled: true
 rules:
   - rule_id: dom-b
     name: dom-b
+    description: prod domain rule
     severity: warning
+    priority: 10
+    enabled: true
     matchers:
       file_patterns: ["**/f0.py"]
       name_patterns: ["func0"]
@@ -319,7 +334,10 @@ class TestValidateCrossFileConflicts:
             rules:
               - rule_id: {rule_name}
                 name: {rule_name}
+                description: cross-file conflict probe
                 severity: info
+                priority: 10
+                enabled: true
                 matchers:
                   file_patterns: ["**/*.tsx"]
                 actions:

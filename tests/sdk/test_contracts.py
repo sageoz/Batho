@@ -85,12 +85,8 @@ def test_context_spec_fields_present() -> None:
         "language",
         "source_bytes",
         "tree_root",
-        "imported_names",
-        "file_imports",
         "entities",
         "relationship_buffer",
-        "run_id",
-        "config",
         "hook_marks",
     }
 

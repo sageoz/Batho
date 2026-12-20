@@ -140,18 +140,30 @@ class YamlDataPlugin:
 
 
 def _is_rule_plugin_file(path: Path) -> bool:
-    """True when the YAML is a v1/v2 *rule* plugin, not a data pack.
+    """True when the YAML is an executable rule plugin, not a fixture/data pack.
 
-    Rule plugins and data packs can share the same core directory tree
-    (spec §16.3): rule files declare ``schema_version: bsg-plugin.vN``;
-    data packs do not. A cheap header scan keeps the two loaders disjoint.
+    Rule plugins and data packs share the core directory tree (spec §16.3).
+    A file counts as a rule plugin only when it parses to a mapping declaring
+    ``schema_version: bsg-plugin.v*`` and carries a non-empty ``rules`` list of
+    mappings. Fixture documents (``given``/``expect``) and ruleless stubs never
+    enter runtime discovery.
     """
     try:
-        head = path.read_text(encoding="utf-8", errors="ignore")[:2048]
-    except OSError as exc:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8", errors="ignore"))
+    except (OSError, yaml.YAMLError) as exc:
         _LOGGER.debug("rule_plugin_probe_read_failed path=%s error=%s", str(path), str(exc))
         return False
-    return "bsg-plugin.v" in head
+    if not isinstance(doc, dict):
+        return False
+    schema_version = doc.get("schema_version")
+    if not isinstance(schema_version, str) or not schema_version.startswith("bsg-plugin.v"):
+        return False
+    rules = doc.get("rules")
+    return (
+        isinstance(rules, list)
+        and len(rules) > 0
+        and all(isinstance(rule, dict) for rule in rules)
+    )
 
 
 def load_pack_dir(pack_dir: Path) -> list[DataPlugin]:

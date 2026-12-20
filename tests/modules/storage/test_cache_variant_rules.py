@@ -28,7 +28,10 @@ enabled: true
 rules:
   - rule_id: test-{rule_suffix}
     name: test-{rule_suffix}
+    description: cache variant rule
     severity: warning
+    priority: 10
+    enabled: true
     matchers:
       file_patterns:
         - "**/{rule_suffix}.txt"

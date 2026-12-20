@@ -21,7 +21,7 @@ name: Inline Valid Plugin
 version: 1.0.0
 enabled: true
 depends_on:
-  - graph_foundation
+  - bsg_graph_foundation
 rules:
   - rule_id: mark-src
     name: mark-src
@@ -235,7 +235,7 @@ class TestParity:
 
         assert results["valid"]["valid"] is True
         assert results["valid"]["errors"] == []
-        assert results["valid"]["depends_on"] == ["graph_foundation"]
+        assert results["valid"]["depends_on"] == ["bsg_graph_foundation"]
         assert results["fixture_golden"]["valid"] is True
 
         assert results["invalid_schema_type"]["valid"] is False
@@ -300,6 +300,10 @@ class TestDictAndSourceName:
     def test_source_name_stem_used_as_plugin_identity(self):
         plugin = {
             "schema_version": "bsg-plugin.v2",
+            "plugin_id": "proposal_plugin",
+            "name": "Proposal Plugin",
+            "version": "1.0.0",
+            "enabled": True,
             "rules": [
                 {
                     "rule_id": "rule-a",
@@ -351,7 +355,6 @@ class TestDictAndSourceName:
                     "severity": "warning",
                     "priority": 1,
                     "enabled": True,
-                    "entity_types": ["function"],
                     "matchers": {"file_patterns": ["src/**"]},
                     "actions": {"metadata": {"bsg.category": "source"}},
                 }

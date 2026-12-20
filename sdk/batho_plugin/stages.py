@@ -12,7 +12,7 @@ Contracts per stage:
 - ON_POST_PARSE        ctx: + tree_root (AST ALIVE)
 - ON_COMMENT_CLASSIFY  ctx: + comment nodes (AST ALIVE)
 - ON_PROPERTY_CLASSIFY ctx: + property nodes (AST ALIVE)
-- ON_PRE_STUB_CREATE   ctx: + ref text, imported_names → keep/prune verdict
+- ON_PRE_STUB_CREATE   per-reference hook call (should_prune/decide), not ctx dispatch
 - ON_POST_ENTITIES     ctx: + entity buffer (batch, per file) (AST ALIVE)
 - ON_POST_RESOLVE      ctx: graph (no AST)
 - ON_POST_BUILD        ctx: graph (no AST); semantic overlay

@@ -218,22 +218,20 @@ def _compile_candidate_content(
             raise ValueError("Plugin content must be YAML text or a mapping")
 
         plugin_stem = Path(source_name).stem or source_name
-        plugin_doc = rule_engine._normalize_plugin_document(
-            raw_data, "custom_file", plugin_stem
+        plugin_doc = rule_engine._load_plugin_document_raw(
+            raw_data,
+            source_name,
+            source_text,
+            "custom_file",
+            plugin_stem,
         )
         plugin_schema_version = str(
             plugin_doc.get("schema_version", rule_engine._SCHEMA_VERSION)
         )
-        rule_engine._validate_plugin_document(
-            plugin_doc,
-            source_name,
-            source_text,
-            schema_version=plugin_schema_version,
-        )
         rules_in_file = len(plugin_doc.get("rules", []))
         stats["custom_file_count"] = rules_in_file
         plugin_bidirectional = bool(plugin_doc.get("bidirectional", False))
-        rules_by_name: dict[str, Any] = {}
+        rules_by_id: dict[str, Any] = {}
         for raw_rule in plugin_doc.get("rules", []):
             compiled = rule_engine._rule_from_plugin_rule(
                 "custom_file",
@@ -241,12 +239,9 @@ def _compile_candidate_content(
                 schema_version=plugin_schema_version,
                 plugin_bidirectional=plugin_bidirectional,
             )
-            rule_engine._register_rule(rules_by_name, compiled, stats)
+            rule_engine._register_rule(rules_by_id, compiled, stats)
         effective_rules = []
-        for rule in sorted(
-            rules_by_name.values(),
-            key=lambda item: (item.priority, item.name.lower()),
-        ):
+        for rule in rule_engine._sort_rules_canonical(rules_by_id.values()):
             if not rule.enabled:
                 continue
             effective_rules.append(rule)
@@ -511,7 +506,7 @@ def fixture_gate(
             plugin_class=plugin_class,
             load_errors=list(load_stats.get("errors") or []),
         )
-    candidate_names = {r.name for r in rules}
+    candidate_ids = {r.rule_id for r in rules}
 
     # Conflict check: builtin set + this file's rules + any sibling
     # candidates (directory mode). Intra-file overlaps are already surfaced
@@ -527,7 +522,7 @@ def fixture_gate(
     )
     candidate_conflicts = [
         w for w in conflicts_all
-        if w.get("rule_a") in candidate_names or w.get("rule_b") in candidate_names
+        if w.get("rule_a") in candidate_ids or w.get("rule_b") in candidate_ids
     ]
 
     before_meta = {
@@ -566,13 +561,14 @@ def fixture_gate(
 
     for rule in rules:
         name = rule.name
-        hits = int(rule_hits.get(name, 0))
+        rule_id = rule.rule_id
+        hits = int(rule_hits.get(rule_id, 0))
         hit_pct = round(100 * hits / total_sampled, 2)
 
         # entities that gained this rule in bsg.rules
         hit_eids = [
             eid for eid, ent in sample_graph.entities.items()
-            if name in ((ent.metadata or {}).get("bsg.rules") or [])
+            if rule_id in ((ent.metadata or {}).get("bsg.rules") or [])
         ]
         # metadata delta beyond the bsg.rules stamp
         delta_nonempty = any(
@@ -628,7 +624,7 @@ def fixture_gate(
                 reasons.append("no-op: hits produced no metadata/tag delta")
         if candidate_conflicts:
             for w in candidate_conflicts:
-                if w.get("rule_a") == name or w.get("rule_b") == name:
+                if w.get("rule_a") == rule_id or w.get("rule_b") == rule_id:
                     verdict = "fail"
                     reasons.append(f"conflict: {w.get('overlap', w)}")
         if verdict == "fail":
@@ -636,7 +632,7 @@ def fixture_gate(
 
         rule_verdicts.append({
             "rule": name,
-            "rule_id": rule.rule_id,
+            "rule_id": rule_id,
             "hits": int(hits),
             "hit_pct": float(hit_pct),
             "entities_matched": len(hit_eids),
@@ -658,32 +654,164 @@ def fixture_gate(
     }
 
 
+def _compile_candidate_batch(
+    candidates: list[dict[str, Any]],
+    root: Path,
+    *,
+    write_cache: bool,
+) -> dict[Any, list]:
+    """Compile gate candidates once in deterministic source order.
+
+    Single implementation used by inline and path-mode validation. Path
+    candidates are compiled through the real rule loader; inline candidates
+    use ``_compile_candidate_content`` (same raw-schema validation semantics).
+    Per-candidate failures are logged and yield an empty sibling rule set.
+    """
+    from batho_plugin import rule_engine
+
+    ordered = sorted(
+        candidates,
+        key=lambda item: (
+            str(item.get("source_name", "")),
+            str(item.get("key", item.get("index", ""))),
+        ),
+    )
+    compiled: dict[Any, list] = {}
+    for entry in ordered:
+        key = entry.get("key", entry.get("index"))
+        try:
+            if entry.get("content") is not None:
+                rules, _stats = _compile_candidate_content(
+                    entry["content"],
+                    entry["source_name"],
+                    Path(entry.get("root", root)),
+                )
+            else:
+                path = Path(entry["path"])
+                rules_cfg = _candidate_rules_config(path)
+                if write_cache:
+                    rules, _stats = rule_engine.load_effective_rules(
+                        rules_cfg, Path(entry.get("root", root))
+                    )
+                else:
+                    with _rule_engine_guard(write_cache=False):
+                        rules, _stats = rule_engine.load_effective_rules(
+                            rules_cfg, Path(entry.get("root", root))
+                        )
+            compiled[key] = rule_engine._sort_rules_canonical(rules)
+        except Exception as exc:
+            log_event = str(
+                entry.get("log_event") or "fixture_gate_sibling_compile_failed"
+            )
+            payload: dict[str, Any] = {
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+            }
+            if entry.get("content") is not None:
+                payload["source_name"] = str(entry.get("source_name", ""))
+            else:
+                payload["path"] = Path(entry["path"]).as_posix()
+            LOGGER.warning(log_event, **payload)
+            compiled[key] = []
+    return compiled
+
+
 def _ordered_candidate_rules(
     candidates: list[dict[str, Any]],
 ) -> dict[int, list]:
-    """Compile each gate candidate once, deterministically ordered."""
-    ordered = sorted(
-        candidates, key=lambda item: (item["source_name"], item["index"])
+    """Compile inline gate candidates once, deterministically ordered."""
+    return _compile_candidate_batch(
+        [
+            {
+                "key": entry.get("index"),
+                "index": entry.get("index"),
+                "source_name": entry.get("source_name", ""),
+                "content": entry.get("content"),
+                "root": entry.get("root"),
+                "log_event": "fixture_gate_sibling_compile_failed",
+            }
+            for entry in candidates
+        ],
+        Path(candidates[0]["root"]) if candidates else Path("."),
+        write_cache=False,
     )
-    compiled: dict[int, list] = {}
-    for entry in ordered:
+
+
+def run_fixture_gates_batch(
+    candidates: list[dict[str, Any]],
+    root: Path,
+    sample_size: int,
+    selectivity_pct: float,
+    *,
+    write_cache: bool = False,
+) -> dict[Any, dict[str, Any]]:
+    """Shared stage-2 batch runner for path and inline plugin validation.
+
+    Loads the entity sample and builtin rules once, compiles sibling
+    candidates once, and runs ``fixture_gate`` per candidate. ``candidates``
+    entries carry ``key``, ``source_name`` and either ``path`` (path mode) or
+    ``content`` (inline mode). Returns ``{key: gate_result}``.
+    """
+    root = Path(root)
+    keys = [entry.get("key", entry.get("index")) for entry in candidates]
+    try:
+        sample_graph, load_err = load_gate_sample_graph(root, sample_size)
+    except Exception as exc:
+        sample_graph, load_err = None, f"artifact load failed: {exc}"
+
+    gate_builtins = None
+    if load_err is None:
         try:
-            rules, _stats = _compile_candidate_content(
-                entry["content"], entry["source_name"], entry["root"]
-            )
-            compiled[entry["index"]] = sorted(
-                rules, key=lambda rule: (rule.name.lower(), rule.rule_id)
+            if write_cache:
+                gate_builtins = load_gate_builtins(root)
+            else:
+                with _rule_engine_guard(write_cache=False):
+                    gate_builtins = load_gate_builtins(root)
+        except Exception as exc:
+            load_err = f"builtin rules load failed: {exc}"
+
+    if load_err is not None:
+        return {
+            key: _failure_result([load_err], selectivity_pct)
+            for key in keys
+        }
+
+    compiled_siblings: dict[Any, list] = {}
+    if len(candidates) > 1:
+        compiled_siblings = _compile_candidate_batch(
+            candidates, root, write_cache=write_cache
+        )
+
+    gates: dict[Any, dict[str, Any]] = {}
+    for entry in candidates:
+        key = entry.get("key", entry.get("index"))
+        others: list = []
+        if len(candidates) > 1:
+            for other_entry in candidates:
+                other_key = other_entry.get("key", other_entry.get("index"))
+                if other_key == key:
+                    continue
+                others.extend(compiled_siblings.get(other_key, []))
+        path_value = entry.get("path")
+        content_value = entry.get("content")
+        try:
+            gates[key] = fixture_gate(
+                Path(path_value) if path_value is not None else None,
+                root,
+                sample_size=sample_size,
+                selectivity_pct=selectivity_pct,
+                content=content_value if content_value is not None else None,
+                source_name=str(entry.get("source_name", "<inline>")),
+                sample_graph=sample_graph,
+                builtin_rules=gate_builtins,
+                extra_candidate_rules=others,
+                write_cache=write_cache if content_value is None else False,
             )
         except Exception as exc:
-            LOGGER.warning(
-                "fixture_gate_sibling_compile_failed",
-                source_name=str(entry.get("source_name", "")),
-                error_type=type(exc).__name__,
-                error=str(exc),
+            gates[key] = _failure_result(
+                [f"fixture gate error: {exc}"], selectivity_pct
             )
-            compiled[entry["index"]] = []
-    return compiled
-
+    return gates
 
 def validate_plugin_batch(
     files: list[tuple[str, str | dict[str, Any]]],
@@ -745,62 +873,36 @@ def validate_plugin_batch(
             result["fixture_result"] = None
         return results
 
-    try:
-        sample_graph, load_err = load_gate_sample_graph(root, sample_size)
-    except Exception as exc:
-        sample_graph, load_err = None, f"artifact load failed: {exc}"
+    batch_candidates = [
+        {
+            "key": entry["index"],
+            "source_name": entry["source_name"],
+            "content": entry["content"],
+            "root": entry["root"],
+            "log_event": "fixture_gate_sibling_compile_failed",
+        }
+        for entry in candidates
+    ]
+    gates = run_fixture_gates_batch(
+        batch_candidates,
+        root,
+        sample_size,
+        selectivity_pct,
+        write_cache=write_cache,
+    )
 
-    gate_builtins = None
-    if load_err is None:
-        try:
-            if write_cache:
-                gate_builtins = load_gate_builtins(root)
-            else:
-                with _rule_engine_guard(write_cache=False):
-                    gate_builtins = load_gate_builtins(root)
-        except Exception as exc:
-            load_err = f"builtin rules load failed: {exc}"
-
-    compiled_siblings: dict[int, list] = {}
-    ordered_candidates: list[dict[str, Any]] = []
-    if load_err is None and len(candidates) > 1:
-        ordered_candidates = sorted(
-            candidates, key=lambda item: (item["source_name"], item["index"])
-        )
-        compiled_siblings = _ordered_candidate_rules(ordered_candidates)
-
+    eligible_indexes = {entry["index"] for entry in candidates}
     for entry in entries:
         result = entry["result"]
-        if not entry["gate_eligible"]:
+        if entry["index"] not in eligible_indexes:
             result["degraded"] = False
             result["fixture_result"] = None
             continue
-        if load_err is not None:
-            gate = _failure_result([load_err], selectivity_pct)
-        else:
-            others: list = []
-            if len(candidates) > 1:
-                for other in ordered_candidates:
-                    if other["index"] == entry["index"]:
-                        continue
-                    others.extend(compiled_siblings.get(other["index"], []))
-            try:
-                gate = fixture_gate(
-                    None,
-                    root,
-                    sample_size=sample_size,
-                    selectivity_pct=selectivity_pct,
-                    content=entry["content"],
-                    source_name=entry["source_name"],
-                    sample_graph=sample_graph,
-                    builtin_rules=gate_builtins,
-                    extra_candidate_rules=others,
-                    write_cache=write_cache,
-                )
-            except Exception as exc:
-                gate = _failure_result(
-                    [f"fixture gate error: {exc}"], selectivity_pct
-                )
+        gate = gates.get(entry["index"])
+        if gate is None:
+            gate = _failure_result(
+                ["fixture gate error: missing batch result"], selectivity_pct
+            )
         result["gate"] = gate
         result["fixture_result"] = gate
         result["degraded"] = False
