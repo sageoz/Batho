@@ -10,9 +10,57 @@ from __future__ import annotations
 from fastmcp import FastMCP
 from fastmcp.prompts import Message
 
+from batho.mcp._support import framework as mcp_framework
 
-def register_prompts(app: FastMCP) -> None:
-    """Register all Batho MCP prompts on the FastMCP app."""
+# Each prompt declares requirement groups; a prompt is available when every
+# group has at least one registered tool (legacy name or merged equivalent).
+PROMPT_REQUIRED_TOOL_GROUPS: dict[str, tuple[frozenset[str], ...]] = {
+    "explore_codebase": (
+        frozenset({"list_repos"}),
+        frozenset({"graph_overview", "batho_overview"}),
+        frozenset({"graph_query", "batho_query"}),
+        frozenset({"get_file_graph", "batho_file"}),
+    ),
+    "understand_function": (
+        frozenset({"search_entities", "batho_query"}),
+        frozenset({"get_entity", "batho_entity"}),
+        frozenset({"trace_path", "batho_impact"}),
+    ),
+    "analyze_file": (
+        frozenset({"get_file_graph", "batho_file"}),
+        frozenset({"get_entity", "batho_entity"}),
+        frozenset({"graph_query", "batho_query"}),
+    ),
+    "trace_dependency": (
+        frozenset({"search_entities", "batho_query"}),
+        frozenset({"trace_path", "batho_impact"}),
+    ),
+    "review_changes": (
+        frozenset({"get_delta", "batho_changes"}),
+        frozenset({"get_entity", "batho_entity"}),
+        frozenset({"graph_overview", "batho_overview"}),
+    ),
+    "impact_analysis": (
+        frozenset({"search_entities", "batho_query"}),
+        frozenset({"get_entity", "batho_entity"}),
+        frozenset({"trace_path", "batho_impact"}),
+        frozenset({"get_file_graph", "batho_file"}),
+    ),
+    "architecture_overview": (
+        frozenset({"graph_overview", "batho_overview"}),
+    ),
+}
+PROMPT_REQUIRED_TOOLS: dict[str, frozenset[str]] = {
+    name: frozenset().union(*groups)
+    for name, groups in PROMPT_REQUIRED_TOOL_GROUPS.items()
+}
+
+
+def register_prompts(
+    app: FastMCP,
+    enabled_tools: set[str] | frozenset[str] | None = None,
+) -> None:
+    """Register Batho MCP prompts gated by the registered tool surface."""
 
     @app.prompt
     def explore_codebase(repo: str = "", focus: str = "architecture") -> list[Message]:
@@ -225,3 +273,9 @@ def register_prompts(app: FastMCP) -> None:
             f"After the overview, use search_entities to find specific functions, or get_file_graph "
             f"to drill into a specific file mentioned in the community summaries."
         )
+
+    if enabled_tools is not None:
+        available = frozenset(enabled_tools)
+        for prompt_name, groups in PROMPT_REQUIRED_TOOL_GROUPS.items():
+            if not all(group & available for group in groups):
+                mcp_framework.remove_app_prompt(app, prompt_name)

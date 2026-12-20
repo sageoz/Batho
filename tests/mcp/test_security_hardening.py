@@ -428,10 +428,10 @@ async def test_response_cap_truncates_other_list_tools(tmp_path: Path, built_art
 async def test_response_cap_non_list_payload_returns_response_too_large(
     tmp_path: Path, built_artifact: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    import batho.mcp.tools as tools_mod
+    from batho.mcp.tools_impl import diagnostics_tools
 
     monkeypatch.setattr(
-        tools_mod,
+        diagnostics_tools,
         "status_server_status",
         lambda *_a, **_k: {"blob": "x" * 20_000},
     )
@@ -507,7 +507,7 @@ async def test_internal_exception_returns_clean_server_error_envelope(
 async def test_tool_error_path_sanitized_by_boundary(
     tmp_path: Path, built_artifact: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    import batho.mcp.tools as tools_mod
+    from batho.mcp.tools_impl import query_tools
 
     def _dirty(*_a, **_k):
         raise ValueError(
@@ -515,7 +515,7 @@ async def test_tool_error_path_sanitized_by_boundary(
             '  File "/tmp/a.py", line 1\nMetadataFilterError("raw")'
         )
 
-    monkeypatch.setattr(tools_mod, "validate_metadata_filters", _dirty)
+    monkeypatch.setattr(query_tools, "validate_metadata_filters", _dirty)
     app = _make_export_app(tmp_path, built_artifact)
     res = await app.call_tool(
         "graph_query",

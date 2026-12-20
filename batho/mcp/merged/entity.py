@@ -125,18 +125,6 @@ SCHEMA: dict[str, Any] = mark_schema({
     "additionalProperties": True,
 })
 
-ENTITY_OUTPUT_SCHEMA = SCHEMA
-
-
-
-
-
-
-
-
-
-
-
 
 def _rank_nearest(
     agent_table: pa.Table,
@@ -295,7 +283,6 @@ def _resolve_entity_row(
                 "code": "ENTITY_NOT_FOUND",
                 "error_code": "ENTITY_NOT_FOUND",
                 "nearest_matches": nearest,
-                "nearest": nearest,
             },
         )
 
@@ -348,7 +335,6 @@ def _resolve_entity_row(
             "code": "ENTITY_NOT_FOUND",
             "error_code": "ENTITY_NOT_FOUND",
             "nearest_matches": nearest,
-            "nearest": nearest,
         },
     )
 
@@ -871,13 +857,13 @@ def register(app: Any, ctx: Any) -> None:
         node = build_node_dict(
             entity_row,
             storage_row=storage_row,
+            file_path=file_paths.get(entity_row.get("file_id", -1), ""),
             include_metadata=include_metadata,
             metadata_keys=metadata_keys,
             max_metadata_value_chars=limits_obj.max_metadata_value_chars,
             include_source=include_source,
             max_source_chars=max_source_chars,
         )
-        node["file"] = file_paths.get(entity_row.get("file_id", -1), "")
 
         if include_relations:
             edges, edges_truncated, edges_total = _collect_edges(

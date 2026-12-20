@@ -27,6 +27,7 @@ from batho.mcp._support import (
     suffix_matches,
     tool_meta,
     tool_output_schema,
+    validate_rel_filters,
     validate_relation_types,
 )
 from batho.mcp.entity_resolution import (
@@ -200,12 +201,6 @@ SCHEMA: dict[str, Any] = mark_schema({
     ],
     "additionalProperties": True,
 })
-
-FILE_OUTPUT_SCHEMA = SCHEMA
-
-
-
-
 
 
 
@@ -502,7 +497,6 @@ def _render_markdown(
     *,
     response_format: str,
     include_external: bool,
-    include_metadata: bool,
 ) -> str:
     lines: list[str] = [f"## File: {file_path}", ""]
     if file_info.get("indexed") is False:
@@ -538,12 +532,11 @@ def _render_markdown(
                 f"- {name} [{entity_type}] `{node.get('id', '')}`{span}"
             )
             metadata = node.get("metadata") or {}
-            if include_metadata or metadata:
-                if metadata:
-                    rendered = json.dumps(
-                        metadata, sort_keys=True, ensure_ascii=False, default=str
-                    )
-                    lines.append(f"  metadata: {rendered}")
+            if metadata:
+                rendered = json.dumps(
+                    metadata, sort_keys=True, ensure_ascii=False, default=str
+                )
+                lines.append(f"  metadata: {rendered}")
         if limit < len(entities):
             lines.append(
                 f"- ... {len(entities) - limit} more (structured payload carries all)"
@@ -664,7 +657,7 @@ def register(app: Any, ctx: Any) -> None:
         include_metadata: bool = True,
         metadata_keys: list[str] | None = None,
         fields: list[str] | None = None,
-        direction: str = "both",
+        relation_direction: str = "both",
         include_external: bool = False,
         relation_types: list[str] | None = None,
         min_confidence: float | None = None,
@@ -695,7 +688,7 @@ def register(app: Any, ctx: Any) -> None:
             include_metadata: Include persisted entity metadata. Default True.
             metadata_keys: Optional subset of metadata keys to include.
             fields: Optional projection of entity node fields (or metadata.<key>).
-            direction: Connectivity direction: 'both' (default), 'outgoing', or 'incoming'.
+            relation_direction: Connectivity direction: 'both' (default), 'outgoing', or 'incoming'.
             include_external: Include stdlib/external references in markdown connectivity. Default False.
             relation_types: Optional list of relation types to include in edges/connectivity.
             min_confidence: Only include edges with confidence >= this value (0.0-1.0).
@@ -734,12 +727,11 @@ def register(app: Any, ctx: Any) -> None:
                 error_type=CLIENT_ERROR,
                 hint=f"Use e.g. max_source_chars=4000 (max {limits_obj.max_source_chars}).",
             )
-        if direction not in _VALID_DIRECTIONS:
-            return err(
-                f"Invalid direction: '{direction}'. Valid values: ['both', 'incoming', 'outgoing'].",
-                error_type=CLIENT_ERROR,
-                hint="Use 'both' (default), 'incoming', or 'outgoing'.",
-            )
+        _role_mask, direction_err = validate_rel_filters(
+            None, None, relation_direction
+        )
+        if direction_err is not None:
+            return direction_err
         if min_confidence is not None:
             if isinstance(min_confidence, bool) or not isinstance(
                 min_confidence, (int, float)
@@ -805,14 +797,13 @@ def register(app: Any, ctx: Any) -> None:
         if artifact_err is not None:
             return artifact_err
 
-        tracking_table = safe_table(reader, "file_tracking")
-        if not tracking_table.schema.names:
+        tracking = load_tracking(reader)
+        if not tracking:
             return err(
                 "No file tracking data found in artifact.",
                 error_type=EXTERNAL_ERROR,
                 hint="Run 'batho build' to populate the artifact with tracked files.",
             )
-        tracking = load_tracking(reader)
         file_row = tracking.get(norm_fp)
         if file_row is None:
             matches = suffix_matches(norm_fp, list(tracking.keys()))
@@ -830,6 +821,7 @@ def register(app: Any, ctx: Any) -> None:
             )
         fid = file_row.get("file_id")
         if fid is None:
+            matches = suffix_matches(norm_fp, list(tracking.keys()))
             return err(
                 f"FILE_NOT_FOUND: tracked file '{norm_fp}' has no file_id.",
                 error_type=CLIENT_ERROR,
@@ -838,8 +830,8 @@ def register(app: Any, ctx: Any) -> None:
                     "code": "FILE_NOT_FOUND",
                     "error_code": "FILE_NOT_FOUND",
                     "file_path": norm_fp,
-                    "matches": suffix_matches(norm_fp, list(tracking.keys())),
-                    "nearest_matches": suffix_matches(norm_fp, list(tracking.keys())),
+                    "matches": matches,
+                    "nearest_matches": matches,
                 },
             )
         try:
@@ -901,13 +893,13 @@ def register(app: Any, ctx: Any) -> None:
             node = build_node_dict(
                 row,
                 storage_row=storage_row,
+                file_path=norm_fp,
                 include_metadata=eff_include_metadata,
                 metadata_keys=eff_metadata_keys,
                 max_metadata_value_chars=limits_obj.max_metadata_value_chars,
                 include_source=include_source,
                 max_source_chars=max_source_chars,
             )
-            node["file"] = norm_fp
             entities.append(project_node(node, projection))
             citations.append(
                 {
@@ -945,7 +937,7 @@ def register(app: Any, ctx: Any) -> None:
                 rels_rows,
                 fid=fid,
                 resolver=resolver,
-                direction=direction,
+                direction=relation_direction,
                 min_confidence=min_conf,
                 relation_types=clean_relation_types,
                 generation=gen,
@@ -968,7 +960,6 @@ def register(app: Any, ctx: Any) -> None:
             citations,
             response_format=response_format,
             include_external=include_external,
-            include_metadata=eff_include_metadata,
         )
         markdown, content_truncated = truncate_to_budget(markdown, max_tokens)
 

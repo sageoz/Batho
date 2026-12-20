@@ -17,6 +17,9 @@ from batho.mcp.metadata import (
     project_metadata,
     project_node,
 )
+from batho.utils.logging import get_logger
+
+LOGGER = get_logger(__name__, component="mcp.graph_builder")
 
 TOKEN_HEURISTIC_DIVISOR = 4
 
@@ -120,6 +123,7 @@ def build_node_dict(
     agent_row: dict,
     storage_row: dict | None = None,
     *,
+    file_path: str = "",
     include_metadata: bool = False,
     metadata_keys: list[str] | None = None,
     max_metadata_value_chars: int = DEFAULT_MAX_METADATA_VALUE_CHARS,
@@ -136,7 +140,7 @@ def build_node_dict(
         "id": agent_row.get("entity_id", ""),
         "type": agent_row.get("entity_type", ""),
         "name": agent_row.get("name", ""),
-        "file": "",
+        "file": file_path,
         "start_line": agent_row.get("start_line"),
         "end_line": agent_row.get("end_line"),
         "signature": agent_row.get("signature"),
@@ -184,8 +188,11 @@ def normalize_legacy_rel_rows(rels_rows: list[dict]) -> list[dict]:
                 parsed = json.loads(meta_json)
                 if isinstance(parsed, dict):
                     meta = parsed
-            except (ValueError, TypeError):
-                pass
+            except (ValueError, TypeError) as exc:
+                LOGGER.debug(
+                    "legacy_rel_metadata_json_invalid",
+                    error_type=type(exc).__name__,
+                )
         meta["reversed"] = True
         norm["metadata_json"] = json.dumps(meta)
         out.append(norm)
@@ -204,8 +211,11 @@ def build_edge_dict(rel_row: dict, resolver=None) -> dict:
     if meta_json:
         try:
             edge["metadata"] = json.loads(meta_json)
-        except Exception:
-            pass
+        except (ValueError, TypeError) as exc:
+            LOGGER.debug(
+                "edge_metadata_json_invalid",
+                error_type=type(exc).__name__,
+            )
     if rel_row.get("roles") is not None:
         edge["roles"] = rel_row.get("roles")
     if rel_row.get("confidence") is not None:
@@ -688,14 +698,13 @@ def build_dual_output(
         node = build_node_dict(
             r,
             storage_row=source_row_by_id.get(r.get("entity_id", "")) if include_source else None,
+            file_path=file_paths.get(r.get("file_id", -1), ""),
             include_metadata=include_metadata,
             metadata_keys=metadata_keys,
             max_metadata_value_chars=max_metadata_value_chars,
             include_source=include_source,
             max_source_chars=max_source_chars,
         )
-        if not node.get("file"):
-            node["file"] = file_paths.get(r.get("file_id", -1), "")
         nodes.append(node)
     nodes = [project_node(node, projection) for node in nodes]
     edges = [build_edge_dict(r, resolver=resolver) for r in rels_rows]
@@ -742,28 +751,37 @@ def format_file_connectivity(
     depended_on_by: list[dict],
     external: dict | None = None,
     stats: dict | None = None,
+    detailed: bool = False,
 ) -> str:
     """Markdown rendering for the file_connectivity tool."""
     lines: list[str] = [f"## File Connectivity: {file_path}", ""]
 
-    lines.append(f"### Depends on ({len(depends_on)} files)")
-    for dep in depends_on:
-        via = _dep_via_names(dep)
-        rels = ", ".join(
+    def _render_rels(dep: dict) -> str:
+        if detailed:
+            return ", ".join(
+                f"{rt.lower()}×{cell['count']} "
+                f"(max_confidence={cell.get('max_confidence', 0.0)})"
+                for rt, cell in dep["relations"].items()
+            )
+        return ", ".join(
             f"{rt.lower()}×{cell['count']}" for rt, cell in dep["relations"].items()
         )
-        via_s = f" (via {', '.join(via[:3])})" if via else ""
-        lines.append(f"- `{dep['file']}` — {rels}{via_s}")
+
+    def _render_via(dep: dict) -> str:
+        via = _dep_via_names(dep)
+        if not via:
+            return ""
+        shown = via if detailed else via[:3]
+        return f" (via {', '.join(shown)})"
+
+    lines.append(f"### Depends on ({len(depends_on)} files)")
+    for dep in depends_on:
+        lines.append(f"- `{dep['file']}` — {_render_rels(dep)}{_render_via(dep)}")
     lines.append("")
 
     lines.append(f"### Depended on by ({len(depended_on_by)} files)")
     for dep in depended_on_by:
-        via = _dep_via_names(dep)
-        rels = ", ".join(
-            f"{rt.lower()}×{cell['count']}" for rt, cell in dep["relations"].items()
-        )
-        via_s = f" (via {', '.join(via[:3])})" if via else ""
-        lines.append(f"- `{dep['file']}` — {rels}{via_s}")
+        lines.append(f"- `{dep['file']}` — {_render_rels(dep)}{_render_via(dep)}")
     lines.append("")
 
     if external:

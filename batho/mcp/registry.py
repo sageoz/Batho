@@ -400,25 +400,58 @@ class RepoRegistry:
             clamped_debounce = self._clamp_debounce_ms(debounce_ms)
             if watch_mode not in self.VALID_WATCH_MODES:
                 watch_mode = "auto"
-            entry = RepoEntry(
-                name=name,
-                path=resolved,
-                watch=watch,
-                debounce_ms=clamped_debounce,
-                max_file_size_kb=max_file_size_kb,
-                watch_mode=watch_mode,
-                max_staleness_ms=self._clamp_optional_ms(max_staleness_ms, 5_000, 600_000),
-                flush_threshold=self._clamp_optional_ms(flush_threshold, 10, 100_000),
-                id=uuid.uuid4().hex,
-                created_at=datetime.now(timezone.utc).isoformat(),
-            )
-            # Reflect on-disk artifact state so pre-built repos do not briefly
-            # misreport as not_indexed. Mirrors the v2→v3 migration logic.
-            if self.has_artifact(entry):
-                entry.status = "ready"
-                entry.last_built_at = datetime.fromtimestamp(
-                    entry.artifact_dir.stat().st_mtime, tz=timezone.utc
-                ).isoformat()
+            existing = next((e for e in entries if e.name == name), None)
+            if existing is not None:
+                # Preserve stable identity + dashboard/watcher state across
+                # upserts; only refresh the mutable path/watch knobs.
+                entry = RepoEntry(
+                    name=name,
+                    path=resolved,
+                    watch=watch,
+                    debounce_ms=clamped_debounce,
+                    max_file_size_kb=max_file_size_kb,
+                    watch_mode=watch_mode,
+                    max_staleness_ms=self._clamp_optional_ms(max_staleness_ms, 5_000, 600_000),
+                    flush_threshold=self._clamp_optional_ms(flush_threshold, 10, 100_000),
+                    last_synced=existing.last_synced,
+                    sync_state=existing.sync_state,
+                    id=existing.id or uuid.uuid4().hex,
+                    mode=existing.mode if existing.mode in self.VALID_MODES else "local",
+                    branch=existing.branch,
+                    status=(
+                        existing.status
+                        if existing.status in self.VALID_STATUSES
+                        else "not_indexed"
+                    ),
+                    last_built_at=existing.last_built_at,
+                    created_at=existing.created_at
+                    or datetime.now(timezone.utc).isoformat(),
+                )
+                if entry.status == "not_indexed" and self.has_artifact(entry):
+                    entry.status = "ready"
+                    entry.last_built_at = datetime.fromtimestamp(
+                        entry.artifact_dir.stat().st_mtime, tz=timezone.utc
+                    ).isoformat()
+            else:
+                entry = RepoEntry(
+                    name=name,
+                    path=resolved,
+                    watch=watch,
+                    debounce_ms=clamped_debounce,
+                    max_file_size_kb=max_file_size_kb,
+                    watch_mode=watch_mode,
+                    max_staleness_ms=self._clamp_optional_ms(max_staleness_ms, 5_000, 600_000),
+                    flush_threshold=self._clamp_optional_ms(flush_threshold, 10, 100_000),
+                    id=uuid.uuid4().hex,
+                    created_at=datetime.now(timezone.utc).isoformat(),
+                )
+                # Reflect on-disk artifact state so pre-built repos do not briefly
+                # misreport as not_indexed. Mirrors the v2→v3 migration logic.
+                if self.has_artifact(entry):
+                    entry.status = "ready"
+                    entry.last_built_at = datetime.fromtimestamp(
+                        entry.artifact_dir.stat().st_mtime, tz=timezone.utc
+                    ).isoformat()
             # Upsert: replace if name exists, otherwise append
             entries = [e for e in entries if e.name != name]
             entries.append(entry)

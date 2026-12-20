@@ -157,7 +157,7 @@ async def test_search_entities_quarantined_suppressed_in_meta(
 ):
     """MCP-05: quarantined_suppressed must appear in structured meta (it was
     previously only rendered in the markdown footer)."""
-    from batho.mcp import tools as mcp_tools
+    from batho.mcp.tools_impl import search_tools as mcp_tools
 
     await _register(mcp_app, repo_with_artifact)
     monkeypatch.setattr(

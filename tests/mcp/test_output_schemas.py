@@ -613,15 +613,13 @@ async def test_get_delta_pagination_math(multi_patch_artifact: Path, tmp_path: P
         return res.structured_content
 
     first = await delta(limit=2, offset=0)
-    total = first["delta_stats"]["_total_changes"]
-    assert total > 2
     returned = len(first["changes"])
     pg = first["meta"]["pagination"]
+    total = pg["total"]
+    assert total > 2
     _assert_pagination(pg, offset=0, limit=2, total=total, returned=returned)
     assert pg["truncated"] is True
-    assert first["delta_stats"]["_returned"] == returned
-    assert first["delta_stats"]["_limit"] == 2
-    assert first["delta_stats"]["_offset"] == 0
+    assert not any(k.startswith("_") for k in first["delta_stats"])
 
     last_offset = max(0, total - 2)
     last = await delta(limit=2, offset=last_offset)
@@ -697,13 +695,15 @@ async def test_batho_history_pagination_math(multi_patch_artifact: Path, tmp_pat
 
     file_sc = await history({"file_path": "utils.py"})
     changes = file_sc["changes"]
+    file_total = file_sc["meta"]["pagination"]["total"]
     _assert_pagination(
         file_sc["meta"]["pagination"],
         offset=0,
-        limit=len(changes),
-        total=len(changes),
+        limit=50,
+        total=file_total,
         returned=len(changes),
     )
+    assert file_total == len(changes)
     assert file_sc["meta"]["pagination"]["truncated"] is False
     assert file_sc["meta"]["resolved_via"]
 
@@ -711,7 +711,7 @@ async def test_batho_history_pagination_math(multi_patch_artifact: Path, tmp_pat
     _assert_pagination(
         entity_sc["meta"]["pagination"],
         offset=0,
-        limit=0,
+        limit=50,
         total=0,
         returned=0,
     )
@@ -721,7 +721,7 @@ async def test_batho_history_pagination_math(multi_patch_artifact: Path, tmp_pat
     _assert_pagination(
         empty_sc["meta"]["pagination"],
         offset=0,
-        limit=0,
+        limit=50,
         total=0,
         returned=0,
     )
@@ -733,7 +733,7 @@ async def test_batho_history_pagination_math(multi_patch_artifact: Path, tmp_pat
         _assert_pagination(
             run_sc["meta"]["pagination"],
             offset=0,
-            limit=len(run_changes),
+            limit=50,
             total=len(run_changes),
             returned=len(run_changes),
         )

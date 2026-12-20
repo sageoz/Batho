@@ -627,3 +627,141 @@ def collect_relations(
             seen.add(key)
             deduped.append(rel)
     return deduped
+
+
+# ---------------------------------------------------------------------------
+# Calendar/boundary validators shared by legacy and merged MCP surfaces.
+# ---------------------------------------------------------------------------
+
+MAX_LIST_LIMIT: int = 500
+MAX_PATTERN_CHARS: int = 200
+
+
+def validate_limit_offset(
+    limit: Any,
+    offset: Any,
+    *,
+    max_limit: int = MAX_LIST_LIMIT,
+    limit_name: str = "limit",
+) -> tuple[int, int, Any | None]:
+    """Validate ``limit`` (positive, capped) and ``offset`` (non-negative)."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= max_limit):
+        return 0, 0, err(
+            f"{limit_name} must be an integer between 1 and {max_limit} (got {limit}).",
+            error_type=CLIENT_ERROR,
+            retryable=False,
+            hint=f"Use {limit_name} <= {max_limit} and paginate with offset.",
+        )
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        return 0, 0, err(
+            f"offset must be a non-negative integer (got {offset}).",
+            error_type=CLIENT_ERROR,
+            retryable=False,
+            hint="Use offset=0 for the first page and advance by returned row count.",
+        )
+    return limit, offset, None
+
+
+def validate_response_format(
+    response_format: Any,
+    *,
+    allowed: tuple[str, ...] = ("concise", "detailed"),
+) -> Any | None:
+    if response_format not in allowed:
+        return err(
+            f"Invalid response_format '{response_format}'. Valid values: {list(allowed)}.",
+            error_type=CLIENT_ERROR,
+            retryable=False,
+            hint=f"Use response_format in {list(allowed)}.",
+        )
+    return None
+
+
+def validate_positive_int(name: str, value: Any, *, hint: str | None = None) -> Any | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return err(
+            f"{name} must be a positive integer (got {value}).",
+            error_type=CLIENT_ERROR,
+            retryable=False,
+            hint=hint or f"Use a positive integer for {name} (e.g. 25000).",
+        )
+    return None
+
+
+def assess_regex_pattern(
+    pattern: str,
+    *,
+    max_length: int = MAX_PATTERN_CHARS,
+) -> tuple[str, str | None]:
+    """Classify a user regex as ``ok``, ``invalid``, or ``unsafe`` (ReDoS-risk).
+
+    Invalid syntax is surfaced as a client error; valid-but-unsafe patterns
+    (nested quantifiers such as ``(a+)+``) are downgraded to literal substring
+    matching by callers so a hostile pattern never reaches the regex engine.
+    """
+    import re
+
+    if not isinstance(pattern, str):
+        return "invalid", "regex pattern must be a string"
+    if len(pattern) > max_length:
+        return "invalid", f"pattern too long (max {max_length} chars)"
+    if not pattern:
+        return "ok", None
+
+    # Complexity heuristic BEFORE compilation: track whether each group
+    # contains a quantifier; a quantifier applied to such a group is nested
+    # (exponential backtracking shape in backtracking engines).
+    stack: list[bool] = [False]
+    escaped = False
+    in_class = False
+    i = 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if escaped:
+            escaped = False
+            i += 1
+            continue
+        if ch == "\\":
+            escaped = True
+            i += 1
+            continue
+        if in_class:
+            if ch == "]":
+                in_class = False
+            i += 1
+            continue
+        if ch == "[":
+            in_class = True
+            i += 1
+            continue
+        if ch == "(":
+            stack.append(False)
+            i += 1
+            continue
+        if ch == ")":
+            inner_has_quant = stack.pop() if len(stack) > 1 else False
+            stack[-1] = stack[-1] or inner_has_quant
+            nxt = pattern[i + 1] if i + 1 < len(pattern) else ""
+            if nxt in {"+", "*", "{"} and inner_has_quant:
+                return "unsafe", "nested quantifier detected; falling back to literal match"
+            if nxt in {"+", "*", "{"}:
+                stack[-1] = True
+            i += 1
+            continue
+        if ch in {"+", "*", "{"}:
+            stack[-1] = True
+            i += 1
+            continue
+        i += 1
+
+    if escaped:
+        return "invalid", "trailing escape in regex pattern"
+    if in_class:
+        return "invalid", "unterminated character class in regex pattern"
+    if len(stack) != 1:
+        return "invalid", "unbalanced parentheses in regex pattern"
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        return "invalid", f"invalid regex pattern: {exc}"
+    return "ok", None

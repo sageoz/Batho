@@ -278,7 +278,7 @@ class BathoWatcherEngine:
         # watch.mode (batho.yaml / BATHO_WATCH_MODE). Explicit per-repo "auto"
         # is indistinguishable from unset but equivalent anyway — auto is also
         # the global default.
-        watch_mode = getattr(entry, "watch_mode", None) or ""
+        watch_mode = entry.watch_mode or ""
         if watch_mode not in ("fs", "off"):
             watch_mode = str(watch_cfg.get("mode", "auto"))
             if watch_mode not in ("auto", "fs", "off"):
@@ -306,14 +306,14 @@ class BathoWatcherEngine:
             mode=resolved_mode,
             max_staleness_ms=(
                 entry.max_staleness_ms
-                if getattr(entry, "max_staleness_ms", None) is not None
+                if entry.max_staleness_ms is not None
                 else int(watch_cfg.get("max_staleness_ms", 60_000))
             ),
             # Clamp to the queue cap — a larger threshold could never fire.
             flush_threshold=min(
                 (
                     entry.flush_threshold
-                    if getattr(entry, "flush_threshold", None) is not None
+                    if entry.flush_threshold is not None
                     else int(watch_cfg.get("flush_threshold", 300))
                 ),
                 _PENDING_FILES_CAP,
@@ -404,8 +404,12 @@ class BathoWatcherEngine:
                 if obs is not None:
                     try:
                         obs.stop()
-                    except Exception:
-                        pass
+                    except Exception as stop_exc:
+                        LOGGER.debug(
+                            "watcher_stop_error",
+                            repo=entry.name,
+                            error=str(stop_exc),
+                        )
             LOGGER.warning("watcher_start_failed", repo=entry.name, error=str(exc))
             return
 
@@ -419,8 +423,12 @@ class BathoWatcherEngine:
                     try:
                         obs.stop()
                         obs.join(timeout=2.0)
-                    except Exception:
-                        pass
+                    except Exception as stop_exc:
+                        LOGGER.debug(
+                            "watcher_stop_error",
+                            repo=entry.name,
+                            error=str(stop_exc),
+                        )
             return
 
         LOGGER.info(
@@ -521,6 +529,7 @@ class BathoWatcherEngine:
         if _is_hidden_path(rel_path):
             return
 
+        persist_pending = False
         with self._lock:
             watch = self._watches.get(repo_name)
             if not watch or not self._running:
@@ -537,8 +546,13 @@ class BathoWatcherEngine:
                     if file_size_kb > watch.max_file_size_kb:
                         LOGGER.debug("watcher_file_exceeds_max_size", repo=repo_name, file=rel_path, size_kb=file_size_kb)
                         return
-                except OSError:
-                    pass
+                except OSError as exc:
+                    LOGGER.debug(
+                        "watcher_file_stat_failed",
+                        repo=repo_name,
+                        file=rel_path,
+                        error=str(exc),
+                    )
 
             if len(watch.pending_files) < _PENDING_FILES_CAP:
                 watch.pending_files.add(rel_path)
@@ -552,17 +566,18 @@ class BathoWatcherEngine:
                     self._arm_timer(watch, "staleness_timer", watch.max_staleness_ms, "staleness")
             if watch.sync_state != "pending":
                 watch.sync_state = "pending"
-                self.registry.update_sync_state(repo_name, "pending")
+                persist_pending = True
 
-            if watch.mode == "off":
-                return  # track state for banners/status; never auto-patch
-
-            # Compound trigger: flush immediately when the queue crosses the
-            # threshold; otherwise trailing-edge debounce.
-            if len(watch.pending_files) >= watch.flush_threshold:
-                self._arm_timer(watch, "debounce_timer", 0, "threshold")
-                return
-            self._arm_timer(watch, "debounce_timer", watch.debounce_ms, "debounce")
+            if watch.mode != "off":
+                # Compound trigger: flush immediately when the queue crosses the
+                # threshold; otherwise trailing-edge debounce.
+                if len(watch.pending_files) >= watch.flush_threshold:
+                    self._arm_timer(watch, "debounce_timer", 0, "threshold")
+                else:
+                    self._arm_timer(watch, "debounce_timer", watch.debounce_ms, "debounce")
+        if persist_pending:
+            # File I/O stays OUTSIDE the engine-wide lock (ARCH-MCP-031).
+            self.registry.update_sync_state(repo_name, "pending")
 
     def _on_git_event(self, repo_name: str, full_path: Path, is_dir: bool, event_type: str) -> None:
         """Callback from the git sentinel observer — boundary events flush the queue."""
@@ -612,6 +627,7 @@ class BathoWatcherEngine:
 
     def _on_anomaly(self, repo_name: str) -> None:
         """Observer/handler anomaly — schedule a patch; scan_changes reconciles truth."""
+        persist_pending = False
         with self._lock:
             watch = self._watches.get(repo_name)
             if not watch or not self._running:
@@ -619,10 +635,11 @@ class BathoWatcherEngine:
             watch.dirty = True
             if watch.sync_state == "idle":
                 watch.sync_state = "pending"
-                self.registry.update_sync_state(repo_name, "pending")
-            if watch.mode == "off" or watch.sync_state == "patching":
-                return
-            self._arm_timer(watch, "debounce_timer", watch.debounce_ms, "anomaly")
+                persist_pending = True
+            if watch.mode != "off" and watch.sync_state != "patching":
+                self._arm_timer(watch, "debounce_timer", watch.debounce_ms, "anomaly")
+        if persist_pending:
+            self.registry.update_sync_state(repo_name, "pending")
 
     def _run_patch(self, repo_name: str, reason: str = "manual") -> None:
         """Run batho patch for the repo and clear pending files on success."""
@@ -637,6 +654,8 @@ class BathoWatcherEngine:
             and watch.git_dir is not None
             and git_sentinel.vcs_op_in_progress(watch.git_dir, watch.common_dir)
         )
+        persist_state: tuple[str, str | None] | None = None
+        stale_return = False
         with self._lock:
             watch = self._watches.get(repo_name)
             if not watch:
@@ -694,12 +713,19 @@ class BathoWatcherEngine:
                 if watch.sync_state == "pending":
                     watch.sync_state = "idle"
                     watch.first_pending_ts = None
-                    self.registry.update_sync_state(repo_name, "idle")
-                return
-
-            watch.sync_state = "patching"
-            watch.last_flush_reason = reason
-            self.registry.update_sync_state(repo_name, "patching")
+                    persist_state = ("idle", None)
+                stale_return = True
+            else:
+                watch.sync_state = "patching"
+                watch.last_flush_reason = reason
+                persist_state = ("patching", None)
+        if persist_state is not None:
+            # Registry I/O stays outside the engine-wide lock (ARCH-MCP-031).
+            self.registry.update_sync_state(
+                repo_name, persist_state[0], last_synced=persist_state[1]
+            )
+        if stale_return:
+            return
 
         # run_patch already acquires the cross-process InterProcessLock on
         # <root>/.batho/batho.lock internally, so auto-patches and manual
@@ -725,6 +751,7 @@ class BathoWatcherEngine:
                     )
 
         except Exception as exc:
+            persist_error = False
             with self._lock:
                 # Skip state updates if the repo was unwatched mid-patch —
                 # arming timers on a detached WatchEntry would leak them
@@ -743,7 +770,7 @@ class BathoWatcherEngine:
                         watch.first_pending_ts = time.monotonic()
                     watch.sync_state = "error"
                     watch.error_message = str(exc)
-                    self.registry.update_sync_state(repo_name, "error")
+                    persist_error = True
                     # Retry at the staleness cadence — transient failures (lock
                     # contention, mid-write reads) self-heal; persistent ones
                     # surface through the error banner between retries. Uses the
@@ -754,11 +781,14 @@ class BathoWatcherEngine:
                         elapsed_ms = (time.monotonic() - watch.first_pending_ts) * 1000.0
                         remaining_ms = max(0.0, watch.max_staleness_ms - elapsed_ms)
                         self._arm_timer(watch, "staleness_timer", int(remaining_ms), "staleness")
+            if persist_error:
+                self.registry.update_sync_state(repo_name, "error")
             LOGGER.error("watcher_patch_failed", repo=repo_name, error=str(exc))
             return
 
         iso_ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
         now_ts = time.time()
+        sync_update: tuple[str, str] | None = None
         with self._lock:
             if self._watches.get(repo_name) is not watch:
                 # Unwatched mid-patch — the artifact was still written, so
@@ -772,13 +802,17 @@ class BathoWatcherEngine:
                     # Events landed while the patch ran — stay pending; their
                     # timers were already armed by _on_change/_on_git_event.
                     watch.sync_state = "pending"
-                    self.registry.update_sync_state(repo_name, "pending", last_synced=iso_ts)
+                    sync_update = ("pending", iso_ts)
                     self._ensure_pending_timers_locked(watch)
                 else:
                     watch.sync_state = "idle"
                     watch.last_synced = now_ts
                     watch.first_pending_ts = None
-                    self.registry.update_sync_state(repo_name, "idle", last_synced=iso_ts)
+                    sync_update = ("idle", iso_ts)
+        if sync_update is not None:
+            self.registry.update_sync_state(
+                repo_name, sync_update[0], last_synced=sync_update[1]
+            )
 
         # Invalidate reader pool for this repo
         import batho.mcp.tools as tools_mod
@@ -856,7 +890,7 @@ class BathoWatcherEngine:
             # override → global watch.mode, same precedence as watch().
             repo_path = Path(entry.path).resolve()
             watch_cfg = _watch_cfg(repo_path)
-            mode = getattr(entry, "watch_mode", None) or ""
+            mode = entry.watch_mode or ""
             if mode not in ("fs", "off"):
                 mode = str(watch_cfg.get("mode", "auto"))
                 if mode not in ("auto", "fs", "off"):

@@ -208,7 +208,9 @@ def test_dt8_decision_and_root_path_parity(registry_path: Path, tmp_path: Path):
 
 def test_dt9_tool_descriptions_ladder_contract():
     import batho.mcp.tools as tools_module
-    source = Path(tools_module.__file__).read_text(encoding="utf-8")
+    mcp_dir = Path(tools_module.__file__).parent
+    paths = [mcp_dir / "tools.py", *sorted((mcp_dir / "tools_impl").glob("*.py"))]
+    source = "\n".join(path.read_text(encoding="utf-8") for path in paths)
     assert "first registered" not in source
     assert source.count("artifact-aware ladder") >= 10
     assert "set_default_repo" in source

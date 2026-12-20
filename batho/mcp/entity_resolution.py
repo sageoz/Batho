@@ -114,12 +114,11 @@ def external_ref_root(entity_id: str) -> str:
             toks = entity_id.split()
             if len(toks) > 4:
                 return toks[4].split("/")[0].rstrip("/")
-    else:
-        for prefix in _EXTERNAL_PACKAGE_PREFIXES:
-            if entity_id.startswith(prefix):
-                toks = entity_id.split()
-                if len(toks) > 2:
-                    return toks[2]
+    for prefix in _EXTERNAL_PACKAGE_PREFIXES:
+        if entity_id.startswith(prefix):
+            toks = entity_id.split()
+            if len(toks) > 2:
+                return toks[2]
     return ""
 
 _STDLIB_PREFIXES = frozenset({
@@ -423,7 +422,7 @@ class EndpointResolver:
             fid = self._entity_file.get(entity_id)
             if fid is not None:
                 fpath = self._file_paths.get(fid)
-                if fpath and fpath != "__external_symbols__" and fpath != ".":
+                if fpath and fpath not in _PSEUDO_FILE_PATHS:
                     return ResolvedTarget(entity_id, fid, fpath, KIND_DIRECT)
             return ResolvedTarget(entity_id, None, None, KIND_EXTERNAL_PACKAGE)
         if entity_id.startswith("ent|"):

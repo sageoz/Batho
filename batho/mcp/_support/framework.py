@@ -68,6 +68,21 @@ def remove_app_tool(app: Any, tool_name: str) -> bool:
         return False
 
 
+def remove_app_prompt(app: Any, prompt_name: str) -> bool:
+    """Remove a registered prompt via FastMCP's provider API."""
+    try:
+        app.local_provider.remove_prompt(prompt_name)
+        LOGGER.info("mcp_prompt_disabled", prompt=prompt_name)
+        return True
+    except Exception as exc:
+        LOGGER.debug(
+            "mcp_prompt_remove_failed",
+            prompt=prompt_name,
+            error_type=type(exc).__name__,
+        )
+        return False
+
+
 def enumeration_failure_result() -> Any:
     return err(
         "Unable to enumerate registered MCP tools; refusing to expose an "

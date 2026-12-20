@@ -36,6 +36,10 @@
       "title_changed": true
     },
     "batho_export": {
+      "added_input_params": [
+        "baseline_path"
+      ],
+      "description_changed": true,
       "output_schema_changed": true,
       "title_changed": true
     },
@@ -48,10 +52,17 @@
       "title_changed": true
     },
     "batho_history": {
+      "added_input_params": [
+        "limit",
+        "offset"
+      ],
       "output_schema_changed": true,
       "title_changed": true
     },
     "batho_list_runs": {
+      "added_input_params": [
+        "offset"
+      ],
       "output_schema_changed": true,
       "title_changed": true
     },
@@ -151,7 +162,8 @@
         "fields",
         "include_metadata",
         "metadata_filters",
-        "metadata_keys"
+        "metadata_keys",
+        "offset"
       ],
       "output_schema_changed": true,
       "title_changed": true

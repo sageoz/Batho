@@ -14,3 +14,8 @@ batho/modules/storage/arrow_bundle/incremental.py | batho.modules.graph.incremen
 batho/orchestrator/plugin_service.py | batho_plugin.rule_engine | _agent_plugins_dir_for, _discover_packaged_plugins, _effective_custom_rules_dir, _plugin_alias, _plugin_file_state, _resolve_custom_rules_path | ARCH-ENRICH-001, ARCH-MCP-015, ARCH-SDK-008
 sdk/batho_plugin/external/__init__.py | batho_plugin.packs | _is_rule_plugin_file | ARCH-SDK-008
 batho/mcp/_support/context.py | batho.utils.path_sanitizer | _canonicalize_untrusted_path | ARCH-MCP-MERGED-038, ARCH-XCUT-002
+batho/mcp/tools.py | batho.mcp.tools_impl.common | _project_path_entry, _as_dict, _repo_lock_path, _with_repo_lock, _resolve_entity_id, _confine_decisions_path, _changelog_with_paths | ARCH-MCP-001
+batho/mcp/tools.py | batho.mcp.tools_impl.response_cap | _json_default, _LIST_CAP_PARAMS, _RESPONSE_ARRAY_PRIORITY, _TRUNCATION_MARKER, _FRAC_SCALE, _json_bytes, _content_bytes, _validate_list_arg_caps, _normalize_tool_error, _collect_response_arrays, _response_too_large_error, _truncate_markdown_to_cap, _enforce_response_cap | ARCH-MCP-001
+batho/mcp/tools.py | batho.mcp.tools_impl.middleware | _SESSION_TOOL_NAMES, _STDIO_TRANSPORTS, _tool_result_is_error, _tool_result_meta, _SessionMiddleware, _SecurityLimitsMiddleware | ARCH-MCP-001
+batho/mcp/tools.py | batho.mcp.tools_impl.schemas | _META_OUTPUT_SCHEMA, _FILE_DEPENDENCIES_SCHEMA, _FILE_CONNECTIVITY_CELL_SCHEMA | ARCH-MCP-001
+batho/mcp/tools.py | batho.mcp.tools_impl.schemas_admin | _COMMUNITY_SUMMARY_ROW_SCHEMA, _COMMUNITY_META_SCHEMA, _PROFILE_GROUP_SCHEMA, _PROFILE_SECTION_SCHEMA, _REFINE_META_SCHEMA, _HISTORY_META_SCHEMA | ARCH-MCP-001

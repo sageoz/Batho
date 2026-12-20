@@ -5,12 +5,7 @@
   "schema": "batho.mcp-legacy-output.v1",
   "structured_content": {
     "changes": [],
-    "delta_stats": {
-      "_limit": 100,
-      "_offset": 0,
-      "_returned": 0,
-      "_total_changes": 0
-    },
+    "delta_stats": {},
     "meta": {
       "pagination": {
         "limit": 100,

@@ -76,7 +76,10 @@ def test_arch_mcp_006_relation_pipeline_single_implementation() -> None:
     from batho.mcp import _support as support  # noqa: PLC0415
 
     assert callable(getattr(support, "collect_relations", None))
-    tools_src = (MCP_DIR / "tools.py").read_text(encoding="utf-8")
+    tools_src = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in [MCP_DIR / "tools.py", *sorted((MCP_DIR / "tools_impl").glob("*.py"))]
+    )
     query_src = (MCP_DIR / "merged" / "query.py").read_text(encoding="utf-8")
     assert "collect_relations(" in tools_src
     assert "collect_relations(" in query_src

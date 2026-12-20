@@ -1,14 +1,26 @@
-"""Reads file_changelog + delta_stats for the get_delta MCP tool.
-
-Uses existing BathoBundleReader methods to read changelog and run artifacts.
-"""
+"""batho/mcp/delta_reader.py — file_changelog + delta_stats reader for get_delta."""
 
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import Any
 
+from batho.mcp._support import pagination_block
 from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
+from batho.utils.logging import get_logger
+
+LOGGER = get_logger(__name__, component="mcp.delta_reader")
+
+
+@dataclass(frozen=True, slots=True)
+class DeltaPage:
+    """Paged delta result with pagination metadata kept out of delta_stats."""
+
+    changes: list[dict[str, Any]]
+    delta_stats: dict[str, Any]
+    run_info: dict[str, Any] | None
+    pagination: dict[str, Any] | None
 
 
 def find_latest_patch_run(reader: BathoBundleReader) -> str | None:
@@ -22,39 +34,35 @@ def find_latest_patch_run(reader: BathoBundleReader) -> str | None:
     return runs[-1].get("run_uuid") if runs else None
 
 
-def read_delta(
+def read_delta_page(
     reader: BathoBundleReader,
     run_id: str | None = None,
     change_kind: str | None = None,
     file_path: str | None = None,
     limit: int = 100,
     offset: int = 0,
-) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any] | None]:
-    """Read delta changes, delta stats, and patch run info.
-
-    Returns:
-        Tuple of (changes_list, delta_stats_dict, patch_run_info_dict).
-    """
+) -> DeltaPage:
+    """Read a paged delta with clean delta_stats and separate pagination meta."""
     if run_id is None:
         run_id = find_latest_patch_run(reader)
         if run_id is None:
-            return [], {}, None
+            return DeltaPage(changes=[], delta_stats={}, run_info=None, pagination=None)
 
-    changes = reader.get_file_changelog_raw(since_run_uuid=run_id)
+    all_changes = reader.get_file_changelog_raw(since_run_uuid=run_id)
 
     if change_kind:
-        changes = [c for c in changes if c.get("change_kind") == change_kind]
+        all_changes = [c for c in all_changes if c.get("change_kind") == change_kind]
 
     if file_path:
         file_path = str(file_path).replace("\\", "/")
         fid = reader.file_id_for_path(file_path)
         if fid is not None:
-            changes = [c for c in changes if c.get("file_id") == fid]
+            all_changes = [c for c in all_changes if c.get("file_id") == fid]
         else:
-            changes = []
+            all_changes = []
 
-    total = len(changes)
-    changes = changes[offset:offset + limit]
+    total = len(all_changes)
+    changes = all_changes[offset:offset + limit]
 
     delta_stats: dict[str, Any] = {}
     run_info: dict[str, Any] | None = None
@@ -64,8 +72,12 @@ def read_delta(
         if ds_json:
             try:
                 delta_stats = json.loads(ds_json)
-            except Exception:
-                pass
+            except (ValueError, TypeError) as exc:
+                LOGGER.debug(
+                    "delta_stats_json_invalid",
+                    run_uuid=run_id,
+                    error_type=type(exc).__name__,
+                )
         run_info = {
             "run_uuid": run_id,
             "created_at": artifacts.get("created_at"),
@@ -81,12 +93,38 @@ def read_delta(
         run_info["completed_at"] = run_record.get("completed_at")
         run_info["duration_ms"] = run_record.get("duration_ms")
 
-    delta_stats["_total_changes"] = total
-    delta_stats["_offset"] = offset
-    delta_stats["_limit"] = limit
-    delta_stats["_returned"] = len(changes)
+    pagination = pagination_block(
+        limit=limit,
+        offset=offset,
+        total=total,
+        returned=len(changes),
+    )
+    return DeltaPage(
+        changes=changes,
+        delta_stats=delta_stats,
+        run_info=run_info,
+        pagination=pagination,
+    )
 
-    return changes, delta_stats, run_info
+
+def read_delta(
+    reader: BathoBundleReader,
+    run_id: str | None = None,
+    change_kind: str | None = None,
+    file_path: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any] | None]:
+    """Read delta changes, delta stats, and patch run info (legacy tuple API)."""
+    page = read_delta_page(
+        reader,
+        run_id=run_id,
+        change_kind=change_kind,
+        file_path=file_path,
+        limit=limit,
+        offset=offset,
+    )
+    return page.changes, page.delta_stats, page.run_info
 
 
 def format_delta_markdown(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from batho.mcp._support.aggregations import value_counts_dict
 from batho.mcp._support.context import (
     McpAppContext,
     ReaderPool,
@@ -26,6 +27,8 @@ from batho.mcp._support.framework import (
     try_enumerate_app_components,
 )
 from batho.mcp._support.helpers import (
+    MAX_LIST_LIMIT,
+    MAX_PATTERN_CHARS,
     MAX_SUFFIX_MATCHES,
     TRACE_EDGE_PRIORITY,
     TRACE_TRAVERSABLE_RELATIONS,
@@ -52,8 +55,12 @@ from batho.mcp._support.helpers import (
     safe_int,
     safe_table,
     suffix_matches,
+    assess_regex_pattern,
+    validate_limit_offset,
+    validate_positive_int,
     validate_rel_filters,
     validate_relation_types,
+    validate_response_format,
     value_type_of,
 )
 from batho.mcp._support.schemas import (
@@ -139,7 +146,14 @@ __all__ = [
     "tool_meta",
     "tool_output_schema",
     "try_enumerate_app_components",
+    "MAX_LIST_LIMIT",
+    "MAX_PATTERN_CHARS",
+    "assess_regex_pattern",
+    "validate_limit_offset",
+    "validate_positive_int",
     "validate_rel_filters",
+    "validate_response_format",
     "validate_relation_types",
+    "value_counts_dict",
     "value_type_of",
 ]

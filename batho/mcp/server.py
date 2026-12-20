@@ -160,7 +160,7 @@ def create_app(
         session_service=session_service,
         profile=effective_profile,
     )
-    register_prompts(app)
+    register_prompts(app, enabled_tools=getattr(registered, "tool_names", None))
     surface_service = getattr(registered, "service", None) or session_service
     surface_config = getattr(registered, "config", None) or sessions_config
     surface_bindings = getattr(registered, "bindings", None)

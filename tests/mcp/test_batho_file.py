@@ -823,7 +823,7 @@ async def test_connectivity_directions_and_external(tmp_path: Path, file_repo: P
         {
             "repo": "sample",
             "file_path": CORE_PATH,
-            "direction": "outgoing",
+            "relation_direction": "outgoing",
         },
     )
     assert not outgoing.is_error
@@ -837,7 +837,7 @@ async def test_connectivity_directions_and_external(tmp_path: Path, file_repo: P
         {
             "repo": "sample",
             "file_path": CORE_PATH,
-            "direction": "incoming",
+            "relation_direction": "incoming",
         },
     )
     assert not incoming.is_error
@@ -858,7 +858,7 @@ async def test_connectivity_directions_and_external(tmp_path: Path, file_repo: P
     assert disabled.structured_content["connectivity"] is None
 
     for args in (
-        {"direction": "sideways"},
+        {"relation_direction": "sideways"},
         {"min_confidence": -0.1},
         {"min_confidence": 1.5},
         {"response_format": "verbose"},
@@ -1007,7 +1007,7 @@ async def test_schema_descriptor_and_profile_registration(
         "include_metadata",
         "metadata_keys",
         "fields",
-        "direction",
+        "relation_direction",
         "include_external",
         "relation_types",
         "min_confidence",

@@ -250,7 +250,7 @@ def test_toolsets_config_resolution(tmp_path, monkeypatch):
         captured["enabled_tools"] = kwargs.get("enabled_tools")
 
     monkeypatch.setattr(server, "register_tools", fake_register)
-    monkeypatch.setattr(server, "register_prompts", lambda app: None)
+    monkeypatch.setattr(server, "register_prompts", lambda app, **kwargs: None)
     monkeypatch.setattr(
         server, "register_resources", lambda app, registry=None, **kwargs: None
     )
@@ -284,7 +284,7 @@ def test_toolsets_absent_keeps_defaults(tmp_path, monkeypatch):
         captured["enabled_tools"] = kwargs.get("enabled_tools")
 
     monkeypatch.setattr(server, "register_tools", fake_register)
-    monkeypatch.setattr(server, "register_prompts", lambda app: None)
+    monkeypatch.setattr(server, "register_prompts", lambda app, **kwargs: None)
     monkeypatch.setattr(
         server, "register_resources", lambda app, registry=None, **kwargs: None
     )

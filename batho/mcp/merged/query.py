@@ -14,6 +14,7 @@ from batho.mcp._support import (
     EDGE_OUTPUT_SCHEMA,
     PAGINATION_SCHEMA,
     artifact_preflight_error,
+    assess_regex_pattern,
     canonicalize_input_path,
     check_rel_filter_columns,
     coerce_limits,
@@ -255,6 +256,31 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
                 retryable=False,
                 hint="Use a shorter regex pattern.",
             )
+        regex_fallback_literal = False
+        query_regex_status = "ok"
+        if query:
+            query_regex_status, query_regex_err = assess_regex_pattern(query)
+            if query_regex_status == "invalid":
+                return err(
+                    f"Invalid query regex: {query_regex_err}.",
+                    error_type=CLIENT_ERROR,
+                    retryable=False,
+                    hint="Pass a valid regex or a plain substring.",
+                )
+            if query_regex_status == "unsafe":
+                regex_fallback_literal = True
+        name_regex_status = "ok"
+        if name_pattern:
+            name_regex_status, name_regex_err = assess_regex_pattern(name_pattern)
+            if name_regex_status == "invalid":
+                return err(
+                    f"Invalid name_pattern regex: {name_regex_err}.",
+                    error_type=CLIENT_ERROR,
+                    retryable=False,
+                    hint="Pass a valid regex or a plain substring.",
+                )
+            if name_regex_status == "unsafe":
+                regex_fallback_literal = True
 
         try:
             metadata_keys = validate_metadata_keys(metadata_keys)
@@ -354,19 +380,39 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
 
         if name_pattern:
             try:
-                table = table.filter(
-                    pc.match_substring_regex(table.column("name"), name_pattern)
+                if name_regex_status == "unsafe":
+                    name_mask = pc.match_substring(table.column("name"), name_pattern)
+                else:
+                    name_mask = pc.match_substring_regex(
+                        table.column("name"), name_pattern
+                    )
+            except (pa.ArrowInvalid, pa.ArrowNotImplementedError) as exc:
+                return err(
+                    f"Invalid name_pattern regex: {exc}",
+                    error_type=CLIENT_ERROR,
+                    retryable=False,
+                    hint="Pass a valid regex or a plain substring.",
                 )
-            except Exception:
-                table = table.filter(
-                    pc.match_substring(table.column("name"), name_pattern)
-                )
+            table = table.filter(name_mask)
 
         if query:
+            if query_regex_status == "unsafe":
+                LOGGER.warning(
+                    "batho_query_regex_fallback_literal",
+                    reason="unsafe_regex_pattern",
+                )
             try:
-                query_mask = pc.match_substring_regex(table.column("name"), query)
-            except Exception:
-                query_mask = pc.match_substring(table.column("name"), query)
+                if query_regex_status == "unsafe":
+                    query_mask = pc.match_substring(table.column("name"), query)
+                else:
+                    query_mask = pc.match_substring_regex(table.column("name"), query)
+            except (pa.ArrowInvalid, pa.ArrowNotImplementedError) as exc:
+                return err(
+                    f"Invalid query regex: {exc}",
+                    error_type=CLIENT_ERROR,
+                    retryable=False,
+                    hint="Pass a valid regex or a plain substring.",
+                )
             table = table.filter(query_mask)
 
         if role_mask is not None:
@@ -447,6 +493,8 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
             )
 
         applied_filters: dict[str, Any] = {}
+        if regex_fallback_literal:
+            applied_filters["regex_fallback"] = "literal"
         if query:
             applied_filters["query"] = query
         if symbol_roles:
@@ -493,9 +541,6 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
         )
 
         structured_nodes = structured.get("graph", {}).get("nodes", [])
-        for row, node in zip(rows, structured_nodes):
-            if isinstance(node, dict) and "file" in node:
-                node["file"] = file_paths.get(row.get("file_id", -1), "")
 
         meta = structured.setdefault("meta", {})
         meta["repo"] = repo_name
