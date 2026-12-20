@@ -32,8 +32,6 @@ from typing import Any
 
 import structlog
 
-from batho.modules.graph.community_decisions import compute_member_digest
-
 LOGGER = structlog.get_logger(__name__)
 
 

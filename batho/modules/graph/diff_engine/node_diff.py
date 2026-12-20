@@ -37,6 +37,7 @@ class NodeDiff:
             "entity_id": self.entity_id,
             "entity_name": self.entity_name,
             "entity_type": self.entity_type,
+            "file_path": self.file_path,
             "change_kind": self.change_kind,
             "changed_fields": self.changed_fields,
             "old_hash": self.old_hash,

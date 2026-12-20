@@ -130,12 +130,13 @@ def resolve_git_dir(repo_root: Path) -> tuple[Path, Path] | None:
     return git_dir, common_dir
 
 
-def _collect_candidate_files(root: Path, ignore_spec: Any = None) -> list[Path]:
+def collect_candidate_files(root: Path, ignore_spec: Any = None) -> list[Path]:
     """Collect all non-ignored files under root using os.scandir for speed.
 
-    ``ignore_spec`` lets callers reuse the exact spec the build path uses
-    (config-driven defaults/user patterns + .gitignore); when omitted, a
-    default spec is loaded.
+    Public graph/storage contract (ARCH-GRAPH-028). ``ignore_spec`` lets
+    callers reuse the exact spec the build path uses (config-driven
+    defaults/user patterns + .gitignore); when omitted, a default spec is
+    loaded.
     """
     import os
     from batho.utils.ignore import load_ignore_spec, should_ignore_path
@@ -159,3 +160,8 @@ def _collect_candidate_files(root: Path, ignore_spec: Any = None) -> list[Path]:
         except (OSError, PermissionError):
             continue
     return candidates
+
+
+# Transitional private alias for storage/legacy callers not yet migrated to
+# the public contract (storage/arrow_bundle/incremental.py and tests/core).
+_collect_candidate_files = collect_candidate_files
