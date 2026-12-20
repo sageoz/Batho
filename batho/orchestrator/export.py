@@ -215,7 +215,7 @@ def _apply_filters(
 
     filtered: dict[str, list] = {}
 
-    for file_path, entities in bsg_map._by_file.items():
+    for file_path, entities in bsg_map.by_file.items():
         # Pattern filter
         if pattern is not None:
             if not fnmatch.fnmatch(file_path, pattern):
@@ -231,13 +231,13 @@ def _apply_filters(
         filtered[file_path] = entities
 
     return BSGMap(
-        _root=bsg_map._root,
+        _root=bsg_map.root,
         _by_file=filtered,
         _dependencies={
-            k: v for k, v in bsg_map._dependencies.items() if k in filtered
+            k: v for k, v in bsg_map.dependencies.items() if k in filtered
         },
-        _relationships=bsg_map._relationships,
-        _opaque_snapshots=bsg_map._opaque_snapshots,
+        _relationships=bsg_map.relationships,
+        _opaque_snapshots=bsg_map.opaque_snapshots,
     )
 
 
@@ -266,8 +266,8 @@ def _resolve_file_category(file_path: str, entities: list) -> str:
 def _generate_symbols_view(bsg_map: "BSGMap") -> dict:
     """Generate a flat symbol index view."""
     symbols = []
-    for file_path in sorted(bsg_map._by_file.keys()):
-        for entity in bsg_map._by_file[file_path]:
+    for file_path in sorted(bsg_map.by_file.keys()):
+        for entity in bsg_map.by_file[file_path]:
             symbols.append({
                 "id": entity.id,
                 "name": entity.name,
@@ -288,8 +288,8 @@ def _generate_symbols_view(bsg_map: "BSGMap") -> dict:
 def _generate_dependencies_view(bsg_map: "BSGMap") -> dict:
     """Generate a dependency graph view."""
     deps_list = []
-    for file_path in sorted(bsg_map._dependencies.keys()):
-        targets = bsg_map._dependencies[file_path]
+    for file_path in sorted(bsg_map.dependencies.keys()):
+        targets = bsg_map.dependencies[file_path]
         if targets:
             deps_list.append({
                 "file": file_path,
@@ -299,15 +299,15 @@ def _generate_dependencies_view(bsg_map: "BSGMap") -> dict:
 
     # Build reverse-dependencies
     rdeps: dict[str, list[str]] = {}
-    for file_path, targets in bsg_map._dependencies.items():
+    for file_path, targets in bsg_map.dependencies.items():
         for t in targets:
             rdeps.setdefault(t, []).append(file_path)
 
     return {
         "view_type": "dependencies",
         "generated_at": datetime.now(timezone.utc).isoformat(),
-        "file_count": len(bsg_map._by_file),
-        "dependency_edge_count": sum(len(v) for v in bsg_map._dependencies.values()),
+        "file_count": len(bsg_map.by_file),
+        "dependency_edge_count": sum(len(v) for v in bsg_map.dependencies.values()),
         "dependencies": deps_list,
         "reverse_dependencies": [
             {"file": t, "required_by": sorted(sources)}
@@ -365,7 +365,7 @@ def _generate_delta_view(
 def _generate_relationships_view(bsg_map: "BSGMap") -> dict:
     """Generate a relationships view with dependencies and raw relationship blob."""
     relationships = []
-    for rel in bsg_map._relationships:
+    for rel in bsg_map.relationships:
         if hasattr(rel, "to_dict"):
             relationships.append(rel.to_dict())
         else:
@@ -373,8 +373,8 @@ def _generate_relationships_view(bsg_map: "BSGMap") -> dict:
 
     # Build dependencies list
     deps_list = []
-    for file_path in sorted(bsg_map._dependencies.keys()):
-        targets = bsg_map._dependencies[file_path]
+    for file_path in sorted(bsg_map.dependencies.keys()):
+        targets = bsg_map.dependencies[file_path]
         if targets:
             deps_list.append({
                 "file": file_path,
@@ -384,7 +384,7 @@ def _generate_relationships_view(bsg_map: "BSGMap") -> dict:
 
     # Build reverse-dependencies
     rdeps: dict[str, list[str]] = {}
-    for file_path, targets in bsg_map._dependencies.items():
+    for file_path, targets in bsg_map.dependencies.items():
         for t in targets:
             rdeps.setdefault(t, []).append(file_path)
 
@@ -393,8 +393,8 @@ def _generate_relationships_view(bsg_map: "BSGMap") -> dict:
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "relationship_count": len(relationships),
         "relationships": relationships,
-        "file_count": len(bsg_map._by_file),
-        "dependency_edge_count": sum(len(v) for v in bsg_map._dependencies.values()),
+        "file_count": len(bsg_map.by_file),
+        "dependency_edge_count": sum(len(v) for v in bsg_map.dependencies.values()),
         "dependencies": deps_list,
         "reverse_dependencies": [
             {"file": t, "required_by": sorted(sources)}
@@ -539,8 +539,8 @@ def run_export(options: ExportOptions) -> ExportResult:
         LOGGER.error("export_filter_failed", error=str(exc))
         return ExportResult(success=False, errors=[f"Filter error: {exc}"])
 
-    file_count = len(bsg_map._by_file)
-    entity_count = sum(len(v) for v in bsg_map._by_file.values())
+    file_count = len(bsg_map.by_file)
+    entity_count = sum(len(v) for v in bsg_map.by_file.values())
 
     # --- Batch mode: generate view dict ---
     try:
@@ -645,7 +645,7 @@ def _generate_view(bsg_map: "BSGMap", view: str, options: ExportOptions) -> dict
     # Inject relationships blob if --rel flag is set (except for 'rel' view itself)
     if options.include_relationships:
         relationships = []
-        for rel in bsg_map._relationships:
+        for rel in bsg_map.relationships:
             if hasattr(rel, "to_dict"):
                 relationships.append(rel.to_dict())
             else:

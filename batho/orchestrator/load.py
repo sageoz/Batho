@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from batho.modules.storage.arrow_bundle.paths import batho_lock_path, resolve_bundle_dir
+from batho.utils.file_io import InterProcessLock
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="orchestrator.load")
@@ -30,7 +32,6 @@ class LoadResult:
 
 def run_load(options: LoadOptions) -> LoadResult:
     """Unpack a transport artifact ZIP into .batho/artifact/."""
-    from batho.modules.storage.arrow_bundle import resolve_bundle_dir
     from batho.modules.storage.arrow_bundle.manager import BathoBundleManager
 
     root = options.root.resolve()
@@ -70,7 +71,8 @@ def run_load(options: LoadOptions) -> LoadResult:
             try:
                 import json as _json
                 existing = _json.loads(meta_path.read_text(encoding="utf-8"))
-            except Exception:
+            except Exception as exc:
+                LOGGER.warning("load_existing_meta_read_failed", error=str(exc))
                 existing = {}
             return LoadResult(
                 success=True,
@@ -78,6 +80,41 @@ def run_load(options: LoadOptions) -> LoadResult:
                 generation=int(existing.get("generation", 0) or 0),
                 tables_loaded=len(existing.get("active_files", {}) or {}),
             )
+
+    lock_path = batho_lock_path(root)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock = InterProcessLock(lock_path)
+    try:
+        lock.__enter__()
+    except RuntimeError as exc:
+        LOGGER.warning("load_lock_contended", error=str(exc))
+        return LoadResult(success=False, message=str(exc))
+    try:
+        return _run_load_locked(
+            options,
+            root,
+            bundle_dir,
+            meta_path,
+            artifact_path,
+            source_dir,
+            manager_cls=BathoBundleManager,
+        )
+    finally:
+        lock.__exit__(None, None, None)
+
+
+def _run_load_locked(
+    options: LoadOptions,
+    root: Path,
+    bundle_dir: Path,
+    meta_path: Path,
+    artifact_path: Path,
+    source_dir: Path | None,
+    *,
+    manager_cls: Any,
+) -> LoadResult:
+    import shutil
+    import uuid
 
     if meta_path.exists() and not options.force:
         return LoadResult(
@@ -88,22 +125,33 @@ def run_load(options: LoadOptions) -> LoadResult:
             ),
         )
 
-    if meta_path.exists() and options.force:
-        import shutil
-        LOGGER.info("load_clearing_existing_bundle", path=str(bundle_dir))
-        shutil.rmtree(bundle_dir, ignore_errors=True)
+    backup_dir: Path | None = None
+    if options.force and bundle_dir.exists():
+        backup_dir = bundle_dir.with_name(f"{bundle_dir.name}.bak-{uuid.uuid4().hex[:8]}")
+        LOGGER.info(
+            "load_backing_up_existing_bundle",
+            path=str(bundle_dir),
+            backup=str(backup_dir),
+        )
+        bundle_dir.rename(backup_dir)
+
+    bsg_current_dir = root / ".batho" / "bsg" / "current"
+    bsg_backup_dir: Path | None = None
+    if bsg_current_dir.exists():
+        bsg_backup_dir = bsg_current_dir.with_name(
+            f"{bsg_current_dir.name}.bak-{uuid.uuid4().hex[:8]}"
+        )
+        bsg_current_dir.rename(bsg_backup_dir)
 
     bundle_dir.mkdir(parents=True, exist_ok=True)
-    manager = BathoBundleManager(
+    manager = manager_cls(
         bundle_dir,
-        lock_path=root / ".batho" / "batho.lock",
+        lock_path=batho_lock_path(root),
     )
-    bsg_current_dir = root / ".batho" / "bsg" / "current"
 
     try:
         if source_dir is not None:
             import json as _json
-            import shutil
             from batho.modules.storage.arrow_bundle.schemas import BUNDLE_SCHEMA_VERSION
 
             manifest = _json.loads((source_dir / "meta.json").read_text(encoding="utf-8"))
@@ -126,14 +174,23 @@ def run_load(options: LoadOptions) -> LoadResult:
             )
     except Exception as exc:
         LOGGER.error("load_unpack_failed", error=str(exc))
+        shutil.rmtree(bundle_dir, ignore_errors=True)
+        if backup_dir is not None and backup_dir.exists():
+            backup_dir.rename(bundle_dir)
+        if bsg_backup_dir is not None:
+            shutil.rmtree(bsg_current_dir, ignore_errors=True)
+            if bsg_backup_dir.exists():
+                bsg_backup_dir.rename(bsg_current_dir)
         return LoadResult(success=False, message=str(exc))
+
+    if backup_dir is not None:
+        shutil.rmtree(backup_dir, ignore_errors=True)
+    if bsg_backup_dir is not None:
+        shutil.rmtree(bsg_backup_dir, ignore_errors=True)
 
     generation = manifest.get("generation", 0)
     tables_loaded = len(manifest.get("active_files", {}))
 
-    # --- Rebuild bsg/current/ ---
-    # Fast path: ZIP contained bsg/ members — already extracted by unpack_artifact.
-    # Fallback path: older ZIP without bsg/ — reconstruct from agent_views + rels_views.
     if options.rebuild_bsg:
         bsg_was_packed = bool(manifest.get("bsg_files"))
         if bsg_was_packed:
@@ -176,8 +233,8 @@ def _write_bsg_meta(bsg_current_dir: Path, manifest: dict[str, Any]) -> None:
             entity_count = len(read_ipc(entities_path))
         if relationships_path.exists():
             rel_count = len(read_ipc(relationships_path))
-    except Exception:
-        pass
+    except Exception as exc:
+        LOGGER.debug("load_bsg_meta_counts_failed", error=str(exc))
 
     meta = {
         "schema_version": SCHEMA_VERSION,

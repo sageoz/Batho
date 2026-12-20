@@ -54,6 +54,9 @@ class _ScoreDB:
     def get_run_internal_id(self, run_uuid):
         return int(str(run_uuid).split("-")[-1])
 
+    def list_runs(self):
+        return self._reader.get_all_runs()
+
     def get_run_artifacts(self, internal):
         self._calls[internal] = self._calls.get(internal, 0) + 1
         if internal in self._raise_on_call and self._calls[internal] >= self._raise_on_call[internal]:
@@ -87,7 +90,7 @@ def test_scoring_logs_delta_utility_failure(monkeypatch, tmp_path: Path):
         raise RuntimeError("injected graph load failure")
 
     monkeypatch.setattr(
-        "batho.orchestrator.plugins_apply._load_graph_from_artifact", _boom
+        "batho.orchestrator.shared.load_graph_from_artifact", _boom
     )
     with structlog.testing.capture_logs() as logs:
         report = scoring_mod.build_score_report(db, tmp_path, entity_count=10)

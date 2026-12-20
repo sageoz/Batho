@@ -23,10 +23,10 @@ LOGGER = get_logger(__name__, component="enrich_community_review")
 REVIEW_DIR = ".batho/review"
 
 
-def _community_cfg() -> dict:
-    from batho.core.config.loader import get_config_cached
+def _community_cfg(root: Path | None = None) -> dict:
+    from batho.core.config.loader import get_config_cached, get_config_for_root
 
-    cfg = get_config_cached()
+    cfg = get_config_for_root(root) if root is not None else get_config_cached()
     community_cfg = cfg.get("community_detection") or {}
     if hasattr(community_cfg, "model_dump"):
         community_cfg = community_cfg.model_dump()
@@ -111,16 +111,16 @@ def build_community_review_bundle(
         # Graph access below is row-driven, so None is safe for empty rows.
         rows = []
     if graph is None and rows:
-        from batho.orchestrator.plugins_apply import _load_graph_from_artifact
+        from batho.orchestrator.shared import load_graph_from_artifact
 
         run_uuid = db.get_latest_run_id()
         internal = db.get_run_internal_id(run_uuid) if run_uuid else None
         if internal is not None:
-            graph, _views, _tracking, _eid = _load_graph_from_artifact(
+            graph, _views, _tracking, _eid = load_graph_from_artifact(
                 db, internal, root, include_storage=False
             )
 
-    community_cfg = _community_cfg()
+    community_cfg = _community_cfg(root)
     max_card_tokens = int(
         community_cfg.get("max_card_tokens", 200)
     )

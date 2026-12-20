@@ -65,7 +65,7 @@ def _calculate_shannon_entropy(data: bytes) -> float:
     return entropy
 
 
-def _is_binary(content: bytes) -> bool:
+def is_binary(content: bytes) -> bool:
     """
     Detect binary content using layered checks.
 

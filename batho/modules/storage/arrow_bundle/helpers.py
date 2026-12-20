@@ -166,7 +166,7 @@ def _minify_graph_payload(graph_data: dict[str, Any]) -> dict[str, Any]:
     return mini
 
 
-def _expand_graph_payload(minified: dict[str, Any]) -> dict[str, Any]:
+def expand_graph_payload(minified: dict[str, Any]) -> dict[str, Any]:
     expanded = {}
     if "e" in minified:
         expanded["entities"] = [_expand_entity(e) for e in minified["e"]]
@@ -200,7 +200,7 @@ _PSEUDO_TARGET_PREFIXES = (
 )
 
 
-def _accumulate_scratch_rows(
+def accumulate_scratch_rows(
     *,
     store: Any,
     run_internal_id: int,

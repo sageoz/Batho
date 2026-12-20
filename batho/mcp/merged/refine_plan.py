@@ -31,7 +31,8 @@ from batho.mcp.tools import (
     _tool_output_schema,
 )
 from batho.modules.agent_layer.residuals import read_residuals
-from batho.orchestrator.refine_loop import _scan_plugin_hashes, candidate_state
+from batho.orchestrator.plugin_service import plugin_file_state
+from batho.orchestrator.refine_loop import candidate_state, scan_plugin_hashes
 from batho.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -489,9 +490,9 @@ def _is_noise_rel(rel_path: str | None) -> bool:
     if not rel_path:
         return False
     try:
-        from batho.modules.enrich.gap_report import _is_noise_path
+        from batho.modules.enrich.gap_report import is_noise_path
 
-        return bool(_is_noise_path(str(rel_path)))
+        return bool(is_noise_path(str(rel_path)))
     except Exception:
         return False
 
@@ -704,9 +705,9 @@ def _attach_noise_path_definition(gaps: list[dict[str, Any]]) -> None:
     ):
         return
     try:
-        from batho.modules.enrich.gap_report import _noise_sets
+        from batho.modules.enrich.gap_report import noise_sets
 
-        markers, suffixes = _noise_sets()
+        markers, suffixes = noise_sets()
     except Exception as exc:
         LOGGER.debug(
             "refine_plan_noise_sets_unavailable",
@@ -941,10 +942,9 @@ def _fitness_section(
     plugin_states: dict[str, str] = {}
     try:
         from batho.modules.agent_layer import plugin_files
-        from batho_plugin.rule_engine import _plugin_file_state
 
         for plugin_file in plugin_files(root):
-            plugin_states[plugin_file.name] = _plugin_file_state(plugin_file)
+            plugin_states[plugin_file.name] = plugin_file_state(plugin_file)
     except Exception as exc:
         LOGGER.debug(
             "refine_plan_plugin_states_unavailable",
@@ -1470,7 +1470,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
                 "journal_available": False,
             }
         try:
-            plugin_hashes = _scan_plugin_hashes(root)
+            plugin_hashes = scan_plugin_hashes(root)
         except Exception:
             plugin_hashes = {}
         plugin_hash = _canonical_plugin_hash(plugin_hashes)

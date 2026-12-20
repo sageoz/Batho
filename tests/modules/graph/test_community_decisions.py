@@ -1180,13 +1180,13 @@ class TestCliFlow:
         # post-apply rows — i.e. decisions authored against the NEW bundle
         # validate cleanly, while the old hash is correctly stale.
         from batho.modules.graph.community_decisions import compute_bundle_hash
-        from batho.orchestrator.plugins_apply import _load_graph_from_artifact
+        from batho.orchestrator.shared import load_graph_from_artifact
         from batho.modules.storage.arrow_bundle.bundle import BathoBundle
 
         rows_after = load_communities(built_repo / ".batho" / "artifact")
         db = BathoBundle(built_repo)
         rid = db.get_latest_run_id()
-        graph, *_ = _load_graph_from_artifact(
+        graph, *_ = load_graph_from_artifact(
             db, db.get_run_internal_id(rid), built_repo, include_storage=False
         )
         current = compute_bundle_hash(rows_after, graph)

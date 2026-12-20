@@ -72,6 +72,10 @@ def create_app(
     """
     if registry is None:
         registry = RepoRegistry(config_path=registry_path)
+    try:
+        registry.migrate()
+    except Exception as exc:
+        LOGGER.warning("registry_migration_failed", error=str(exc))
     entries = registry.list_all()
 
     if entries:

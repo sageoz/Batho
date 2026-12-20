@@ -64,11 +64,26 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from batho.utils.file_io import InterProcessLock, write_atomically
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="orchestrator.refine_loop")
 
 SCRATCH_DIRNAME = ".batho-scratch"
+
+
+def _acquire_mutation_lock(root: Path) -> tuple[InterProcessLock | None, str]:
+    from batho.modules.storage.arrow_bundle.paths import batho_lock_path
+
+    lock_path = batho_lock_path(root)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock = InterProcessLock(lock_path)
+    try:
+        lock.__enter__()
+    except RuntimeError as exc:
+        LOGGER.warning("refine_lock_contended", error=str(exc))
+        return None, str(exc)
+    return lock, ""
 
 # Target axes the metadata loop may optimize (val_bpb spec VB-2): plugins
 # write metadata/tags/category — they cannot resolve stubs, and community
@@ -119,7 +134,7 @@ def _hash_text(path: Path) -> str:
         return ""
 
 
-def _scan_plugin_hashes(root: Path) -> dict[str, str]:
+def scan_plugin_hashes(root: Path) -> dict[str, str]:
     """name → sha256[:16] for every plugin file in the agent layer (the
     candidate-detection key: any diff vs the latest recorded state —
     attempt or apply_published — means a pending proposal)."""
@@ -249,7 +264,7 @@ def detect_pending_candidates(root: Path) -> dict[str, str]:
     ``attempt`` and ``apply_published`` journal entries. Empty result ⇒
     no pending proposal. Exposed so tests and tooling assert the
     detection path directly instead of inferring it from full trials."""
-    return _diff_candidates(_scan_plugin_hashes(root), _candidate_baseline(root))
+    return _diff_candidates(scan_plugin_hashes(root), _candidate_baseline(root))
 
 
 def _read_journal_safe(
@@ -276,7 +291,7 @@ def candidate_state(root: Path) -> dict[str, Any]:
     from batho.modules.agent_layer import plugins_dir
 
     root_path = Path(root)
-    current_hashes = _scan_plugin_hashes(root_path)
+    current_hashes = scan_plugin_hashes(root_path)
     entries, journal_available = _read_journal_safe(root_path)
     baseline_hashes, baseline_source = _baseline_entry_state(entries)
     pending_hashes = _diff_candidates(current_hashes, baseline_hashes)
@@ -301,7 +316,10 @@ def _latest_eval(root: Path) -> dict[str, Any] | None:
     the latest run — the lifecycle commands keep it current (PL-7). Falls
     back to a full re-scan when the artifact predates the score."""
     from batho.modules.storage.arrow_bundle.bundle import BathoBundle
+    from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
 
+    if not resolve_bundle_dir(root).exists():
+        return None
     db = BathoBundle(root)
     try:
         run_uuid = db.get_latest_run_id()
@@ -327,14 +345,19 @@ def _copy_scratch(root: Path, attempt_id: str) -> Path:
     artifact + config; the candidate plugins ride along inside the copied
     agent layer, so the scratch apply uses the FULL effective ruleset —
     identical to a real apply by construction."""
+    from batho.modules.storage.arrow_bundle.paths import batho_lock_path
+
     scratch_root = root / SCRATCH_DIRNAME / attempt_id
-    if scratch_root.exists():
-        shutil.rmtree(scratch_root)
-    scratch_root.mkdir(parents=True)
-    cfg_src = root / "batho.yaml"
-    if cfg_src.exists():
-        shutil.copy2(cfg_src, scratch_root / "batho.yaml")
-    shutil.copytree(root / ".batho", scratch_root / ".batho")
+    lock_path = batho_lock_path(root)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with InterProcessLock(lock_path):
+        if scratch_root.exists():
+            shutil.rmtree(scratch_root)
+        scratch_root.mkdir(parents=True)
+        cfg_src = root / "batho.yaml"
+        if cfg_src.exists():
+            shutil.copy2(cfg_src, scratch_root / "batho.yaml")
+        shutil.copytree(root / ".batho", scratch_root / ".batho")
     return scratch_root
 
 
@@ -348,7 +371,6 @@ def _scratch_evaluate(
     real apply uses (PL-7) — preview and apply are identical by
     construction (WF-3).
     """
-    from batho.core.config import set_active_root
     from batho.orchestrator.plugins_apply import (
         PluginsApplyOptions,
         run_plugins_apply,
@@ -356,7 +378,6 @@ def _scratch_evaluate(
 
     scratch_root = _copy_scratch(root, attempt_id)
     try:
-        set_active_root(scratch_root)
         result = run_plugins_apply(
             PluginsApplyOptions(root=scratch_root, dry_run=False)
         )
@@ -365,9 +386,6 @@ def _scratch_evaluate(
         eval_record = _latest_eval(scratch_root)
         return eval_record, result.run_uuid or "", result.message
     finally:
-        from batho.core.config import set_active_root as _sar
-
-        _sar(root)
         if not keep_scratch:
             shutil.rmtree(scratch_root, ignore_errors=True)
             # Leave NO residue: the attempt dir's parent (.batho-scratch/)
@@ -403,12 +421,28 @@ def _set_plugin_state(path: Path, state: str, reason: str) -> None:
             insert.append(state_line + "\n")
         if not has_reason:
             insert.append(reason_line + "\n")
-        lines[1:1] = insert
+        insert_at = len(lines)
+        for idx, line in enumerate(lines):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or stripped == "---":
+                continue
+            insert_at = idx
+            break
+        if lines and not lines[-1].endswith("\n"):
+            lines[-1] += "\n"
+        lines[insert_at:insert_at] = insert
         text = "".join(lines)
     try:
-        path.write_text(text, encoding="utf-8")
+        ok = write_atomically(path, text)
     except OSError as exc:
         LOGGER.warning("plugin_state_flip_failed", path=str(path), error=str(exc))
+        return
+    if not ok:
+        LOGGER.warning(
+            "plugin_state_flip_failed",
+            path=str(path),
+            error="atomic write returned false",
+        )
 
 
 def _record_attempt(
@@ -553,28 +587,39 @@ def run_refine_trial(options: RefineLoopOptions) -> RefineTrialResult:
             message="No artifact run found — run `batho build` first.",
         )
 
-    current_hashes = _scan_plugin_hashes(root)
+    current_hashes = scan_plugin_hashes(root)
 
     # Iteration 0 baseline (WF-1): anchor best-so-far with the current
     # state and the current ruleset hashes — candidate detection compares
     # against these, so an unchanged plugin dir yields "no pending
     # proposal" from the very first trial.
     if not attempts:
-        _record_attempt(
-            root,
-            attempt_id=f"att_{uuid.uuid4().hex[:8]}",
-            iteration=0,
-            declared_target="",
-            hypothesis="baseline — current state anchored",
-            plugin_hashes=current_hashes,
-            before=baseline,
-            after=baseline,
-            status="baseline",
-            reason="baseline",
-            run_uuid="",
-            scratch_run_uuid="",
-            elapsed_min=(time.monotonic() - started) / 60.0,
-        )
+        lock, lock_err = _acquire_mutation_lock(root)
+        if lock is None:
+            return RefineTrialResult(
+                success=False,
+                outcome="locked",
+                message=lock_err,
+                val_bpb_before=baseline.get("val_bpb"),
+            )
+        try:
+            _record_attempt(
+                root,
+                attempt_id=f"att_{uuid.uuid4().hex[:8]}",
+                iteration=0,
+                declared_target="",
+                hypothesis="baseline — current state anchored",
+                plugin_hashes=current_hashes,
+                before=baseline,
+                after=baseline,
+                status="baseline",
+                reason="baseline",
+                run_uuid="",
+                scratch_run_uuid="",
+                elapsed_min=(time.monotonic() - started) / 60.0,
+            )
+        finally:
+            lock.__exit__(None, None, None)
         return RefineTrialResult(
             success=True,
             outcome="no_proposal",
@@ -637,26 +682,46 @@ def run_refine_trial(options: RefineLoopOptions) -> RefineTrialResult:
         )
 
     attempt_id = f"att_{uuid.uuid4().hex[:8]}"
-    scratch_eval, scratch_run_uuid, scratch_msg = _scratch_evaluate(
-        root, attempt_id, options.keep_scratch
-    )
+    try:
+        scratch_eval, scratch_run_uuid, scratch_msg = _scratch_evaluate(
+            root, attempt_id, options.keep_scratch
+        )
+    except RuntimeError as exc:
+        LOGGER.warning("refine_scratch_lock_contended", error=str(exc))
+        return RefineTrialResult(
+            success=False,
+            outcome="locked",
+            message=str(exc),
+            val_bpb_before=baseline.get("val_bpb"),
+        )
     elapsed = (time.monotonic() - started) / 60.0
     if scratch_eval is None:
-        _record_attempt(
-            root,
-            attempt_id=attempt_id,
-            iteration=iteration,
-            declared_target="",
-            hypothesis="",
-            plugin_hashes=current_hashes,
-            before=baseline,
-            after=None,
-            status="crashed",
-            reason=f"scratch_evaluation_failed:{scratch_msg[:200]}",
-            run_uuid="",
-            scratch_run_uuid="",
-            elapsed_min=elapsed,
-        )
+        lock, lock_err = _acquire_mutation_lock(root)
+        if lock is None:
+            return RefineTrialResult(
+                success=False,
+                outcome="locked",
+                message=lock_err,
+                val_bpb_before=baseline.get("val_bpb"),
+            )
+        try:
+            _record_attempt(
+                root,
+                attempt_id=attempt_id,
+                iteration=iteration,
+                declared_target="",
+                hypothesis="",
+                plugin_hashes=current_hashes,
+                before=baseline,
+                after=None,
+                status="crashed",
+                reason=f"scratch_evaluation_failed:{scratch_msg[:200]}",
+                run_uuid="",
+                scratch_run_uuid="",
+                elapsed_min=elapsed,
+            )
+        finally:
+            lock.__exit__(None, None, None)
         return RefineTrialResult(
             success=False,
             outcome="crashed",
@@ -685,73 +750,84 @@ def run_refine_trial(options: RefineLoopOptions) -> RefineTrialResult:
         baseline, scratch_eval, declared_target, cfg
     )
 
-    published_run_uuid = ""
-    if accepted and mode == "apply":
-        from batho.orchestrator.plugins_apply import (
-            PluginsApplyOptions,
-            run_plugins_apply,
+    lock, lock_err = _acquire_mutation_lock(root)
+    if lock is None:
+        return RefineTrialResult(
+            success=False,
+            outcome="locked",
+            message=lock_err,
+            val_bpb_before=baseline.get("val_bpb"),
         )
+    try:
+        published_run_uuid = ""
+        if accepted and mode == "apply":
+            from batho.orchestrator.plugins_apply import (
+                PluginsApplyOptions,
+                run_plugins_apply,
+            )
 
-        publish = run_plugins_apply(PluginsApplyOptions(root=root, dry_run=False))
-        published_run_uuid = publish.run_uuid or ""
-        live_eval = _latest_eval(root)
-        if live_eval is None or live_eval.get("val_bpb") != scratch_eval.get(
-            "val_bpb"
-        ):
-            # PB-2 verification failed — deterministic engine must
-            # reproduce the scratch score; a mismatch is an integrity
-            # event, recorded as crashed and surfaced (never silently
-            # accepted).
-            accepted = False
-            reason = "publish_verification_mismatch"
-            status = "crashed"
-        else:
+            publish = run_plugins_apply(PluginsApplyOptions(root=root, dry_run=False))
+            published_run_uuid = publish.run_uuid or ""
+            live_eval = _latest_eval(root)
+            if live_eval is None or live_eval.get("val_bpb") != scratch_eval.get(
+                "val_bpb"
+            ):
+                # PB-2 verification failed — deterministic engine must
+                # reproduce the scratch score; a mismatch is an integrity
+                # event, recorded as crashed and surfaced (never silently
+                # accepted).
+                accepted = False
+                reason = "publish_verification_mismatch"
+                status = "crashed"
+            else:
+                status = "accepted"
+        elif accepted:
+            # Shadow: publication deferred — the next lifecycle apply picks the
+            # accepted candidate up (recorded in the attempt payload).
             status = "accepted"
-    elif accepted:
-        # Shadow: publication deferred — the next lifecycle apply picks the
-        # accepted candidate up (recorded in the attempt payload).
-        status = "accepted"
-        reason += " (shadow: publication deferred)"
-    else:
-        status = "rejected"
-        # RB-1: a rejected candidate must not silently apply on the next
-        # lifecycle apply — flip its files to discarded with the reason.
-        # ONLY the candidate set (task-20): files matching the latest
-        # baseline (e.g. published via refine_apply between the anchor
-        # and this trial) are not candidates and are never touched. The
-        # dir resolves through the same helper the hash scan uses, so the
-        # flip writes exactly where candidate detection reads.
-        from batho.modules.agent_layer import plugins_dir
+            reason += " (shadow: publication deferred)"
+        else:
+            status = "rejected"
+            # RB-1: a rejected candidate must not silently apply on the next
+            # lifecycle apply — flip its files to discarded with the reason.
+            # ONLY the candidate set (task-20): files matching the latest
+            # baseline (e.g. published via refine_apply between the anchor
+            # and this trial) are not candidates and are never touched. The
+            # dir resolves through the same helper the hash scan uses, so the
+            # flip writes exactly where candidate detection reads.
+            from batho.modules.agent_layer import plugins_dir
 
-        pdir = plugins_dir(root)
-        for name in sorted(candidates):
-            path = pdir / name
-            if _hash_text(path) != baseline_hashes.get(name):
-                _set_plugin_state(
-                    path, "discarded", f"rejected: {reason} (attempt {attempt_id})"
-                )
-        # Record the POST-flip hashes: the state flip changes file content,
-        # and the next trial's candidate detection compares against what is
-        # recorded here — recording pre-flip hashes would re-detect the
-        # discarded file as a fresh candidate every trial.
-        current_hashes = _scan_plugin_hashes(root)
+            pdir = plugins_dir(root)
+            for name in sorted(candidates):
+                path = pdir / name
+                if _hash_text(path) != baseline_hashes.get(name):
+                    _set_plugin_state(
+                        path, "discarded", f"rejected: {reason} (attempt {attempt_id})"
+                    )
+            # Record the POST-flip hashes: the state flip changes file content,
+            # and the next trial's candidate detection compares against what is
+            # recorded here — recording pre-flip hashes would re-detect the
+            # discarded file as a fresh candidate every trial.
+            current_hashes = scan_plugin_hashes(root)
 
-    elapsed = (time.monotonic() - started) / 60.0
-    _record_attempt(
-        root,
-        attempt_id=attempt_id,
-        iteration=iteration,
-        declared_target=declared_target,
-        hypothesis="",
-        plugin_hashes=current_hashes,
-        before=baseline,
-        after=scratch_eval,
-        status=status,
-        reason=reason,
-        run_uuid=published_run_uuid,
-        scratch_run_uuid=scratch_run_uuid,
-        elapsed_min=elapsed,
-    )
+        elapsed = (time.monotonic() - started) / 60.0
+        _record_attempt(
+            root,
+            attempt_id=attempt_id,
+            iteration=iteration,
+            declared_target=declared_target,
+            hypothesis="",
+            plugin_hashes=current_hashes,
+            before=baseline,
+            after=scratch_eval,
+            status=status,
+            reason=reason,
+            run_uuid=published_run_uuid,
+            scratch_run_uuid=scratch_run_uuid,
+            elapsed_min=elapsed,
+        )
+    finally:
+        lock.__exit__(None, None, None)
     outcome = (
         "accepted" if accepted else ("crashed" if status == "crashed" else "rejected")
     )

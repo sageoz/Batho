@@ -806,7 +806,7 @@ class IncrementalGraphUpdater:
 # ---------------------------------------------------------------------------
 
 
-def _merge_external_scope(target: ScopeManager, source: ScopeManager) -> None:
+def merge_external_scope(target: ScopeManager, source: ScopeManager) -> None:
     """Bulk-merge all global symbols from source into target (write-once, no lock per symbol)."""
     snapshot = source.get_global_symbols()
     target.load_global_symbols(snapshot)
@@ -1503,6 +1503,25 @@ class CodeGraphIndexer:
         if hasattr(self, "_cache") and self._cache is not None:
             return self._cache.get_file_snapshot(path_or_rel)
         return None
+
+    def get_indexed_files(self) -> list[str]:
+        """Return absolute paths of files indexed by the latest graph build."""
+        return list(self._indexed_files)
+
+    def get_precompiled_hashes(self) -> dict[str, str]:
+        """Return the latest build's absolute-path -> content-hash map."""
+        return dict(getattr(self, "_precompiled_hashes", {}) or {})
+
+    def invalidate_ast_cache(self, paths: list[str] | None = None) -> None:
+        """Clear cached AST entries for the given paths (or all when empty)."""
+        cache = getattr(self, "_cache", None)
+        if cache is None:
+            return
+        if not paths:
+            cache.clear_ast_cache()
+            return
+        for path in paths:
+            cache.delete_ast_by_path(path)
 
     # Entity types that should be registered as global symbols for cross-file
     # resolution. Mirrors rust-analyzer's DefMap and Pyright's binder: every
@@ -4593,7 +4612,7 @@ class CodeGraphIndexer:
 
             # Merge external (dependency) symbols into project scope
             if external_scope_manager is not None:
-                _merge_external_scope(scope_manager, external_scope_manager)
+                merge_external_scope(scope_manager, external_scope_manager)
 
             # Materialize graph using hollow topology (no raw_content/raw_bytes)
             import msgpack

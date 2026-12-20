@@ -1046,8 +1046,8 @@ class FileSnapshot(BaseModel):
     @classmethod
     def create_opaque(cls, file_path: str, content: bytes, file_size: int | None = None) -> FileSnapshot:
         """Create a FileSnapshot for unindexable/opaque files."""
-        from batho.utils.hash import _is_binary, compute_bytes_hash
-        encoding = "binary" if _is_binary(content) else "utf-8"
+        from batho.utils.hash import is_binary, compute_bytes_hash
+        encoding = "binary" if is_binary(content) else "utf-8"
         size = file_size if file_size is not None else len(content)
         return cls(
             file_path=file_path,

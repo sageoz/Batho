@@ -618,24 +618,24 @@ def test_no_plugins_unloads_rule_engine(monkeypatch):
     spawned workers inherit."""
     import os
 
-    from batho.orchestrator.build import _apply_no_plugins_env
+    from batho.orchestrator.shared import apply_no_plugins_env
 
     # The helper writes os.environ directly; save/restore explicitly so the
     # write cannot leak into later tests (monkeypatch.delenv on an absent
     # var registers no undo).
     saved = os.environ.pop("BATHO_RULES_ENABLED", None)
     try:
-        _apply_no_plugins_env(True)
+        apply_no_plugins_env(True)
         assert os.environ["BATHO_RULES_ENABLED"] == "false"
 
         # An explicit BATHO_RULES_ENABLED in the environment wins.
         os.environ["BATHO_RULES_ENABLED"] = "true"
-        _apply_no_plugins_env(True)
+        apply_no_plugins_env(True)
         assert os.environ["BATHO_RULES_ENABLED"] == "true"
 
         # Flag off is a no-op — the env var is not introduced.
         del os.environ["BATHO_RULES_ENABLED"]
-        _apply_no_plugins_env(False)
+        apply_no_plugins_env(False)
         assert "BATHO_RULES_ENABLED" not in os.environ
     finally:
         if saved is None:

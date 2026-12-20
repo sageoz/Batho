@@ -26,6 +26,9 @@ class _DB:
         self._reader = _Reader(runs)
         self._artifacts = artifacts
 
+    def list_runs(self) -> list[dict]:
+        return self._reader.get_all_runs()
+
     def get_run_internal_id(self, run_uuid: str) -> int:
         return int(run_uuid.split("-")[-1])
 

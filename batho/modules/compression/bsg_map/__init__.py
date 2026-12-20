@@ -17,6 +17,7 @@ from batho.utils.logging import get_logger
 BSG_SCHEMA_VERSION = SCHEMA_VERSIONS["bsg"]
 
 from batho.core.schemas import BSGViewType, Entity, EntityType, FileSnapshot
+from batho.modules.storage.arrow_bundle.incremental import FileChangeType
 from .relativizer import PathRelativizer
 
 _DEFAULT_EXCLUDE_SYNTAX_GLUE: bool = True
@@ -25,12 +26,6 @@ _DEFAULT_MAX_DOCSTRING_CHARS: int = 200
 if TYPE_CHECKING:
     from batho.modules.storage.cache.unified_cache import BathoCache
     from batho.modules.graph.builder.protocol import GraphBackend
-
-
-def _get_file_change_type() -> type:
-    """Lazy import of FileChangeType to avoid circular imports at module load."""
-    from batho.orchestrator.patch import FileChangeType  # noqa: PLC0415
-    return FileChangeType
 
 
 @dataclass
@@ -50,6 +45,26 @@ class BSGMap:
 
     def __post_init__(self) -> None:
         self._logger = get_logger(__name__, operation="bsg")
+
+    @property
+    def root(self) -> str:
+        return self._root
+
+    @property
+    def by_file(self) -> dict[str, list[Entity]]:
+        return self._by_file
+
+    @property
+    def dependencies(self) -> dict[str, list[str]]:
+        return self._dependencies
+
+    @property
+    def relationships(self) -> list[Any]:
+        return self._relationships
+
+    @property
+    def opaque_snapshots(self) -> dict[str, "FileSnapshot"]:
+        return self._opaque_snapshots
 
     def patch(
         self,
@@ -117,7 +132,6 @@ class BSGMap:
         # Use new_by_file (already built above) for O(1) has-entities check
         # instead of re-scanning all graph.entities for every changed file.
         files_with_entities: set[str] = set(new_by_file.keys())
-        FileChangeType = _get_file_change_type()
         local_cache: BathoCache | None = None
         cache_created = False
         try:

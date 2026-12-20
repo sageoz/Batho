@@ -155,9 +155,9 @@ def _install_mcp(
         return 0
 
     if agents:
-        from batho.install.mcp_config import _mcp_table
+        from batho.install.mcp_config import mcp_table
 
-        supported = set(_mcp_table())
+        supported = set(mcp_table())
         unsupported = [a for a in agents if a not in supported]
         if unsupported:
             print(

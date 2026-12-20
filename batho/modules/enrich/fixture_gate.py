@@ -330,7 +330,7 @@ def load_gate_sample_graph(root: Path, sample_size: int = 2000):
     from batho.modules.graph.builder.codegraph import InMemoryGraph
     from batho.modules.storage.arrow_bundle import resolve_bundle_dir
     from batho.modules.storage.arrow_bundle.bundle import BathoBundle
-    from batho.orchestrator.plugins_apply import _load_graph_from_artifact
+    from batho.orchestrator.shared import load_graph_from_artifact
 
     # Guard before BathoBundle construction — it eagerly mkdirs the artifact
     # dir; `plugins validate` shouldn't create .batho/ on a bare checkout.
@@ -343,7 +343,7 @@ def load_gate_sample_graph(root: Path, sample_size: int = 2000):
         return None, "no artifact — run `batho build` first"
     run_internal_id = db.get_run_internal_id(run_uuid)
     try:
-        graph, _views, _tracking, _eid_map = _load_graph_from_artifact(
+        graph, _views, _tracking, _eid_map = load_graph_from_artifact(
             db, run_internal_id, root, include_storage=False
         )
     except Exception as exc:

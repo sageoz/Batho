@@ -40,7 +40,7 @@ FLUSH_THRESHOLD_ROWS = 50_000
 # enrichment. `attributes` / `content_rollup` / `array_contents` /
 # `value_type` are referenced by core token_optimization rules. Custom rules
 # referencing other keys get the ENR-05 warning at apply time.
-_AGENT_METADATA_EXTRA_KEYS = frozenset(
+AGENT_METADATA_EXTRA_KEYS = frozenset(
     {
         "decorators",
         "docstring",
@@ -58,7 +58,7 @@ _AGENT_METADATA_EXTRA_KEYS = frozenset(
 # produces them, the ENR-05 persistence check (plugins_apply) that must not
 # warn about them, and the build-time rule completion pass that treats
 # rules referencing them as post-pass-dependent.
-_STUB_POSTPASS_META_KEYS = frozenset(
+STUB_POSTPASS_META_KEYS = frozenset(
     {
         "stub_resolution_state",
         "resolved_target_id",
@@ -152,7 +152,7 @@ class BathoBundleWriter:
                     ent_meta = {
                         k: v for k, v in ent_meta.items()
                         if str(k).startswith("bsg.")
-                        or k in _AGENT_METADATA_EXTRA_KEYS
+                        or k in AGENT_METADATA_EXTRA_KEYS
                     } or None
                 try:
                     self._agent_buf["metadata_json"].append(

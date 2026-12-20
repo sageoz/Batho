@@ -12,8 +12,9 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any
 
-from batho.core.config import set_active_root
 from batho.modules.storage.arrow_bundle import get_bundle, resolve_bundle_dir
+from batho.modules.storage.arrow_bundle.paths import batho_lock_path
+from batho.utils.file_io import InterProcessLock
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="orchestrator.gc")
@@ -35,13 +36,29 @@ def run_gc(options: GCOptions) -> dict[str, Any]:
     if not root.is_dir():
         return {"success": False, "message": f"Repository root is not a directory: {root}"}
 
-    set_active_root(root)
     bundle_dir = resolve_bundle_dir(root)
     if not (bundle_dir / "meta.json").exists():
         return {"success": False, "message": f"No artifact bundle found at {root}."}
 
     db = get_bundle(root)
 
+    if options.command in {"run", "runs", "vacuum", "orphans"}:
+        lock_path = batho_lock_path(root)
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock = InterProcessLock(lock_path)
+        try:
+            lock.__enter__()
+        except RuntimeError as exc:
+            LOGGER.warning("gc_lock_contended", error=str(exc))
+            return {"success": False, "message": str(exc)}
+        try:
+            return _run_gc_command(options, db, bundle_dir)
+        finally:
+            lock.__exit__(None, None, None)
+    return _run_gc_command(options, db, bundle_dir)
+
+
+def _run_gc_command(options: GCOptions, db: Any, bundle_dir: Path) -> dict[str, Any]:
     if options.command == "run":
         if not options.run_uuid:
             return {"success": False, "message": "Missing run_uuid"}
@@ -60,7 +77,7 @@ def run_gc(options: GCOptions) -> dict[str, Any]:
         threshold_date = datetime.now(timezone.utc) - timedelta(days=options.older_than)
         threshold_str = threshold_date.isoformat()
 
-        all_runs = db._reader.get_all_runs()
+        all_runs = db.list_runs()
         old_uuids = [
             r["run_uuid"] for r in all_runs
             if r.get("started_at", "") < threshold_str

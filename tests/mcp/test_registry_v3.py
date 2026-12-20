@@ -76,18 +76,20 @@ class TestV2ToV3Migration:
         assert e.last_built_at is None
 
     def test_v2_migration_persisted_immediately(self, tmp_path: Path):
-        """Migration is written back on first load so ids are stable."""
+        """ARCH-MCP-030: load is read-only; migrate() persists explicitly."""
         cfg = tmp_path / "mcp-repos.json"
         _write_v2_fixture(cfg)
+        before = cfg.read_text(encoding="utf-8")
 
         reg = RepoRegistry(config_path=cfg)
         first = reg.load()[0]
+        assert cfg.read_text(encoding="utf-8") == before
 
+        assert reg.migrate() is True
         data = json.loads(cfg.read_text(encoding="utf-8"))
         assert data["version"] == 4
         assert data["repos"][0]["id"] == first.id
 
-        # Second load returns the SAME id (not regenerated)
         second = reg.load()[0]
         assert second.id == first.id
         assert second.created_at == first.created_at

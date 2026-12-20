@@ -103,7 +103,7 @@ def _run_type(run_uuid: str) -> str:
 
 def _handle_run_list(db: Any, last: int, output_json: bool) -> int:
     """List the most recent runs, newest first."""
-    runs = db._reader.get_all_runs()
+    runs = db.list_runs()
     runs = sorted(runs, key=lambda r: r.get("started_at") or "", reverse=True)
     shown = runs[: max(last, 0)]
 

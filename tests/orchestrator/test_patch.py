@@ -357,7 +357,7 @@ def test_patch_preserves_agent_community_labels(tmp_path: Path, monkeypatch):
     )
     from batho.modules.storage.arrow_bundle.schemas import COMMUNITIES_SCHEMA
     from batho.mcp.community_summaries import load_communities
-    from batho.orchestrator.plugins_apply import _load_graph_from_artifact
+    from batho.orchestrator.shared import load_graph_from_artifact
 
     _w(tmp_path, "a.py", "def alpha_fn():\n    return 1\n")
     _w(tmp_path, "b.py", "import a\n\ndef beta_fn():\n    return a.alpha_fn()\n")
@@ -375,7 +375,7 @@ def test_patch_preserves_agent_community_labels(tmp_path: Path, monkeypatch):
     rows = load_communities(db._artifact_dir)
     assert rows, "build wrote no communities"
     run_uuid = db.get_latest_run_id()
-    graph, _v, _t, _m = _load_graph_from_artifact(
+    graph, _v, _t, _m = load_graph_from_artifact(
         db, db.get_run_internal_id(run_uuid), tmp_path
     )
 

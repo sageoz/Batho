@@ -230,7 +230,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         from batho.modules.storage.arrow_bundle.bundle import BathoBundle
 
         db = BathoBundle(Path(root))
-        runs = db._reader.get_all_runs()
+        runs = db.list_runs()
         runs.sort(key=lambda r: str(r.get("started_at") or ""), reverse=True)
         for run in runs[:16]:
             try:
@@ -268,56 +268,16 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def _default_plugins_dir(root: Path) -> Path:
-    """Configured plugins dir (rules.custom_rules_dir).
+    """Configured plugins dir (rules.custom_rules_dir)."""
+    from batho.orchestrator.plugin_service import default_plugins_dir
 
-    Unset/null means the agent-layer plugins dir, derived dynamically from
-    paths.artifact_dir. Uses the rule engine's centralized effective-dir
-    resolution so validate observes the SAME effective set as runtime
-    loading — including the historical-home fallback chain. An explicit
-    empty string disables directory scanning; the returned sentinel path
-    never exists, so callers observe an empty plugin set.
-    """
-    from batho.core.config.loader import get_config_for_root
-    from batho_plugin.rule_engine import (
-        _agent_plugins_dir_for,
-        _effective_custom_rules_dir,
-    )
-
-    cfg = get_config_for_root(root)
-    dir_value = (cfg.get("rules", {}) or {}).get("custom_rules_dir")
-    if dir_value is None:
-        try:
-            return _effective_custom_rules_dir(
-                str(_agent_plugins_dir_for(root)), root, logger=LOGGER
-            )
-        except Exception as exc:
-            LOGGER.warning(
-                "invalid rules.custom_rules_dir",
-                value="null (agent-layer default)",
-                error=str(exc),
-            )
-            return _agent_plugins_dir_for(root)
-    if str(dir_value).strip():
-        try:
-            return _effective_custom_rules_dir(str(dir_value), root, logger=LOGGER)
-        except Exception as exc:
-            LOGGER.warning(
-                "invalid rules.custom_rules_dir",
-                value=str(dir_value),
-                error=str(exc),
-            )
-            return _agent_plugins_dir_for(root)
-    # Explicit "" — directory scanning disabled; a never-existing sentinel
-    # keeps callers' `.is_dir()` checks false without special-casing.
-    return root / ".batho" / "plugins-disabled"
+    return default_plugins_dir(root)
 
 
 def _plugin_files_in_dir(directory: Path) -> list[Path]:
-    return sorted(
-        p
-        for p in list(directory.glob("*.yaml")) + list(directory.glob("*.yml"))
-        if p.is_file()
-    )
+    from batho.orchestrator.plugin_service import plugin_files_in_dir
+
+    return plugin_files_in_dir(directory)
 
 
 def _validate_schema(path: Path) -> tuple[dict, bool]:
@@ -471,10 +431,10 @@ def _yaml_head_meta(path: Path) -> dict[str, str]:
 def _cmd_list(args: argparse.Namespace) -> int:
     """§8.1: show plugin class, type, stages, and version."""
     from batho.core.config.loader import get_config_for_root
-    from batho_plugin.rule_engine import (
-        _discover_packaged_plugins,
-        _plugin_alias,
-        _resolve_custom_rules_path,
+    from batho.orchestrator.plugin_service import (
+        discover_packaged_plugins,
+        plugin_alias,
+        resolve_custom_rules_path,
     )
 
     root = Path(args.root).resolve()
@@ -486,7 +446,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
     ) or {}
     auto = rules_cfg.get("auto_load_all_plugins", True)
     builtins_cfg = {
-        _plugin_alias(str(n).strip())
+        plugin_alias(str(n).strip())
         for n in (rules_cfg.get("builtin_plugins", []) or [])
         if str(n).strip()
     }
@@ -518,7 +478,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
     print("builtin plugins:")
     for plugin_name, path in sorted(
-        _discover_packaged_plugins(external_cfg).items()
+        discover_packaged_plugins(external_cfg).items()
     ):
         loaded = auto or plugin_name in builtins_cfg
         meta = _yaml_head_meta(path)
@@ -534,14 +494,14 @@ def _cmd_list(args: argparse.Namespace) -> int:
     custom_path_value = rules_cfg.get("custom_rules_path")
     if custom_path_value:
         try:
-            custom_path = _resolve_custom_rules_path(str(custom_path_value), root)
+            custom_path = resolve_custom_rules_path(str(custom_path_value), root)
             print(f"  custom_file              {custom_path.as_posix()}")
         except Exception as exc:
             print(f"  custom_file              {custom_path_value}  [unresolvable: {exc}]")
     custom_dir_value = rules_cfg.get("custom_rules_dir")
     if custom_dir_value:
         try:
-            custom_dir = _resolve_custom_rules_path(str(custom_dir_value), root)
+            custom_dir = resolve_custom_rules_path(str(custom_dir_value), root)
         except Exception as exc:
             print(f"  custom_dir               {custom_dir_value}  [unresolvable: {exc}]")
         else:

@@ -74,10 +74,10 @@ def build_score_report(
     Returns None when no rule telemetry exists (rules disabled) — callers
     treat None as "no score column this run".
     """
-    from batho.orchestrator.plugins_apply import _load_graph_from_artifact
+    from batho.orchestrator.shared import load_graph_from_artifact
 
     run_rows = [
-        r for r in (db._reader.get_all_runs() or [])
+        r for r in (db.list_runs() or [])
         if r.get("status") == "completed"
     ]
     if not run_rows and not extra_telemetry:
@@ -165,7 +165,7 @@ def build_score_report(
             run_uuid = run_rows[-1].get("run_uuid") if run_rows else None
             internal = db.get_run_internal_id(run_uuid) if run_uuid else None
             if internal is not None:
-                graph, _v, _t, _e = _load_graph_from_artifact(
+                graph, _v, _t, _e = load_graph_from_artifact(
                     db, internal, root, include_storage=False
                 )
             else:

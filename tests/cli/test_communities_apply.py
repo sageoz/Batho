@@ -57,6 +57,14 @@ FIXTURE_FILES: dict[str, str] = {
     ),
 }
 
+def run_communities_apply(root, **kwargs):
+    from batho.orchestrator.communities_apply import (
+        CommunitiesApplyOptions,
+        run_communities_apply as _service_apply,
+    )
+
+    return _service_apply(CommunitiesApplyOptions(root=Path(root), **kwargs))
+
 
 def _run_cli(args: list[str]):
     from batho.cli.communities import cmd_communities, register_communities_parser
@@ -458,7 +466,6 @@ class TestDecisionFragments:
         return built_repo
 
     def test_canonical_plus_fragments_merged(self, fragment_repo: Path):
-        from batho.cli.communities import run_communities_apply
         from batho.mcp.community_summaries import load_communities
         from batho.modules.agent_layer.decision_fragments import fragments_dir
 
@@ -482,10 +489,10 @@ class TestDecisionFragments:
         )
 
         result = run_communities_apply(root)
-        assert result["status"] == "applied", result
-        assert result["fragments_merged"] == 2
+        assert result.status == "applied", result
+        assert result.fragments_merged == 2
 
-        outcomes = result["stats"]["entry_outcomes"]
+        outcomes = result.stats["entry_outcomes"]
         sources = {(o["kind"], o["index"]): o.get("source") for o in outcomes}
         assert sources[("label", 0)] == "decisions.json"
         assert sources[("label", 1)] == "fragments/labels_01.json"
@@ -506,7 +513,6 @@ class TestDecisionFragments:
         assert not list(fdir.glob("*.json")), "fragment dir left clean"
 
     def test_duplicate_identity_aborts(self, fragment_repo: Path):
-        from batho.cli.communities import run_communities_apply
         from batho.mcp.community_summaries import load_communities
         from batho.modules.agent_layer.decision_fragments import fragments_dir
 
@@ -521,11 +527,11 @@ class TestDecisionFragments:
         })
 
         result = run_communities_apply(root)
-        assert result["status"] == "rejected"
-        assert result["fragments_merged"] == 1
+        assert result.status == "rejected"
+        assert result.fragments_merged == 1
         matching = [
             e
-            for e in result["errors"]
+            for e in result.errors
             if "decisions.json" in e and "fragments/labels_01.json" in e
         ]
         assert matching, f"error must name BOTH sources: {result['errors']}"
@@ -540,7 +546,6 @@ class TestDecisionFragments:
         assert not (fragments_dir(root) / "applied").exists()
 
     def test_fragment_only_applies(self, fragment_repo: Path):
-        from batho.cli.communities import run_communities_apply
         from batho.mcp.community_summaries import load_communities
         from batho.modules.agent_layer.decision_fragments import fragments_dir
 
@@ -553,9 +558,9 @@ class TestDecisionFragments:
         assert not _default_decisions_path(root).exists()
 
         result = run_communities_apply(root)
-        assert result["status"] == "applied", result
-        assert result["fragments_merged"] == 1
-        outcomes = result["stats"]["entry_outcomes"]
+        assert result.status == "applied", result
+        assert result.fragments_merged == 1
+        outcomes = result.stats["entry_outcomes"]
         assert outcomes[0]["source"] == "fragments/labels_only.json"
 
         rows = load_communities(root / ".batho" / "artifact")
@@ -566,7 +571,6 @@ class TestDecisionFragments:
         assert (fdir / "applied").is_dir()
 
     def test_invalid_entry_names_fragment(self, fragment_repo: Path):
-        from batho.cli.communities import run_communities_apply
         from batho.modules.agent_layer.decision_fragments import fragments_dir
 
         root = fragment_repo
@@ -580,8 +584,8 @@ class TestDecisionFragments:
         })
 
         result = run_communities_apply(root)
-        assert result["status"] == "invalid_decisions"
-        error = result["error"]
+        assert result.status == "invalid_decisions"
+        error = result.error
         assert "fragments/bad.json" in error, error
         assert "labels[1]" in error, error
 
@@ -590,7 +594,6 @@ class TestDecisionFragments:
         assert not (fragments_dir(root) / "applied").exists()
 
     def test_reapply_idempotent(self, fragment_repo: Path):
-        from batho.cli.communities import run_communities_apply
         from batho.modules.agent_layer.decision_fragments import fragments_dir
 
         root = fragment_repo
@@ -602,21 +605,20 @@ class TestDecisionFragments:
         })
 
         first = run_communities_apply(root)
-        assert first["status"] == "applied", first
-        assert first["fragments_merged"] == 1
+        assert first.status == "applied", first
+        assert first.fragments_merged == 1
         fdir = fragments_dir(root)
         assert not list(fdir.glob("*.json")), "fragments archived after apply"
 
         second = run_communities_apply(root)
-        assert second["status"] == "noop", second
-        assert second["fragments_merged"] == 0, "archived fragments re-read"
-        outcomes = second["stats"]["entry_outcomes"]
+        assert second.status == "noop", second
+        assert second.fragments_merged == 0, "archived fragments re-read"
+        outcomes = second.stats["entry_outcomes"]
         assert [o["outcome"] for o in outcomes] == ["already_applied"]
-        assert second["stats"]["already_applied"] == 1
+        assert second.stats["already_applied"] == 1
         assert not list(fdir.glob("*.json"))
 
     def test_dry_run_reports_counts(self, fragment_repo: Path):
-        from batho.cli.communities import run_communities_apply
         from batho.mcp.community_summaries import load_communities
         from batho.modules.agent_layer import journal_path
         from batho.modules.agent_layer.decision_fragments import fragments_dir
@@ -639,13 +641,13 @@ class TestDecisionFragments:
         journal_before = journal.read_bytes() if journal.exists() else None
 
         result = run_communities_apply(root, dry_run=True)
-        assert result["status"] == "dry_run"
-        assert result["fragments_merged"] == 2
-        assert result["fragment_counts"] == {
+        assert result.status == "dry_run"
+        assert result.fragments_merged == 2
+        assert result.fragment_counts == {
             "fragments/labels_01.json": 1,
             "fragments/labels_02.json": 1,
         }
-        assert result["fragment_conflicts"] == []
+        assert result.fragment_conflicts == []
 
         # No writes, no archive.
         assert load_communities(artifact) == rows_before
@@ -656,24 +658,21 @@ class TestDecisionFragments:
         assert not (fdir / "applied").exists()
 
     def test_no_fragments_unchanged(self, fragment_repo: Path):
-        from batho.cli.communities import run_communities_apply
         from batho.mcp.community_summaries import load_communities
 
         root = fragment_repo
         # No canonical + no fragments ⇒ today's no_decisions_file shape.
         result = run_communities_apply(root)
-        assert result == {
-            "status": "no_decisions_file",
-            "decisions_path": str(_default_decisions_path(root)),
-            "fragments_merged": 0,
-        }
+        assert result.status == "no_decisions_file"
+        assert result.decisions_path == str(_default_decisions_path(root))
+        assert result.fragments_merged == 0
 
         target = _live_targets(root, 1)[0]
         _write_canonical(root, [_label_entry(root, target, "Legacy Label")])
         result = run_communities_apply(root)
-        assert result["status"] == "applied"
-        assert result["fragments_merged"] == 0
-        outcomes = result["stats"]["entry_outcomes"]
+        assert result.status == "applied"
+        assert result.fragments_merged == 0
+        outcomes = result.stats["entry_outcomes"]
         assert all("source" not in o for o in outcomes), (
             "no-fragment outcomes must stay byte-identical (no source key)"
         )

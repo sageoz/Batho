@@ -45,7 +45,7 @@ def _run_with_order(tmp_path: Path, order: str, monkeypatch) -> list[str]:
         (root / name).write_text(text, encoding="utf-8")
 
     calls: list[str] = []
-    real_accumulate = helpers._accumulate_scratch_rows
+    real_accumulate = helpers.accumulate_scratch_rows
 
     def _spy(**kwargs):
         calls.append(kwargs["file_path"])
@@ -58,7 +58,7 @@ def _run_with_order(tmp_path: Path, order: str, monkeypatch) -> list[str]:
 
     with monkeypatch.context() as scoped:
         scoped.setattr(multiprocessing, "get_context", _fake_get_context)
-        scoped.setattr(helpers, "_accumulate_scratch_rows", _spy)
+        scoped.setattr(helpers, "accumulate_scratch_rows", _spy)
         result = run_build(
             BuildOptions(root=root.resolve(), force_full=True, no_progress=True)
         )
@@ -78,12 +78,12 @@ def test_arch_orch_007_file_tracking_records_sorted(tmp_path: Path) -> None:
     for name in ("z.py", "a.py", "m.py"):
         (tmp_path / name).write_text("x = 1\n", encoding="utf-8")
     indexer = SimpleNamespace(
-        _precompiled_hashes={
+        get_precompiled_hashes=lambda: {
             str(tmp_path / "z.py"): "hz",
             str(tmp_path / "a.py"): "ha",
             str(tmp_path / "m.py"): "hm",
         },
-        _indexed_files=[
+        get_indexed_files=lambda: [
             str(tmp_path / "z.py"),
             str(tmp_path / "a.py"),
             str(tmp_path / "m.py"),

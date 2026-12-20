@@ -76,7 +76,7 @@ def server_argv() -> list[str]:
     return [sys.executable, "-m", "batho_cli", "mcp"]
 
 
-def _mcp_table() -> dict[str, dict[str, Any]]:
+def mcp_table() -> dict[str, dict[str, Any]]:
     return dict(load_agent_table().get("mcp_agents", {}))
 
 
@@ -112,7 +112,7 @@ def compute_mcp_targets(
     config path of a detected client whose parent dir exists is included (some
     clients document more than one live config location — all are written).
     """
-    table = _mcp_table()
+    table = mcp_table()
     forced = set(agents or []) | set(os.environ.get("BATHO_MCP_AGENTS", "").split())
     unknown = forced - set(table)
     if unknown:

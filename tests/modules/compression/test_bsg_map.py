@@ -221,7 +221,7 @@ class TestBSGMapBuild:
 def _make_change(path: str, change_type: str):
     """Return a minimal fake FileChange compatible object."""
     from types import SimpleNamespace
-    from batho.orchestrator.patch import FileChangeType
+    from batho.modules.storage.arrow_bundle.incremental import FileChangeType
 
     ct_map = {
         "modified": FileChangeType.MODIFIED,

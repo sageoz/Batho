@@ -19,80 +19,21 @@ from typing import Any
 from pydantic import BaseModel
 from batho.core.config import get_config_cached, set_active_root
 from batho.core.schemas import EntityType
-from batho.utils.hash import _is_binary, compute_file_hash
+from batho.utils.hash import is_binary, compute_file_hash
 from batho.utils.logging import get_logger
 from batho.utils.memory_monitor import get_rss_mb, should_flush_for_memory
 from batho.modules.graph.incremental import get_head_commit, get_current_branch, is_git_repo
+from batho.orchestrator.shared import (
+    apply_no_plugins_env,
+    clear_communities_ipc,
+    compute_run_metrics,
+    decode_precompiled_batch,
+    ensure_agent_layout_best_effort,
+    plugin_report_payload,
+    stale_community_review_payload,
+)
 
 LOGGER = get_logger(__name__, component="orchestrator.build")
-
-
-def _decode_precompiled_batch(batch: list[dict]) -> list[dict]:
-    """Decode msgpack+zstd blobs into agent/storage/rels dicts for BathoBundleWriter."""
-    import msgpack
-    import zstandard as zstd
-    from batho.modules.storage.arrow_bundle.helpers import _expand_graph_payload
-
-    dctx = zstd.ZstdDecompressor()
-    result = []
-    for b in batch:
-        try:
-            agent_view = _expand_graph_payload(msgpack.unpackb(dctx.decompress(b["agent_blob"])))
-        except Exception as exc:
-            LOGGER.error("decode_precompiled_agent_blob_failed", file_path=b["file_path"], error=str(exc))
-            raise
-        try:
-            storage_view = _expand_graph_payload(msgpack.unpackb(dctx.decompress(b["storage_blob"])))
-            for ent in storage_view.get("entities", []):
-                ent.setdefault("leading_whitespace", "")
-                ent.setdefault("trailing_whitespace", "")
-        except Exception as exc:
-            LOGGER.error("decode_precompiled_storage_blob_failed", file_path=b["file_path"], error=str(exc))
-            raise
-        try:
-            rels_raw = msgpack.unpackb(dctx.decompress(b["rels_blob"]))
-            rels = rels_raw if isinstance(rels_raw, list) else []
-        except Exception as exc:
-            LOGGER.error("decode_precompiled_rels_blob_failed", file_path=b["file_path"], error=str(exc))
-            raise
-        result.append({
-            "file_path": b["file_path"],
-            "content_hash": b["content_hash"],
-            "agent_view_data": agent_view,
-            "storage_delta_data": storage_view,
-            "relationships_data": rels,
-        })
-    return result
-
-
-def _plugin_report_payload(plugin_host: Any, telemetry: dict) -> dict:
-    """Assemble the §6.5 report payload: registered packs + hook telemetry.
-
-    Used by build and patch report writers — additive markdown sections,
-    never persisted as a schema.
-    """
-    packs: list[dict[str, str]] = []
-    for reg in plugin_host.data_registrations():
-        packs.append(
-            {"id": reg.plugin_id, "class": reg.plugin_class, "version": reg.version}
-        )
-    for reg in plugin_host.hook_registrations():
-        packs.append(
-            {
-                "id": reg.plugin.plugin_id,
-                "class": reg.plugin_class,
-                "version": reg.plugin.version,
-            }
-        )
-    for reg in plugin_host.rule_registrations():
-        packs.append(
-            {"id": reg.plugin_id, "class": reg.plugin_class, "version": reg.version}
-        )
-    return {
-        "fingerprint": telemetry.get("plugin_fingerprint"),
-        "packs": packs,
-        "hook_telemetry": telemetry.get("hook_telemetry"),
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -175,59 +116,6 @@ def _generate_run_id() -> str:
     return f"build_{ts}_{short}"
 
 
-def _ensure_agent_layout_best_effort(root: Path) -> None:
-    """Spec-03 §9: `.batho/agent/{decisions,plugins}/` exists after any
-    build/patch/apply. Best-effort — layout init failure degrades to a
-    warning, never fails the run (enrichment degradation posture)."""
-    try:
-        from batho.modules.agent_layer import ensure_agent_layout
-
-        ensure_agent_layout(root)
-    except Exception as exc:
-        LOGGER.warning("agent_layout_init_failed", error=str(exc))
-
-
-def _clear_communities_ipc(
-    bundle_dir: Path,
-    db: Any,
-    run_uuid: str = "",
-) -> None:
-    """Community detection disabled — commit an empty communities generation
-    so downstream consumers observe the true zero-community state instead of
-    rows from an earlier detection-enabled run. Best-effort: a clear failure
-    logs and leaves the prior generation active."""
-    active_path = db._manager.active_path("communities")
-    if active_path is None:
-        return
-    try:
-        from batho.modules.storage.arrow_bundle.schemas import COMMUNITIES_SCHEMA
-
-        db.commit_simple_table("communities", [], COMMUNITIES_SCHEMA, run_uuid)
-        LOGGER.info(
-            "communities_cleared_detection_disabled", path=str(active_path)
-        )
-    except Exception as exc:
-        LOGGER.warning("communities_clear_failed", error=str(exc))
-
-
-def _stale_community_review_payload(db: Any, root: Path) -> dict | None:
-    """Detection failed this run — communities.ipc is retained for label
-    carry-forward, but its rows are stale. Rewrite the review bundle from an
-    empty row set so freshly-written stats never present stale rows as
-    current; .batho/review/review.md renders the zero-community state. None
-    on failure — review.md then renders its clearly-marked unavailable
-    stub."""
-    try:
-        from batho.modules.enrich.community_review import (
-            build_community_review_bundle,
-        )
-
-        return build_community_review_bundle(root, db=db, rows=[])
-    except Exception as exc:
-        LOGGER.warning("community_review_stale_override_failed", error=str(exc))
-        return None
-
-
 # ---------------------------------------------------------------------------
 # Main orchestrator
 # ---------------------------------------------------------------------------
@@ -259,36 +147,13 @@ def _estimate_batch_size_bytes(batch_item: dict) -> int:
         return size
 
 
-def _apply_no_plugins_env(no_plugins: bool) -> None:
-    """``--no-plugins`` must unload the rule engine too, not just the plugin
-    host: ``rules.custom_rules_dir`` and the builtin packs load through
-    ``load_effective_rules``, which reads ``rules.*`` config independently in
-    this process and in every spawn worker — the ``no_plugins`` flag never
-    reached it, so a "no-plugins" build still ran 200+ rules.
-
-    ``BATHO_RULES_ENABLED`` is honored by the config loader at construction
-    time and inherited by spawned workers via the environment, so setting it
-    here — before any config consumer runs — disables rule enrichment
-    everywhere. An explicit ``BATHO_RULES_ENABLED`` in the environment wins.
-    """
-    if not no_plugins:
-        return
-    if "BATHO_RULES_ENABLED" not in os.environ:
-        os.environ["BATHO_RULES_ENABLED"] = "false"
-    LOGGER.warning(
-        "build_no_plugins_rules_disabled",
-        detail="rule engine unloaded (rules.enabled=false via "
-        "BATHO_RULES_ENABLED); bsg.* rule enrichment absent",
-    )
-
-
 def run_build(options: BuildOptions) -> BuildResult:
     """Execute a full index build for a working directory.
 
     If the database already exists and force_full is False, returns early
     with success=True and a warning indicating patch should be used.
     """
-    _apply_no_plugins_env(options.no_plugins)
+    apply_no_plugins_env(options.no_plugins)
     from batho.modules.storage.arrow_bundle import resolve_bundle_dir, BathoBundle
     t0 = time.monotonic()
     root = options.root.resolve()
@@ -469,7 +334,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                     if not precompiled_write_batch:
                         return
                     t_write_0 = time.monotonic()
-                    arrow_batch = _decode_precompiled_batch(precompiled_write_batch)
+                    arrow_batch = decode_precompiled_batch(precompiled_write_batch)
                     db.insert_file_artifacts_batch(run_internal_id, arrow_batch, store=store)
                     t_batch_write_ms += (time.monotonic() - t_write_0) * 1000
                     precompiled_write_batch.clear()
@@ -668,7 +533,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                             # can't erase paid labels or the incremental gate.
                             try:
                                 from batho.modules.graph.community_labels import carry_forward_labels
-                                prev_comm_path = db._manager.active_path("communities")
+                                prev_comm_path = db.active_table_path("communities")
                                 _prev_rows = (
                                     read_ipc_table(prev_comm_path).to_pylist()
                                     if prev_comm_path is not None else []
@@ -708,7 +573,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                             # carry-forward on transient failure — but name
                             # the staleness: the review bundle must not
                             # present those rows as fresh.
-                            stale_comm_path = db._manager.active_path("communities")
+                            stale_comm_path = db.active_table_path("communities")
                             communities_stale = stale_comm_path is not None
                             if communities_stale:
                                 LOGGER.warning(
@@ -721,7 +586,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                         # Detection disabled: clear rows from an earlier
                         # detection-enabled run so downstream observes the
                         # true zero-community state.
-                        _clear_communities_ipc(bundle_dir, db, run_uuid)
+                        clear_communities_ipc(bundle_dir, db, run_uuid)
 
                     # Bidirectional rules pass removed to avoid main-thread loading latency
                     bidi_stats = None
@@ -733,13 +598,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                     opaque_snapshots: list[FileSnapshot] = []
                     try:
                         for _abs_path, rel in indexer.get_unindexed_files():
-                            # Safe access to file snapshots using the public method or fallback
-                            if hasattr(indexer, "get_file_snapshot"):
-                                snap = indexer.get_file_snapshot(_abs_path) or indexer.get_file_snapshot(rel)
-                            elif hasattr(indexer, "_cache") and indexer._cache is not None:
-                                snap = indexer._cache.get_file_snapshot(_abs_path) or indexer._cache.get_file_snapshot(rel)
-                            else:
-                                snap = None
+                            snap = indexer.get_file_snapshot(_abs_path) or indexer.get_file_snapshot(rel)
                             if snap is not None:
                                 opaque_snapshots.append(snap)
                     except Exception as exc:
@@ -750,7 +609,7 @@ def run_build(options: BuildOptions) -> BuildResult:
 
                     ph_bsg = progress_engine.open_phase("bsg", unit="files")
                     bsg_map = BSGMap.build(graph, str(root), opaque_snapshots=opaque_snapshots)
-                    bsg_file_count = len(bsg_map._by_file)
+                    bsg_file_count = len(bsg_map.by_file)
                     LOGGER.info("build_bsg_complete", files=bsg_file_count)
                     ph_bsg.close()
 
@@ -760,14 +619,16 @@ def run_build(options: BuildOptions) -> BuildResult:
                     # Flush any remaining precompiled files from the callback buffer
                     if precompiled_write_batch:
                         t_write_0 = time.monotonic()
-                        legacy_precompiled = _decode_precompiled_batch(precompiled_write_batch)
+                        legacy_precompiled = decode_precompiled_batch(precompiled_write_batch)
                         db.insert_file_artifacts_batch(run_internal_id, legacy_precompiled, store=store, entity_ids_global=all_entity_ids)
                         t_batch_write_ms += (time.monotonic() - t_write_0) * 1000
                         precompiled_write_batch.clear()
                         precompiled_current_batch_bytes = 0
 
                     # Check if indexer has precompiled content hashes (from optimized worker)
-                    precompiled_hashes_abs = getattr(indexer, "_precompiled_hashes", {})
+                    precompiled_hashes_abs = (
+                        indexer.get_precompiled_hashes() if indexer is not None else {}
+                    )
                     precompiled_blobs = {}
                     root_str = str(root)
 
@@ -777,13 +638,13 @@ def run_build(options: BuildOptions) -> BuildResult:
 
                     # Identify all indexed and graph files
                     indexed_rels = []
-                    if indexer is not None and getattr(indexer, "_indexed_files", None) is not None:
-                        for file_path in indexer._indexed_files:
+                    if indexer is not None:
+                        for file_path in indexer.get_indexed_files():
                             rel = file_path[len(root_str)+1:] if file_path.startswith(root_str) else file_path
                             indexed_rels.append(rel)
                     indexed_rels.sort()
 
-                    all_file_paths = set(bsg_map._by_file.keys()) | set(indexed_rels) | set(precompiled_blobs.keys())
+                    all_file_paths = set(bsg_map.by_file.keys()) | set(indexed_rels) | set(precompiled_blobs.keys())
                     legacy_files = all_file_paths - set(precompiled_blobs.keys())
                     # store_files: all files that need Arrow scratch accumulation (includes precompiled)
                     store_files = all_file_paths
@@ -969,7 +830,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                                 continue
                             t_prep_0 = time.monotonic()
                             # Fallback: build from graph entities (legacy path)
-                            file_entities = bsg_map._by_file.get(file_rel)
+                            file_entities = bsg_map.by_file.get(file_rel)
                             if not file_entities:
                                 file_entities = entities_by_file.get(file_rel, [])
 
@@ -1071,7 +932,7 @@ def run_build(options: BuildOptions) -> BuildResult:
 
                     # --- Accumulate precompiled-path files into BSG Arrow store ---
                     if precompiled_blobs and store_files:
-                        from batho.modules.storage.arrow_bundle.helpers import _accumulate_scratch_rows
+                        from batho.modules.storage.arrow_bundle.helpers import accumulate_scratch_rows
                         for file_rel in sorted(precompiled_blobs):
                             avd = {"entities": [
                                 {
@@ -1086,7 +947,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                                 for e in entities_by_file.get(file_rel, [])
                             ]}
                             rds = rels_by_source_file.get(file_rel, [])
-                            _accumulate_scratch_rows(
+                            accumulate_scratch_rows(
                                 store=store,
                                 run_internal_id=run_internal_id,
                                 file_path=file_rel,
@@ -1148,15 +1009,15 @@ def run_build(options: BuildOptions) -> BuildResult:
                     # --- Finalize Run Artifacts ---
                     store.finalize()
                     ph_persist.close()
-                    metrics = _compute_run_metrics(store, db, root)
+                    metrics = compute_run_metrics(store, db, root)
                     bsg_build_stats = getattr(indexer, "build_stats", {})
                     telemetry = {
                         "duration_ms": elapsed_ms,
                         "batch_prep_ms": t_batch_prep_ms,
                         "batch_write_ms": t_batch_write_ms,
                         "files_indexed": bsg_file_count,
-                        "entity_count": entity_count,
-                        "rel_count": rel_count,
+                        "entity_count": metrics["context_overview"]["total_entities"],
+                        "rel_count": metrics["context_overview"]["total_relationships"],
                         "git_commit": git_commit,
                         "git_branch": git_branch,
                         # T22: plugin-host provenance (spec §6.5) — additive
@@ -1286,14 +1147,14 @@ def run_build(options: BuildOptions) -> BuildResult:
                     # communities" view.
                     if communities_stale:
                         _enrich["community_review"] = (
-                            _stale_community_review_payload(db, root)
+                            stale_community_review_payload(db, root)
                         )
 
                     # Persisted as a run artifact so `plugins apply` (which
                     # runs no hook plugins itself) can re-render the same
                     # Plugins section instead of silently dropping it.
                     _plugin_report = (
-                        _plugin_report_payload(plugin_host, telemetry)
+                        plugin_report_payload(plugin_host, telemetry)
                         if plugin_host is not None
                         else None
                     )
@@ -1323,7 +1184,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                     )
                     # Spec-03 §9: `.batho/agent/{decisions,plugins}/` exists
                     # after any build — best-effort, never fails the run.
-                    _ensure_agent_layout_best_effort(root)
+                    ensure_agent_layout_best_effort(root)
                     LOGGER.info(
                         "build_complete",
                         run_id=run_id,
@@ -1380,22 +1241,15 @@ def run_build(options: BuildOptions) -> BuildResult:
             warnings=[f"Build failed: {exc}"],
         )
 
-def _compute_run_metrics(store: Any, db: Any, root: Path) -> dict:
-    """Compute run metrics from the Arrow scratch store (replaces 8 SQL queries)."""
-    from batho.modules.storage.arrow_store.metrics import compute_run_metrics
-    return compute_run_metrics(store, db, root)
-
-
-
 def _build_file_tracking(graph: Any, root: Path, indexer: Any = None, *, run_id: str = "") -> list[dict[str, Any]]:
     """Build file tracking records from the indexed graph."""
     seen: set[str] = set()
     records: list[dict[str, Any]] = []
 
-    # Map absolute paths in indexer._precompiled_hashes to relative keys
+    # Map absolute paths in the indexer's precompiled hashes to relative keys
     precompiled_hashes: dict[str, str] = {}
     if indexer is not None:
-        precompiled_hashes_abs = getattr(indexer, "_precompiled_hashes", {})
+        precompiled_hashes_abs = indexer.get_precompiled_hashes()
         for abs_path, content_hash in sorted(precompiled_hashes_abs.items()):
             try:
                 rel = Path(abs_path).relative_to(root).as_posix()
@@ -1403,8 +1257,8 @@ def _build_file_tracking(graph: Any, root: Path, indexer: Any = None, *, run_id:
                 rel = abs_path
             precompiled_hashes[rel] = content_hash
 
-    if indexer is not None and getattr(indexer, "_indexed_files", None) is not None:
-        for file_path in indexer._indexed_files:
+    if indexer is not None:
+        for file_path in indexer.get_indexed_files():
             if not file_path:
                 continue
             try:
@@ -1509,7 +1363,7 @@ def _build_file_tracking(graph: Any, root: Path, indexer: Any = None, *, run_id:
                 encoding = "utf-8"
                 try:
                     content = full_path.read_bytes()
-                    if _is_binary(content):
+                    if is_binary(content):
                         encoding = "binary"
                 except Exception:
                     pass  # Default to utf-8 if read fails

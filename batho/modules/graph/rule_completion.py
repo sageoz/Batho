@@ -60,7 +60,7 @@ def run_rule_completion_pass(
             rule_referenced_metadata_keys,
         )
         from batho.modules.storage.arrow_bundle.writer import (
-            _STUB_POSTPASS_META_KEYS,
+            STUB_POSTPASS_META_KEYS,
         )
 
         # Rules whose match outcome can change when resolution finalizes —
@@ -68,7 +68,7 @@ def run_rule_completion_pass(
         postpass_rules = [
             r for r in all_rules
             if not r.bidirectional
-            and (rule_referenced_metadata_keys(r) & _STUB_POSTPASS_META_KEYS)
+            and (rule_referenced_metadata_keys(r) & STUB_POSTPASS_META_KEYS)
         ]
 
         synth_by_file: dict[str, list] = defaultdict(list)

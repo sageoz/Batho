@@ -5390,8 +5390,8 @@ def register_tools(
                 ]
             else:  # noise_paths — patterns built from the engine's own definition
                 try:
-                    from batho.modules.enrich.gap_report import _noise_sets
-                    markers, suffixes = _noise_sets()
+                    from batho.modules.enrich.gap_report import noise_sets
+                    markers, suffixes = noise_sets()
                 except Exception:
                     markers, suffixes = (), ()
                 noise_pats = [f"*{m}*" if m.endswith("/") else f"*{m}" for m in markers]
@@ -5653,8 +5653,8 @@ def register_tools(
                 break
         drift_k = int((refinement_cfg.get("stall") or {}).get("drift_k", 3))
 
-        from batho.orchestrator.refine_loop import _scan_plugin_hashes
-        plugin_hashes = _scan_plugin_hashes(Path(root))
+        from batho.orchestrator.refine_loop import scan_plugin_hashes
+        plugin_hashes = scan_plugin_hashes(Path(root))
 
         best = None
         scored = [
@@ -5723,8 +5723,8 @@ def register_tools(
         # source the gap report uses (the noise-paths pack via the host).
         if any(g.get("gap") == "noise_path_entities_not_quarantined" for g in gaps_list):
             try:
-                from batho.modules.enrich.gap_report import _noise_sets
-                markers, suffixes = _noise_sets()
+                from batho.modules.enrich.gap_report import noise_sets
+                markers, suffixes = noise_sets()
                 for g in gaps_list:
                     if g.get("gap") == "noise_path_entities_not_quarantined":
                         g["noise_path_definition"] = {
@@ -5789,9 +5789,9 @@ def register_tools(
         rules_sorted = sorted(rules, key=lambda r: (str(r.get("plugin", "")), str(r.get("rule", ""))))
         plugin_states: dict[str, str] = {}
         try:
-            from batho_plugin.rule_engine import _plugin_file_state
+            from batho.orchestrator.plugin_service import plugin_file_state
             for p in plugin_files(root):
-                plugin_states[p.name] = _plugin_file_state(p)
+                plugin_states[p.name] = plugin_file_state(p)
         except Exception as exc:
             LOGGER.warning("refine_report_plugin_states_unavailable", error_type=type(exc).__name__)
             plugin_states = {}
@@ -6008,9 +6008,9 @@ def register_tools(
         )
 
         states_before: dict[str, str] = {}
-        from batho_plugin.rule_engine import _plugin_file_state
+        from batho.orchestrator.plugin_service import plugin_file_state
         for p in plugin_files(root):
-            states_before[p.name] = _plugin_file_state(p)
+            states_before[p.name] = plugin_file_state(p)
 
         result = run_refine_trial(
             RefineLoopOptions(
@@ -6029,7 +6029,7 @@ def register_tools(
 
         states_after: dict[str, str] = {}
         for p in plugin_files(root):
-            states_after[p.name] = _plugin_file_state(p)
+            states_after[p.name] = plugin_file_state(p)
         flipped_files = sorted(
             name for name, state in states_after.items()
             if state == "discarded" and states_before.get(name) != "discarded"
@@ -6141,313 +6141,104 @@ def register_tools(
                     hint="Pass a path under <repo>/.batho/agent/decisions/ (for example, decisions.json) or omit decisions_path to use the default.",
                 )
 
-        validation_report: dict[str, Any] = {
-            "validated_files": 0, "passed": True, "errors": [], "warnings": [],
-        }
-        plugins_report: dict[str, Any] = {"applied": False}
-        communities_report: dict[str, Any] = {"applied": False}
+        from batho.orchestrator.refine_apply import (
+            RefineApplyOptions,
+            run_refine_apply,
+        )
 
-        # ---- Stage 0: auto-validation (fail-closed) -----------------------
-        if not skip_plugins:
-            from batho.cli.plugins import (
-                _default_plugins_dir,
-                _plugin_files_in_dir,
+        apply_result = run_refine_apply(
+            RefineApplyOptions(
+                root=root,
+                dry_run=dry_run,
+                skip_plugins=skip_plugins,
+                skip_communities=skip_communities,
+                selectivity=selectivity,
+                decisions_path=confined_decisions_path,
+                source=source,
+                model=model,
+                reader=reader,
             )
-            from batho.modules.enrich.plugin_validation import (
-                validate_plugin_paths,
-                validate_result_ok,
-            )
-            plugin_dir = _default_plugins_dir(root)
-            targets = _plugin_files_in_dir(plugin_dir) if plugin_dir.is_dir() else []
-            results: list[dict[str, Any]] = validate_plugin_paths(
-                targets,
-                root,
-                selectivity_pct=float(selectivity) if selectivity else 10.0,
-                sample_size=2000,
-            )
-            all_ok = all(validate_result_ok(r) for r in results)
-            file_errors = []
-            for r in results:
-                if validate_result_ok(r):
-                    continue
-                errs = [str(e) for e in (r.get("errors") or [])]
-                # Fixture-gate failures live in gate.rules[].verdict/reasons,
-                # not in errors — without this the failure text names the
-                # file with zero bullets (the 3rd-run report).
-                gate = r.get("gate") or {}
-                for gr in (gate.get("rules") or []):
-                    if gr.get("verdict") == "error":
-                        reasons = "; ".join(gr.get("reasons") or []) or "failed"
-                        errs.append(f"fixture gate — {gr.get('rule')}: {reasons}")
-                if not errs:
-                    errs.append("validation failed (no detail reported — see structured_content.validation)")
-                file_errors.append({"file": r.get("plugin_file", ""), "errors": errs})
-            file_warnings = [
-                {"file": r.get("plugin_file", ""), "warnings": r.get("warnings") or []}
-                for r in results if r.get("warnings")
-            ]
-            # Fixture-gate warn verdicts (e.g. zero sampled hits) surface as
-            # warnings — they never abort the apply.
-            for r in results:
-                gate = r.get("gate") or {}
-                gate_warns = [
-                    f"{gr.get('rule')}: {('; '.join(gr.get('reasons') or [])) or 'zero sampled hits'}"
-                    for gr in (gate.get("rules") or []) if gr.get("verdict") == "warn"
-                ]
-                if gate_warns:
-                    file_warnings.append({"file": r.get("plugin_file", ""), "warnings": gate_warns})
-            validation_report = {
-                "validated_files": len(results),
-                "passed": all_ok,
-                "errors": file_errors,
-                "warnings": file_warnings,
-            }
-            def _render_validation_failure(file_errors: list[dict[str, Any]]) -> str:
-                """Task 17: the failure TEXT names every file and error — the
-                per-file report already lives in structured_content.validation;
-                agents read text first (the 2nd-run CLI-fallback lesson)."""
-                lines = [f"Error: plugin validation failed — apply aborted "
-                         f"({len(file_errors)} file(s) with errors).", ""]
-                budget = 36  # text lines for the report body
-                for fe in sorted(file_errors, key=lambda x: str(x.get("file", ""))):
-                    fname = Path(str(fe.get("file", ""))).name or "(unknown file)"
-                    errs = [str(e) for e in (fe.get("errors") or [])]
-                    lines.append(f"{fname}:")
-                    shown, rest = errs[:max(0, budget)], errs[max(0, budget):]
-                    for e in shown:
-                        lines.append(f"  - {e}")
-                    budget -= len(shown)
-                    if rest:
-                        lines.append(f"  (+{len(rest)} more errors — see structured_content.validation)")
-                    if budget <= 0:
-                        lines.append("(further files truncated — see structured_content.validation)")
-                        break
-                    lines.append("")
-                lines.append("Hint: fix the named files; refine_apply(dry_run=True) "
-                             "re-checks without writing.")
-                return "\n".join(lines)
+        )
+        validation_report = apply_result.validation_report
+        plugins_report = apply_result.plugins_report
+        communities_report = apply_result.communities_report
 
-            if not all_ok:
-                structured = {
-                    "validation": validation_report,
-                    "plugins": plugins_report,
-                    "communities": communities_report,
-                    "dry_run": dry_run,
-                    "meta": {"repo": repo_name, "resolved_via": resolved_via, "aborted": "validation_failed"},
-                }
-                return ToolResult(
-                    content=[TextContent(type="text", text=_render_validation_failure(file_errors))],
-                    structured_content=structured,
-                    is_error=True,
-                )
+        def _render_validation_failure(file_errors: list[dict[str, Any]]) -> str:
+            lines = [f"Error: plugin validation failed — apply aborted "
+                     f"({len(file_errors)} file(s) with errors).", ""]
+            budget = 36
+            for fe in sorted(file_errors, key=lambda x: str(x.get("file", ""))):
+                fname = Path(str(fe.get("file", ""))).name or "(unknown file)"
+                errs = [str(e) for e in (fe.get("errors") or [])]
+                lines.append(f"{fname}:")
+                shown, rest = errs[:max(0, budget)], errs[max(0, budget):]
+                for e in shown:
+                    lines.append(f"  - {e}")
+                budget -= len(shown)
+                if rest:
+                    lines.append(f"  (+{len(rest)} more errors — see structured_content.validation)")
+                if budget <= 0:
+                    lines.append("(further files truncated — see structured_content.validation)")
+                    break
+                lines.append("")
+            lines.append("Hint: fix the named files; refine_apply(dry_run=True) "
+                         "re-checks without writing.")
+            return "\n".join(lines)
 
-        # ---- Stage 1: plugins apply ---------------------------------------
-        if not skip_plugins:
-            from batho.orchestrator.plugins_apply import (
-                PluginsApplyOptions,
-                run_plugins_apply,
-            )
-            apply_result = run_plugins_apply(
-                PluginsApplyOptions(root=root, dry_run=dry_run)
-            )
-            plugins_report = {
-                "applied": apply_result.success and not dry_run,
+        if apply_result.aborted == "locked":
+            structured = {
+                "validation": validation_report,
+                "plugins": plugins_report,
+                "communities": communities_report,
                 "dry_run": dry_run,
-                "success": apply_result.success,
-                "run_uuid": apply_result.run_uuid,
-                "entities_updated": apply_result.entities_updated,
-                "rules_applied": apply_result.rules_applied,
-                "files_rewritten": apply_result.files_rewritten,
-                "errors": apply_result.errors,
-                "warnings": apply_result.warnings,
+                "meta": {
+                    "repo": repo_name,
+                    "resolved_via": resolved_via,
+                    "aborted": "locked",
+                },
             }
-            if not apply_result.success:
-                structured = {
-                    "validation": validation_report,
-                    "plugins": plugins_report,
-                    "communities": communities_report,
-                    "dry_run": dry_run,
-                    "meta": {"repo": repo_name, "resolved_via": resolved_via, "aborted": "plugins_apply_failed"},
-                }
-                return ToolResult(
-                    content=[TextContent(type="text", text=(
-                        f"Error: plugins apply failed — {apply_result.message}"
-                        + (f" | errors: {apply_result.errors}" if apply_result.errors else "")
-                    ))],
-                    structured_content=structured,
-                    is_error=True,
-                )
-            if not dry_run:
-                # Task 20 (RB-1 guard): journal the publication so the trial's
-                # candidate detection treats these files as already-published —
-                # a later trial can never bundle or flip them. The payload
-                # carries the FULL plugin-dir scan (the baseline is a
-                # whole-dict replacement: latest wins).
-                try:
-                    from batho.modules.agent_layer import APPLY_PUBLISHED_OP
-                    from batho.modules.agent_layer.journal import append_journal_entries
-                    from batho.orchestrator.refine_loop import _scan_plugin_hashes
-                    published_hashes = _scan_plugin_hashes(root)
-                    append_journal_entries(root, [{
-                        "op": APPLY_PUBLISHED_OP,
-                        "payload": {
-                            "plugin_hashes": published_hashes,
-                            "published_files": sorted(published_hashes),
-                        },
-                        "source_file": f"refine_apply ({source})",
-                        "member_digest": None,
-                        "member_ids": [],
-                    }])
-                    plugins_report["journaled"] = "apply_published"
-                except Exception as exc:
-                    # Journal-after-durable-write posture (PB-4): a failed
-                    # append is a warning — the publication itself succeeded.
-                    plugins_report["journaled"] = f"failed: {exc}"
-
-                # Task 26: answer "what is LEFT?" from the apply response —
-                # the post-apply population + per-rule hits — so the agent
-                # plans the next wave without re-profiling (run 1 re-issued
-                # one stub-population query 17x). Semantics match the gap
-                # report: domain/category coverage counts ALL entities;
-                # stubs and noise exclude quarantined.
-                try:
-                    av = reader.read_table("agent_views")
-                    quarantined_ids = _quarantined_entity_ids(av)
-                    root_str = str(root)
-                    file_by_id: dict[int, str] = {}
-                    for fpath, tr in reader.get_all_file_tracking().items():
-                        rel = fpath
-                        if rel.startswith(root_str):
-                            rel = rel[len(root_str) + 1:]
-                        file_by_id[int(tr.get("file_id", -1))] = rel
-                    try:
-                        from batho.modules.enrich.gap_report import _noise_sets
-                        noise_markers, noise_suffixes = _noise_sets()
-                    except Exception:
-                        noise_markers, noise_suffixes = (), ()
-
-                    def _is_noise_rel(rel: str | None) -> bool:
-                        r = (rel or "").replace("\\", "/")
-                        if any(m in r for m in noise_markers):
-                            return True
-                        return any(r.endswith(s) for s in noise_suffixes)
-
-                    pop = {"total_entities": av.num_rows}
-                    domain_tagged = category_tagged = 0
-                    pending = first_party = noise_unq = 0
-                    fp_prefixes = ("batho.", "self.", "db.", "..models.")
-                    for r in av.to_pylist():
-                        raw_md = r.get("metadata_json")
-                        meta: dict[str, Any] = {}
-                        if raw_md:
-                            try:
-                                meta = json.loads(raw_md)
-                            except (ValueError, TypeError):
-                                meta = {}
-                        if meta.get("bsg.domain"):
-                            domain_tagged += 1
-                        if meta.get("bsg.category"):
-                            category_tagged += 1
-                        if r["entity_id"] in quarantined_ids:
-                            continue
-                        if (str(r.get("entity_type") or "").upper() == "EXTERNAL_SYMBOL"
-                                and meta.get("stub_resolution_state") == "pending"):
-                            pending += 1
-                            nm = str(r.get("name") or "")
-                            if any(nm.startswith(p) for p in fp_prefixes):
-                                first_party += 1
-                        if _is_noise_rel(file_by_id.get(int(r.get("file_id", -1)))):
-                            noise_unq += 1
-                    pop.update({
-                        "pending_stubs": pending,
-                        "pending_stubs_first_party_looking": first_party,
-                        "missing_domain": pop["total_entities"] - domain_tagged,
-                        "missing_category": pop["total_entities"] - category_tagged,
-                        "unquarantined_noise": noise_unq,
-                    })
-                    plugins_report["population_after"] = pop
-                    hits = dict(apply_result.rule_hits or {})
-                    ordered_hits = sorted(hits.items(), key=lambda kv: (-kv[1], kv[0]))
-                    plugins_report["rule_hits"] = [
-                        {"rule_id": k, "hits": v} for k, v in ordered_hits[:50]]
-                    if len(ordered_hits) > 50:
-                        plugins_report["rule_hits_truncated"] = True
-                except Exception as exc:
-                    plugins_report["population_after_error"] = str(exc)
-
-        # ---- Stage 2: communities apply (only when decisions exist) -------
-        if not skip_communities:
-            from batho.cli.communities import run_communities_apply
-            from batho.modules.agent_layer import decisions_dir
-            from batho.modules.agent_layer.decision_fragments import collect_fragments
-            dp = (
-                confined_decisions_path
-                if confined_decisions_path is not None
-                else decisions_dir(root) / "decisions.json"
+            return ToolResult(
+                content=[TextContent(
+                    type="text",
+                    text=f"Error: {apply_result.error or 'repository is locked'}",
+                )],
+                structured_content=structured,
+                is_error=True,
             )
-            # Task 25: fragments alone are apply-worthy (fragment-only applies).
-            if dp.exists() or collect_fragments(root):
-                ca = run_communities_apply(
-                    root,
-                    decisions_path=dp,
-                    dry_run=dry_run,
-                    source=source,
-                    model=model,
-                )
-                status = ca.get("status")
-                communities_report = {
-                    "applied": status == "applied" and not dry_run,
-                    "dry_run": dry_run,
-                    "status": status,
-                    "decisions_path": str(dp),
-                }
-                if status == "rejected":
-                    communities_report["errors"] = ca.get("errors") or []
-                elif status in ("noop", "dry_run", "applied"):
-                    stats = ca.get("stats") or {}
-                    communities_report.update({
-                        "applied_entries": stats.get("applied", 0),
-                        "already_applied": stats.get("already_applied", 0),
-                        "skipped": stats.get("skipped", 0),
-                        "fragments_merged": ca.get("fragments_merged", 0),
-                        "fragment_counts": ca.get("fragment_counts") or {},
-                        "stale": [
-                            {"kind": o.get("kind"), "index": o.get("index"),
-                             "reason": o.get("reason", "")}
-                            for o in (stats.get("entry_outcomes") or [])
-                            if o.get("outcome") == "stale"
-                        ],
-                        "errors": [],
-                    })
-                    if status == "dry_run":
-                        communities_report["changed_rows"] = ca.get("changed_rows")
-                elif status == "invalid_decisions":
-                    communities_report["errors"] = [ca.get("error", "")]
-            else:
-                communities_report = {
-                    "applied": False,
-                    "skipped": True,
-                    "reason": "no decisions file",
-                    "decisions_path": str(dp),
-                }
+        if apply_result.aborted == "validation_failed":
+            file_errors = validation_report.get("errors") or []
+            structured = {
+                "validation": validation_report,
+                "plugins": plugins_report,
+                "communities": communities_report,
+                "dry_run": dry_run,
+                "meta": {"repo": repo_name, "resolved_via": resolved_via, "aborted": "validation_failed"},
+            }
+            return ToolResult(
+                content=[TextContent(type="text", text=_render_validation_failure(file_errors))],
+                structured_content=structured,
+                is_error=True,
+            )
+        if apply_result.aborted == "plugins_apply_failed":
+            structured = {
+                "validation": validation_report,
+                "plugins": plugins_report,
+                "communities": communities_report,
+                "dry_run": dry_run,
+                "meta": {"repo": repo_name, "resolved_via": resolved_via, "aborted": "plugins_apply_failed"},
+            }
+            return ToolResult(
+                content=[TextContent(type="text", text=(
+                    f"Error: plugins apply failed — {apply_result.error or ''}"
+                    + (f" | errors: {plugins_report.get('errors')}" if plugins_report.get("errors") else "")
+                ))],
+                structured_content=structured,
+                is_error=True,
+            )
 
         # ---- Result --------------------------------------------------------
-        runs = reader.get_all_runs()
-        bundle_hash = None
-        if runs:
-            cr_row = reader.get_run_artifacts(runs[-1].get("run_uuid") or "") or {}
-            try:
-                cr_raw = cr_row.get("community_review_json")
-                cr = json.loads(cr_raw) if cr_raw else None
-            except (ValueError, TypeError):
-                cr = None
-            bundle_hash = (cr or {}).get("bundle_hash")
-
-        communities_failed = (
-            not skip_communities
-            and not dry_run
-            and communities_report.get("status") not in (None, "applied", "noop")
-        )
+        bundle_hash = apply_result.bundle_hash
+        communities_failed = apply_result.communities_failed
         structured = {
             "validation": validation_report,
             "plugins": plugins_report,

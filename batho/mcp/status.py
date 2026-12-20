@@ -356,8 +356,8 @@ def file_paths_by_id(reader: Any, root: str | Path | None) -> dict[int, str]:
 
 def _noise_matchers() -> tuple[tuple[str, ...], tuple[str, ...]]:
     try:
-        from batho.modules.enrich.gap_report import _noise_sets
-        markers, suffixes = _noise_sets()
+        from batho.modules.enrich.gap_report import noise_sets
+        markers, suffixes = noise_sets()
         return tuple(sorted(markers)), tuple(sorted(suffixes))
     except Exception as exc:
         LOGGER.debug("status_noise_sets_unavailable", error=str(exc))

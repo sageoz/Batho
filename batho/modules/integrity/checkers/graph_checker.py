@@ -20,7 +20,7 @@ class GraphSyncChecker:
     def _check_arrow_entity_sync(self, store: Any, read_ipc: Any) -> list[Issue]:
         """Deep check: compare BSG scratch-store entities against bundle agent_view rows."""
         issues = []
-        from batho.modules.storage.arrow_bundle.helpers import _expand_graph_payload
+        from batho.modules.storage.arrow_bundle.helpers import expand_graph_payload
 
         if not store.entities_path.exists():
             return issues

@@ -2,7 +2,3 @@
 # Format:
 #   source_file | target_module | imported_name | FINDING-ID[, FINDING-ID...]
 # Shrinking allowlist: fails on new violations and on stale entries.
-
-batho/mcp/tools.py | batho.cli.plugins | _default_plugins_dir | ARCH-CLI-002, ARCH-MCP-015
-batho/mcp/tools.py | batho.cli.plugins | _plugin_files_in_dir | ARCH-CLI-002, ARCH-MCP-015
-batho/mcp/tools.py | batho.cli.communities | run_communities_apply | ARCH-CLI-002, ARCH-MCP-015

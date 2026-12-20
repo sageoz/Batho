@@ -78,9 +78,9 @@ def collect_enrich_artifacts(
 
     if preloaded is None:
         try:
-            from batho.orchestrator.plugins_apply import _load_graph_from_artifact
+            from batho.orchestrator.shared import load_graph_from_artifact
 
-            preloaded = _load_graph_from_artifact(
+            preloaded = load_graph_from_artifact(
                 db, run_internal_id, root, include_storage=False
             )
         except Exception as exc:
@@ -122,14 +122,14 @@ def collect_enrich_artifacts(
         LOGGER.warning("community_review_failed", error=str(exc))
     refinement_score = None
     try:
-        from batho.core.config.loader import get_config_cached
+        from batho.core.config.loader import get_config_for_root
         from batho.modules.enrich.scoring import build_val_bpb
 
         refinement_score = build_val_bpb(
             profile,
             score,
             community,
-            get_config_cached().get("refinement_loop"),
+            get_config_for_root(root).get("refinement_loop"),
         )
     except Exception as exc:
         LOGGER.warning("refinement_score_failed", error=str(exc))

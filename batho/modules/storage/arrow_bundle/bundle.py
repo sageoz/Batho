@@ -37,7 +37,7 @@ from .paths import batho_lock_path, resolve_bundle_dir
 from .reader import BathoBundleReader
 from .writer import BathoBundleWriter, write_simple_ipc, read_ipc_table
 from .helpers import (
-    _accumulate_scratch_rows,
+    accumulate_scratch_rows,
 )
 
 LOGGER = get_logger(__name__, component="arrow_bundle")
@@ -450,6 +450,26 @@ class BathoBundle:
     def get_run(self, run_uuid: str) -> dict[str, Any] | None:
         return self._reader.get_run(run_uuid)
 
+    def list_runs(self) -> list[dict[str, Any]]:
+        return self._reader.get_all_runs()
+
+    def read_table(self, logical_name: str) -> pa.Table:
+        return self._reader.read_table(logical_name)
+
+    def active_table_path(self, logical_name: str) -> Path | None:
+        return self._manager.active_path(logical_name)
+
+    def invalidate_reader(self, logical_name: str | None = None) -> None:
+        self._reader.invalidate(logical_name)
+
+    def writer_for(self, run_internal_id: int) -> BathoBundleWriter:
+        with self._lock:
+            writer = self._writers.get(run_internal_id)
+            if writer is None:
+                writer = BathoBundleWriter(self._artifact_dir, run_internal_id)
+                self._writers[run_internal_id] = writer
+            return writer
+
     def delete_run(self, run_uuid: str) -> None:
         with self._lock:
             table = read_ipc_table(self._active_or_empty("runs"))
@@ -761,7 +781,7 @@ class BathoBundle:
                 )
 
                 if store is not None:
-                    _accumulate_scratch_rows(
+                    accumulate_scratch_rows(
                         store=store,
                         run_internal_id=run_internal_id,
                         file_path=file_path,

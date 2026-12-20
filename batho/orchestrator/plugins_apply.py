@@ -14,11 +14,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from batho.core.config import get_config_for_root, set_active_root
+from batho.core.config import get_config_for_root
 from batho.modules.storage.arrow_bundle.writer import (
-    _AGENT_METADATA_EXTRA_KEYS,
-    _STUB_POSTPASS_META_KEYS,
+    AGENT_METADATA_EXTRA_KEYS,
+    STUB_POSTPASS_META_KEYS,
 )
+from batho.orchestrator.shared import (
+    clear_communities_ipc,
+    ensure_agent_layout_best_effort,
+    load_graph_from_artifact,
+    stale_community_review_payload,
+)
+from batho.utils.file_io import InterProcessLock
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="orchestrator.plugins_apply")
@@ -48,98 +55,8 @@ class PluginsApplyResult:
     warnings: list[str] = field(default_factory=list)
 
 
-def _load_graph_from_artifact(
-    db: Any,
-    run_internal_id: int,
-    root: Path,
-    include_storage: bool = True,
-) -> tuple[Any, dict[str, dict[str, Any]], dict[str, Any], dict[str, str]]:
-    """Rebuild the in-memory graph + per-file bookkeeping from run artifacts.
+_PERSISTED_MATCHER_META_KEYS = AGENT_METADATA_EXTRA_KEYS
 
-    Returns (graph, file_views, tracking, eid_to_relfile) where file_views maps
-    repo-relative path -> {"entities": [Entity], "rels": [dict]} and
-    eid_to_relfile maps entity_id -> repo-relative file path.
-
-    ``include_storage=False`` skips raw_content/raw_bytes — use it for
-    read-only consumers (gap profile, score, fixture gate) to avoid
-    materializing every file's contents.
-    """
-    from batho.core.schemas import Entity, Relationship
-    from batho.modules.graph.builder.codegraph import InMemoryGraph
-
-    artifacts = db.get_file_artifacts(run_internal_id, include_storage=include_storage)
-    tracking = db.get_all_file_tracking()
-
-    entities_by_id: dict[str, Entity] = {}
-    file_views: dict[str, dict[str, Any]] = {}
-    eid_to_relfile: dict[str, str] = {}
-    all_rels: list[Relationship] = []
-
-    for artifact in artifacts:
-        file_path = artifact["file_path"]
-        abs_fp = str((root / file_path).resolve())
-        g = artifact.get("graph") or {}
-        ents: list[Entity] = []
-        for e in g.get("entities") or []:
-            e["file"] = abs_fp
-            if e.get("leading_whitespace") is None:
-                e["leading_whitespace"] = ""
-            if e.get("trailing_whitespace") is None:
-                e["trailing_whitespace"] = ""
-            try:
-                ent = Entity.from_dict(e)
-            except Exception as exc:
-                LOGGER.debug(
-                    "plugins_apply_entity_restore_skipped",
-                    file=abs_fp,
-                    error=str(exc),
-                )
-                continue
-            entities_by_id[ent.id] = ent
-            eid_to_relfile[ent.id] = file_path
-            ents.append(ent)
-
-        file_rels: list[dict] = []
-        for r in g.get("relationships") or []:
-            file_rels.append(r)
-            try:
-                all_rels.append(Relationship.from_dict(r))
-            except Exception as exc:
-                LOGGER.debug(
-                    "plugins_apply_relationship_restore_skipped",
-                    file=abs_fp,
-                    error=str(exc),
-                )
-                continue
-
-        file_views[file_path] = {"entities": ents, "rels": file_rels}
-
-    graph = InMemoryGraph(entities=entities_by_id, relationships=all_rels)
-    return graph, file_views, tracking, eid_to_relfile
-
-
-# Extraction-metadata keys persisted in agent_views alongside bsg.* —
-# single-sourced from the writer projection. Rule matchers/when-clauses
-# referencing any other non-bsg key silently miss post-roundtrip.
-_PERSISTED_MATCHER_META_KEYS = _AGENT_METADATA_EXTRA_KEYS
-
-# _STUB_POSTPASS_META_KEYS: post-pass stub-resolution keys are persisted on
-# stub entity rows at writer finalize (_apply_stub_entity_meta) — they DO
-# round-trip for the stub entities rules target, so the ENR-05 warning must
-# not flag them. The genuine build/apply divergence for these keys runs the
-# other way: extraction workers evaluate before the resolution pass, so only
-# post-resolution evaluation (completion pass or `plugins apply`) can match
-# final states like "pruned". Constant single-sourced from writer.py.
-
-# Rule-owned metadata is re-derived wholesale on every apply; stripping it
-# first keeps `plugins apply` subtractive — removing/renaming a rule removes
-# its stamps. `bsg.index_id` is the extraction run nonce, not rule-owned.
-# T21: `bsg.language` is hook-stamped at the AST stage (E2, spec §6.2) —
-# `plugins apply` cannot re-derive it without an AST, so it is preserved
-# alongside the nonce. `bsg.hooks` is hook-owned provenance for the same
-# reason: apply never re-runs hooks, so stripping it would lose the record
-# while the hook-derived bare keys it describes (access_type, rationale_kind,
-# marker_comment, line_scan_fallback) survive untouched by this strip.
 _RULE_OWNED_META_KEEP = frozenset(
     {"bsg.index_id", "bsg.language", "bsg.hooks"}
 )
@@ -247,7 +164,7 @@ def _unpersisted_metadata_keys(rules: list[Any]) -> dict[str, list[str]]:
             k for k in rule_referenced_metadata_keys(rule)
             if not str(k).startswith("bsg.")
             and k not in _PERSISTED_MATCHER_META_KEYS
-            and k not in _STUB_POSTPASS_META_KEYS
+            and k not in STUB_POSTPASS_META_KEYS
         }
         if keys:
             out[getattr(rule, "name", "?")] = sorted(keys)
@@ -309,7 +226,6 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
         return PluginsApplyResult(
             success=False, message=f"Repository root does not exist: {root}"
         )
-    set_active_root(root)
 
     from batho_plugin.rule_engine import (
         apply_rule_plugins,
@@ -346,7 +262,7 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
         )
 
     base_run_internal_id = run_internal_id
-    graph, file_views, tracking, eid_to_relfile = _load_graph_from_artifact(
+    graph, file_views, tracking, eid_to_relfile = load_graph_from_artifact(
         db, run_internal_id, root
     )
     if not graph.entities:
@@ -457,7 +373,7 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
     if options.dry_run:
         if (
             community_structure_changed
-            and db._manager.active_path("communities") is not None
+            and db.active_table_path("communities") is not None
         ):
             result.warnings.append(
                 "community detection inputs would change; communities.ipc would "
@@ -520,7 +436,7 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
                     read_ipc_table,
                 )
 
-                active_comm_path = db._manager.active_path("communities")
+                active_comm_path = db.active_table_path("communities")
                 should_refresh = (
                     community_structure_changed or active_comm_path is None
                 )
@@ -582,7 +498,7 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
                 # Keep the old generation (label carry-forward on transient
                 # failure) but name the staleness — the review bundle must
                 # not present those rows as fresh.
-                stale_comm_path = db._manager.active_path("communities")
+                stale_comm_path = db.active_table_path("communities")
                 communities_stale = stale_comm_path is not None
                 if communities_stale:
                     LOGGER.warning(
@@ -594,9 +510,7 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
             # Detection disabled: clear rows from an earlier
             # detection-enabled run so downstream observes the true
             # zero-community state (same contract as build/patch).
-            from batho.orchestrator.build import _clear_communities_ipc
-
-            _clear_communities_ipc(db.artifact_dir, db, new_run_uuid)
+            clear_communities_ipc(db.artifact_dir, db, new_run_uuid)
 
         from batho.modules.enrich import (
             collect_enrich_artifacts,
@@ -619,9 +533,7 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
         # fresh review stats — rewrite the bundle as zero-state so
         # consumers see the honest "no current communities" view.
         if communities_stale:
-            from batho.orchestrator.build import _stale_community_review_payload
-
-            _enrich["community_review"] = _stale_community_review_payload(db, root)
+            _enrich["community_review"] = stale_community_review_payload(db, root)
         _base_artifacts = db.get_run_artifacts(base_run_internal_id) or {}
         base_overview = _base_artifacts.get("context_overview") or None
         # plugins apply runs no hook plugins — reuse the base run's persisted
@@ -658,9 +570,7 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
         )
         # Spec-03 §9: `.batho/agent/{decisions,plugins}/` exists after any
         # apply — best-effort, never fails the run.
-        from batho.orchestrator.build import _ensure_agent_layout_best_effort
-
-        _ensure_agent_layout_best_effort(root)
+        ensure_agent_layout_best_effort(root)
 
         # Journal-after-durable-write (val_bpb spec PL-3): the applier
         # audits what it applied — one `plugin_apply` entry per apply, with
@@ -694,8 +604,54 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
         except Exception as exc:
             LOGGER.warning("journal_append_failed", error=str(exc))
 
-    # --- Write back only touched files, through the patch-merge path ---
-    if not changed_files:
+    from batho.modules.storage.arrow_bundle.paths import batho_lock_path
+
+    lock_path = batho_lock_path(root)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock = InterProcessLock(lock_path)
+    try:
+        lock.__enter__()
+    except RuntimeError as exc:
+        LOGGER.warning("plugins_apply_lock_contended", error=str(exc))
+        result.success = False
+        result.message = str(exc)
+        result.errors = [str(exc)]
+        return result
+
+    new_run_uuid: str | None = None
+    created_run_uuid: str | None = None
+    try:
+        # --- Write back only touched files, through the patch-merge path ---
+        if not changed_files:
+            new_run_uuid = f"plugins_apply_{uuid.uuid4().hex[:12]}"
+            git_commit = git_branch = None
+            if is_git_repo(root):
+                git_commit = get_head_commit(root)
+                git_branch = get_current_branch(root)
+            new_internal_id = db.create_run(
+                new_run_uuid, root_path=str(root),
+                git_commit=git_commit, git_branch=git_branch,
+            )
+            created_run_uuid = new_run_uuid
+            db.complete_run(
+                new_run_uuid,
+                is_patch=True,
+                entity_count=len(graph.entities),
+                rel_count=len(graph.relationships),
+                file_count=len(tracking),
+                counts_from_views=True,
+            )
+            _finalize_apply_run(
+                new_run_uuid,
+                new_internal_id,
+                file_count=len(tracking),
+                entity_count=len(graph.entities),
+                rel_count=len(graph.relationships),
+            )
+            result.run_uuid = new_run_uuid
+            result.message = "no entities changed — artifact already enriched"
+            return result
+
         new_run_uuid = f"plugins_apply_{uuid.uuid4().hex[:12]}"
         git_commit = git_branch = None
         if is_git_repo(root):
@@ -705,6 +661,51 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
             new_run_uuid, root_path=str(root),
             git_commit=git_commit, git_branch=git_branch,
         )
+        created_run_uuid = new_run_uuid
+        writer = db.writer_for(new_internal_id)
+
+        # Mark touched files as belonging to this run — the patch-merge replaces
+        # base view rows only for files whose tracking.last_run_uuid == run_uuid.
+        db.upsert_file_tracking([
+            {**(tracking.get(rel_path) or {}),
+             "file_path": rel_path,
+             # upsert maps `last_run_id` -> the stored `last_run_uuid` column
+             "last_run_id": new_run_uuid}
+            for rel_path in sorted(changed_files)
+            if (tracking.get(rel_path) or {}).get("file_id") is not None
+        ])
+
+        files_written = 0
+        for rel_path in sorted(changed_files):
+            tr = tracking.get(rel_path) or {}
+            file_id = tr.get("file_id")
+            if file_id is None:
+                LOGGER.warning("plugins_apply_missing_file_id", file=rel_path)
+                continue
+            view = file_views.get(rel_path) or {}
+            file_ents = [
+                graph.entities[e.id] for e in view.get("entities", [])
+                if e.id in graph.entities
+            ]
+            if not file_ents:
+                continue
+            file_eids = {e.id for e in file_ents}
+            rels_out = [
+                r.to_dict() for r in graph.relationships
+                if r.source_id in file_eids
+            ]
+            writer.write_file_artifact(
+                file_id,
+                agent={"entities": [
+                    {**e.to_dict(view="agent"), "content_hash": e.content_hash}
+                    for e in file_ents
+                ]},
+                storage={"entities": [e.to_dict(view="storage") for e in file_ents]},
+                rels=rels_out,
+                content_hash=tr.get("content_hash", ""),
+            )
+            files_written += 1
+
         db.complete_run(
             new_run_uuid,
             is_patch=True,
@@ -721,78 +722,16 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
             rel_count=len(graph.relationships),
         )
         result.run_uuid = new_run_uuid
-        result.message = "no entities changed — artifact already enriched"
+        result.files_rewritten = files_written
+        result.message = f"enriched {files_written} file(s), {len(changed_eids)} entit(y/ies)"
         return result
-
-    new_run_uuid = f"plugins_apply_{uuid.uuid4().hex[:12]}"
-    git_commit = git_branch = None
-    if is_git_repo(root):
-        git_commit = get_head_commit(root)
-        git_branch = get_current_branch(root)
-    new_internal_id = db.create_run(
-        new_run_uuid, root_path=str(root),
-        git_commit=git_commit, git_branch=git_branch,
-    )
-    writer = db._writers[new_internal_id]
-
-    # Mark touched files as belonging to this run — the patch-merge replaces
-    # base view rows only for files whose tracking.last_run_uuid == run_uuid.
-    db.upsert_file_tracking([
-        {**(tracking.get(rel_path) or {}),
-         "file_path": rel_path,
-         # upsert maps `last_run_id` -> the stored `last_run_uuid` column
-         "last_run_id": new_run_uuid}
-        for rel_path in sorted(changed_files)
-        if (tracking.get(rel_path) or {}).get("file_id") is not None
-    ])
-
-    files_written = 0
-    for rel_path in sorted(changed_files):
-        tr = tracking.get(rel_path) or {}
-        file_id = tr.get("file_id")
-        if file_id is None:
-            LOGGER.warning("plugins_apply_missing_file_id", file=rel_path)
-            continue
-        view = file_views.get(rel_path) or {}
-        file_ents = [
-            graph.entities[e.id] for e in view.get("entities", [])
-            if e.id in graph.entities
-        ]
-        if not file_ents:
-            continue
-        file_eids = {e.id for e in file_ents}
-        rels_out = [
-            r.to_dict() for r in graph.relationships
-            if r.source_id in file_eids
-        ]
-        writer.write_file_artifact(
-            file_id,
-            agent={"entities": [
-                {**e.to_dict(view="agent"), "content_hash": e.content_hash}
-                for e in file_ents
-            ]},
-            storage={"entities": [e.to_dict(view="storage") for e in file_ents]},
-            rels=rels_out,
-            content_hash=tr.get("content_hash", ""),
-        )
-        files_written += 1
-
-    db.complete_run(
-        new_run_uuid,
-        is_patch=True,
-        entity_count=len(graph.entities),
-        rel_count=len(graph.relationships),
-        file_count=len(tracking),
-        counts_from_views=True,
-    )
-    _finalize_apply_run(
-        new_run_uuid,
-        new_internal_id,
-        file_count=len(tracking),
-        entity_count=len(graph.entities),
-        rel_count=len(graph.relationships),
-    )
-    result.run_uuid = new_run_uuid
-    result.files_rewritten = files_written
-    result.message = f"enriched {files_written} file(s), {len(changed_eids)} entit(y/ies)"
-    return result
+    except Exception as exc:
+        LOGGER.error("plugins_apply_write_failed", error=str(exc))
+        if created_run_uuid is not None:
+            try:
+                db.fail_run(created_run_uuid, error_message=str(exc))
+            except Exception as fail_exc:
+                LOGGER.warning("plugins_apply_fail_run_error", error=str(fail_exc))
+        raise
+    finally:
+        lock.__exit__(None, None, None)

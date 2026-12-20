@@ -100,6 +100,16 @@ def _is_noise_path(rel_path: str) -> bool:
     return _path_matches_noise(rel_path, markers, tuple(sorted(suffixes)))
 
 
+def noise_sets() -> tuple[frozenset[str], frozenset[str]]:
+    """Public boundary for the engine's noise-path marker/suffix sets."""
+    return _noise_sets()
+
+
+def is_noise_path(rel_path: str) -> bool:
+    """Public boundary for the engine's noise-path predicate."""
+    return _is_noise_path(rel_path)
+
+
 def _pctiles(sorted_vals: list[int], pcts=(50, 95, 99)) -> dict[str, int]:
     out = {}
     n = len(sorted_vals)
@@ -169,10 +179,10 @@ def build_gap_report(
 
     `run_internal_id`/`run_uuid` default to the latest run when omitted.
     ``preloaded`` optionally supplies ``(graph, file_views, tracking,
-    eid_to_relfile)`` from :func:`plugins_apply._load_graph_from_artifact`
+    eid_to_relfile)`` from :func:`orchestrator.shared.load_graph_from_artifact`
     so callers can share one graph load across reports.
     """
-    from batho.orchestrator.plugins_apply import _load_graph_from_artifact
+    from batho.orchestrator.shared import load_graph_from_artifact
 
     if run_uuid is None:
         run_uuid = db.get_latest_run_id()
@@ -188,7 +198,7 @@ def build_gap_report(
     if preloaded is not None:
         graph, file_views, tracking, eid_to_relfile = preloaded
     else:
-        graph, file_views, tracking, eid_to_relfile = _load_graph_from_artifact(
+        graph, file_views, tracking, eid_to_relfile = load_graph_from_artifact(
             db, run_internal_id, root, include_storage=False
         )
 

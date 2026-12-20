@@ -6,11 +6,14 @@ The MCP server reads this registry to create one BathoBundleReader per repo.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import tempfile
 import threading
+import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,12 +25,16 @@ from batho.modules.storage.arrow_bundle.paths import (
     default_mcp_registry_path,
     resolve_bundle_dir,
 )
+from batho.utils.file_io import InterProcessLock
 
 LOGGER = structlog.get_logger(__name__)
 
 DEFAULT_CONFIG_PATH = default_mcp_registry_path()
 
 REGISTRY_SCHEMA_VERSION = 4
+
+_REGISTRY_LOCK_TIMEOUT_S = 30.0
+_REGISTRY_LOCK_RETRY_S = 0.01
 
 # Sentinel for save(): "preserve the document's existing default field".
 _UNSET = object()
@@ -95,6 +102,34 @@ class RepoRegistry:
     def __init__(self, config_path: Path | None = None) -> None:
         self.config_path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
         self._lock = threading.RLock()
+        self._doc_cache: tuple[
+            tuple[int, int, int], list[RepoEntry], str | None, bool
+        ] | None = None
+
+    @contextmanager
+    def _registry_file_lock(self):
+        lock_path = Path(str(self.config_path) + ".lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + _REGISTRY_LOCK_TIMEOUT_S
+        while True:
+            lock = InterProcessLock(lock_path)
+            try:
+                lock.__enter__()
+                break
+            except RuntimeError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(_REGISTRY_LOCK_RETRY_S)
+        try:
+            yield
+        finally:
+            lock.__exit__(None, None, None)
+
+    @contextmanager
+    def _locked(self):
+        with self._lock:
+            with self._registry_file_lock():
+                yield
 
     @staticmethod
     def _clamp_debounce_ms(val: Any) -> int:
@@ -120,8 +155,21 @@ class RepoRegistry:
         The sticky default is a document-level field (v4). An unknown or
         dangling name degrades to None with a warning — never a load failure.
         """
-        if not self.config_path.exists():
+        try:
+            st = self.config_path.stat()
+        except OSError:
+            with self._lock:
+                self._doc_cache = None
             return [], None, False
+        signature = (st.st_mtime_ns, st.st_size, st.st_ino)
+        with self._lock:
+            cached = self._doc_cache
+            if cached is not None and cached[0] == signature:
+                return (
+                    [copy.deepcopy(e) for e in cached[1]],
+                    cached[2],
+                    cached[3],
+                )
         try:
             data = json.loads(self.config_path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError) as exc:
@@ -213,23 +261,39 @@ class RepoRegistry:
         if default_name is not None and default_name not in {e.name for e in entries}:
             LOGGER.warning("default_cleared", reason="unknown repo", default=default_name)
             default_name = None
+        with self._lock:
+            self._doc_cache = (
+                signature,
+                [copy.deepcopy(e) for e in entries],
+                default_name,
+                migrated,
+            )
         return entries, default_name, migrated
 
     def load(self) -> list[RepoEntry]:
-        """Load entries from the JSON config file. Returns empty list if file doesn't exist."""
-        entries, default_name, migrated = self._load_doc()
-        # Persist the migration so ids/statuses are stable across processes
-        # (MCP server, sidecar, CLI all load this file). Acquire the lock so a
-        # concurrent writer (add/update/remove) cannot interleave its own
-        # load+save between our read here and the migration save below.
-        if migrated:
-            with self._lock:
-                try:
-                    self._save_doc(entries, default_name)
-                    LOGGER.info("registry_migrated_v3", path=str(self.config_path), count=len(entries))
-                except OSError as exc:
-                    LOGGER.warning("registry_migration_save_failed", error=str(exc))
+        """Load entries from the JSON config file (read-only; never writes)."""
+        entries, _default_name, _migrated = self._load_doc()
         return entries
+
+    def migrate(self) -> bool:
+        """Persist legacy-schema normalization (ids/status/timestamps) once."""
+        with self._locked():
+            entries, default_name, migrated = self._load_doc()
+            if not migrated:
+                return False
+            try:
+                self._save_doc(entries, default_name)
+            except OSError as exc:
+                LOGGER.warning(
+                    "registry_migration_save_failed", error=str(exc)
+                )
+                raise
+            LOGGER.info(
+                "registry_migrated_v3",
+                path=str(self.config_path),
+                count=len(entries),
+            )
+            return True
 
     def _save_doc(self, entries: list[RepoEntry], default_name: str | None) -> None:
         """Write the registry document atomically. Creates parent dirs if needed."""
@@ -244,6 +308,8 @@ class RepoRegistry:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(json.dumps(data, indent=2))
             os.replace(tmp_path, str(self.config_path))
+            with self._lock:
+                self._doc_cache = None
         except Exception:
             try:
                 os.unlink(tmp_path)
@@ -258,9 +324,10 @@ class RepoRegistry:
         ``default`` field so mutators (add/update/remove) never wipe it; pass
         ``default=None`` explicitly to clear, or a name to set.
         """
-        if default is _UNSET:
-            default = self._load_doc()[1]
-        self._save_doc(entries, default)
+        with self._locked():
+            if default is _UNSET:
+                default = self._load_doc()[1]
+            self._save_doc(entries, default)
 
     def default_name(self) -> str | None:
         """The stored sticky default, validated against registered entries."""
@@ -274,7 +341,7 @@ class RepoRegistry:
         build later is legitimate; the resolution ladder re-checks
         has_artifact at every resolution.
         """
-        with self._lock:
+        with self._locked():
             entries = self.load()
             target = next((e for e in entries if e.name == name), None)
             if target is None:
@@ -327,7 +394,7 @@ class RepoRegistry:
         flush_threshold: int | None = None,
     ) -> RepoEntry:
         """Add or update a repo entry. Returns the entry."""
-        with self._lock:
+        with self._locked():
             entries = self.load()
             resolved = str(Path(path).resolve())
             clamped_debounce = self._clamp_debounce_ms(debounce_ms)
@@ -368,7 +435,7 @@ class RepoRegistry:
         """Update only the sync state and last_synced fields for a repo entry."""
         if sync_state not in self.VALID_SYNC_STATES:
             sync_state = "idle"
-        with self._lock:
+        with self._locked():
             entries = self.load()
             target_entry: RepoEntry | None = None
             for e in entries:
@@ -389,7 +456,7 @@ class RepoRegistry:
         Clears the sticky default when it pointed at the removed repo (DR-8);
         the next resolution falls through the ladder.
         """
-        with self._lock:
+        with self._locked():
             entries, default_name, _ = self._load_doc()
             filtered = [e for e in entries if e.name != name]
             if len(filtered) == len(entries):
@@ -424,7 +491,7 @@ class RepoRegistry:
         """Update the dashboard build status (and optionally last_built_at) for a repo."""
         if status not in self.VALID_STATUSES:
             status = "error"
-        with self._lock:
+        with self._locked():
             entries = self.load()
             target_entry: RepoEntry | None = None
             for e in entries:
