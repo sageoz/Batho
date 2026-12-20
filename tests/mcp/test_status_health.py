@@ -465,8 +465,8 @@ async def test_refinement_block_flags_config_and_journal(
     refinement = sc["refinement"]
     assert refinement == {
         "enabled": True,
-        "mode": "apply",
-        "unattended_enabled": True,
+        "mode": "shadow",
+        "unattended_enabled": False,
         "journal_head": 1,
     }
     assert "pending_candidates" not in refinement

@@ -613,9 +613,13 @@ def _initialize_worker(
     # (plugins.telemetry.hooks_metadata, spec §6.2 E2). Resolved once per
     # worker — config is process-frozen for a run.
     try:
-        from batho.core.config import get_config_cached
+        from batho.core.config import get_config_for_root
 
-        _plugins_cfg = get_config_cached().get("plugins", {}) or {}
+        _plugins_cfg = (
+            get_config_for_root(root_path).get("plugins", {}) or {}
+            if root_path
+            else {}
+        )
         _WORKER_HOOKS_METADATA = bool(
             (_plugins_cfg.get("telemetry") or {}).get("hooks_metadata", False)
         )
@@ -1022,9 +1026,13 @@ def extract_and_emit_parallel(
     plugin_fingerprint = ""
     if active_plugin_host is not None:
         try:
-            from batho.core.config import get_config_cached
+            from batho.core.config import get_config_for_root
 
-            plugins_cfg = get_config_cached().get("plugins", {}) or {}
+            plugins_cfg = (
+                get_config_for_root(root_path).get("plugins", {}) or {}
+                if root_path
+                else {}
+            )
             if plugins_cfg.get("fingerprint_in_cache", True):
                 from batho_plugin.fingerprint import fingerprint_from_host
 
@@ -1059,9 +1067,11 @@ def extract_and_emit_parallel(
     # hard outline cap are still indexed (definitions + references) rather
     # than dropped from the graph entirely — a partial view beats a hole.
     # `indexer.oversize_mode`: "skip" (legacy) or "outline" (default).
-    from batho.core.config import get_config_cached as _get_cfg
+    from batho.core.config import get_config_for_root as _get_cfg_for_root
 
-    _indexer_cfg = _get_cfg().get("indexer", {})
+    _indexer_cfg = (
+        _get_cfg_for_root(root_path).get("indexer", {}) if root_path else {}
+    )
     _oversize_mode = str(_indexer_cfg.get("oversize_mode", "outline")).lower()
     _oversize_cap_kb = int(_indexer_cfg.get("oversize_outline_max_kb", 4096))
 
@@ -1141,8 +1151,10 @@ def extract_and_emit_parallel(
         actual_workers = max(1, actual_workers)
 
         # Cap by available RAM using configured per-worker footprint
-        from batho.core.config import get_config_cached
-        memory_cfg = get_config_cached().get("memory", {})
+        from batho.core.config import get_config_for_root
+        memory_cfg = (
+            get_config_for_root(root_path).get("memory", {}) if root_path else {}
+        )
         max_per_worker_mb = float(memory_cfg.get("max_per_worker_mb", 150.0))
         actual_workers = cap_workers_by_ram(actual_workers, max_per_worker_mb)
         logger.info(
@@ -1230,8 +1242,12 @@ def extract_and_emit_parallel(
 
         try:
             import multiprocessing as _mp
-            from batho.core.config import get_config_cached
-            worker_log_config = dict(get_config_cached().get("logging", {}))
+            from batho.core.config import get_config_for_root
+            worker_log_config = (
+                dict(get_config_for_root(root_path).get("logging", {}))
+                if root_path
+                else {}
+            )
             worker_parsing_config = bsg_cfg.get("parsing", {})
             ctx = _mp.get_context("spawn")
             with ctx.Pool(
@@ -1264,8 +1280,12 @@ def extract_and_emit_parallel(
             # only pool-phase errors are reprocessed by the fallback loop.
             error_count = pre_pool_errors
             # Initialize the global worker variables for the current (main) process
-            from batho.core.config import get_config_cached
-            worker_log_config = dict(get_config_cached().get("logging", {}))
+            from batho.core.config import get_config_for_root
+            worker_log_config = (
+                dict(get_config_for_root(root_path).get("logging", {}))
+                if root_path
+                else {}
+            )
             worker_parsing_config = bsg_cfg.get("parsing", {})
             _initialize_worker(worker_log_config, cache_path, root_path, rules_config, ast_cache_dir, worker_parsing_config, active_plugin_host)
 
