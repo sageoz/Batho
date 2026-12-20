@@ -1,9 +1,8 @@
 """tests/determinism/test_arch_graph_010_duplicate_symbols.py — duplicate-symbol collision probes.
 
-Baseline note (ARCH-GRAPH-010): duplicate simple project symbols are stored
-last-write-wins in ScopeManager and resolved as an unambiguous 0.95
-``exact_match``; registration order selects the winner. Both probes fail on
-baseline and are marked strict-xfail until the finding is fixed.
+ARCH-GRAPH-010 regression probes: duplicate simple project symbols keep
+collision sets in ScopeManager, never resolve to an insertion-order 0.95
+exact_match winner, and resolve identically across registration orders.
 """
 
 from __future__ import annotations
@@ -23,13 +22,6 @@ from tests.determinism.support import (
 )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "ARCH-GRAPH-010: duplicate simple symbols resolve to an arbitrary "
-        "last-write-wins exact_match winner"
-    ),
-)
 def test_arch_graph_010_duplicate_symbol_not_unambiguous_exact_match(tmp_path: Path) -> None:
     repo = copy_fixture("duplicate_symbols", tmp_path / "repo")
     clear_artifact(repo)
@@ -60,13 +52,6 @@ def test_arch_graph_010_duplicate_symbol_not_unambiguous_exact_match(tmp_path: P
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "ARCH-GRAPH-010: ScopeManager.define_symbol overwrites duplicate simple "
-        "names, so resolution depends on registration order"
-    ),
-)
 def test_arch_graph_010_scope_manager_registration_order_independent() -> None:
     def _resolve(order: tuple[str, ...]) -> str | None:
         scope_manager = ScopeManager()

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import structlog.testing
 
+from batho.core.config import ConfigRootNotSetError, get_active_root, set_active_root
 from batho.modules.graph.builder.arrow_graph import ArrowGraph
 from batho.modules.graph.builder.codegraph import CodeGraphIndexer, InMemoryGraph
 from batho.orchestrator.patch import PatchOptions, run_patch
@@ -34,6 +35,13 @@ def _write_fixture_repo(root: Path) -> None:
 
 
 def _build(root: Path, backend: str):
+    try:
+        previous_root = get_active_root()
+    except ConfigRootNotSetError:
+        previous_root = None
+    # Wave 2G config reads resolve through set_active_root; keep this test
+    # isolation-clean instead of depending on leaked global state.
+    set_active_root(root)
     indexer = CodeGraphIndexer(cache_path=str(root), root=str(root))
     try:
         graph = indexer.build_graph(
@@ -45,6 +53,7 @@ def _build(root: Path, backend: str):
         return graph
     finally:
         indexer.close()
+        set_active_root(previous_root)
 
 
 def test_build_graph_backend_parity(tmp_path: Path):

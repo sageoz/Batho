@@ -132,11 +132,61 @@ class InMemoryGraph:
                 self._rels_by_endpoint[rel.source_id].append(rel)
                 self._rels_by_endpoint[rel.target_id].append(rel)
 
+    def _put_entity_locked(self, entity_id: str, entity: Entity) -> None:
+        """Store an entity under entity_id, maintaining file/type indexes."""
+        old = self.entities.get(entity_id)
+        if old is not None:
+            if old.file != entity.file:
+                self._by_file[old.file].discard(entity_id)
+            if old.type != entity.type:
+                self._by_type[old.type].discard(entity_id)
+        self.entities[entity_id] = entity
+        self._by_file[entity.file].add(entity_id)
+        self._by_type[entity.type].add(entity_id)
+
+    def _detach_relationship_ids(
+        self,
+        rel_ids: set[str] | list[str] | tuple[str, ...],
+        *,
+        rels: list[Relationship] | None = None,
+    ) -> None:
+        """Remove relationships from canonical state and every secondary index.
+
+        Removes all occurrences from every counterpart endpoint list (self
+        loops are indexed twice), drops empty endpoint keys, and invalidates
+        adjacency caches instead of leaving tombstoned entries behind.
+        """
+        if not rel_ids:
+            return
+        rel_id_set = set(rel_ids)
+        removed = [r for r in self.relationships if r.id in rel_id_set]
+        if removed:
+            self.relationships = [
+                r for r in self.relationships if r.id not in rel_id_set
+            ]
+            self._rel_ids.difference_update(rel_id_set)
+        all_rels = list(rels or ()) + removed
+        affected = {
+            endpoint
+            for rel in all_rels
+            for endpoint in (rel.source_id, rel.target_id)
+        }
+        for endpoint in affected:
+            lst = self._rels_by_endpoint.get(endpoint)
+            if not lst:
+                continue
+            kept = [r for r in lst if r.id not in rel_id_set]
+            if kept:
+                self._rels_by_endpoint[endpoint] = kept
+            else:
+                self._rels_by_endpoint.pop(endpoint, None)
+        self._adj_out = None
+        self._adj_in = None
+        self._stale_relations_count = 0
+
     def add_entity(self, entity: Entity) -> None:
         with self._lock:
-            self.entities[entity.id] = entity
-            self._by_file[entity.file].add(entity.id)
-            self._by_type[entity.type].add(entity.id)
+            self._put_entity_locked(entity.id, entity)
 
     def add_relationship(self, relationship: Relationship) -> None:
         with self._lock:
@@ -159,9 +209,7 @@ class InMemoryGraph:
         """Add multiple entities efficiently in a single operation."""
         with self._lock:
             for entity in entities:
-                self.entities[entity.id] = entity
-                self._by_file[entity.file].add(entity.id)
-                self._by_type[entity.type].add(entity.id)
+                self._put_entity_locked(entity.id, entity)
 
     def add_relationships_batch(self, relationships: list[Relationship]) -> None:
         """Add multiple relationships efficiently in a single operation."""
@@ -262,15 +310,7 @@ class InMemoryGraph:
         re-adding under the new file/type.
         """
         with self._lock:
-            old = self.entities.get(entity_id)
-            if old is not None:
-                if old.file != entity.file:
-                    self._by_file[old.file].discard(entity_id)
-                if old.type != entity.type:
-                    self._by_type[old.type].discard(entity_id)
-            self.entities[entity_id] = entity
-            self._by_file[entity.file].add(entity_id)
-            self._by_type[entity.type].add(entity_id)
+            self._put_entity_locked(entity_id, entity)
 
     def update_relationships(self, relationships: list[Relationship]) -> None:
         """Replace the full relationship list and rebuild dependent indexes."""
@@ -283,6 +323,7 @@ class InMemoryGraph:
             for rel in self.relationships:
                 self._rels_by_endpoint[rel.source_id].append(rel)
                 self._rels_by_endpoint[rel.target_id].append(rel)
+            self._stale_relations_count = 0
 
     def update_relationship(self, relationship: Relationship) -> None:
         """Replace a single relationship (matched by id); add if missing."""
@@ -306,13 +347,22 @@ class InMemoryGraph:
 
             old = self.relationships[idx]
             self.relationships[idx] = relationship
-            for endpoint in (old.source_id, old.target_id):
+            old_id = old.id
+            endpoints = {
+                old.source_id,
+                old.target_id,
+                relationship.source_id,
+                relationship.target_id,
+            }
+            for endpoint in endpoints:
                 lst = self._rels_by_endpoint.get(endpoint)
-                if lst:
-                    try:
-                        lst.remove(old)
-                    except ValueError:
-                        pass
+                if not lst:
+                    continue
+                kept = [r for r in lst if r.id != old_id]
+                if kept:
+                    self._rels_by_endpoint[endpoint] = kept
+                else:
+                    self._rels_by_endpoint.pop(endpoint, None)
             self._rels_by_endpoint[relationship.source_id].append(relationship)
             self._rels_by_endpoint[relationship.target_id].append(relationship)
             self._adj_out = None
@@ -344,76 +394,33 @@ class InMemoryGraph:
             rels = list(self._rels_by_endpoint.get(entity_id, []))
             rel_ids = {rel.id for rel in rels}
             if rel_ids:
-                self.relationships = [
-                    r for r in self.relationships if r.id not in rel_ids
-                ]
-                self._rel_ids.difference_update(rel_ids)
-                self._stale_relations_count += len(rel_ids)
-
-                for rel in rels:
-                    if rel.source_id != entity_id:
-                        self._rels_by_endpoint[rel.source_id] = [
-                            r
-                            for r in self._rels_by_endpoint.get(rel.source_id, [])
-                            if r.id not in rel_ids
-                        ]
-                    if rel.target_id != entity_id:
-                        self._rels_by_endpoint[rel.target_id] = [
-                            r
-                            for r in self._rels_by_endpoint.get(rel.target_id, [])
-                            if r.id not in rel_ids
-                        ]
-
-                threshold = max(1000, len(self.relationships) // 5)
-                if self._stale_relations_count > threshold:
-                    self._rels_by_endpoint.clear()
-                    for rel in self.relationships:
-                        self._rels_by_endpoint[rel.source_id].append(rel)
-                        self._rels_by_endpoint[rel.target_id].append(rel)
-                    self._stale_relations_count = 0
-
+                self._detach_relationship_ids(rel_ids, rels=rels)
             self._rels_by_endpoint.pop(entity_id, None)
-
-            if self._adj_out is not None:
-                self._adj_out.pop(entity_id, None)
-                for src, targets in list(self._adj_out.items()):
-                    if entity_id in targets:
-                        self._adj_out[src] = [
-                            target for target in targets if target != entity_id
-                        ]
-            if self._adj_in is not None:
-                self._adj_in.pop(entity_id, None)
-                for tgt, sources in list(self._adj_in.items()):
-                    if entity_id in sources:
-                        self._adj_in[tgt] = [
-                            source for source in sources if source != entity_id
-                        ]
-
             return True
 
     def evict_file_graph(self, file_path: str) -> None:
         """Safely evicts file entities and relationships without corrupting secondary indexes."""
         with self._lock:
-            entities_to_remove = list(self._by_file.get(file_path, set()))
+            entities_to_remove = sorted(self._by_file.get(file_path, set()))
             if not entities_to_remove:
                 return
 
-            rel_ids_to_remove = set()
+            rels_to_remove: dict[str, Relationship] = {}
             for eid in entities_to_remove:
                 ent = self.entities.pop(eid, None)
                 if ent:
                     self._by_type[ent.type].discard(eid)
                 for rel in self._rels_by_endpoint.get(eid, []):
-                    rel_ids_to_remove.add(rel.id)
-                self._rels_by_endpoint.pop(eid, None)
+                    rels_to_remove[rel.id] = rel
 
             self._by_file.pop(file_path, None)
-
-            if rel_ids_to_remove:
-                self.relationships = [r for r in self.relationships if r.id not in rel_ids_to_remove]
-                self._rel_ids.difference_update(rel_ids_to_remove)
-                self._adj_out = None
-                self._adj_in = None
+            if rels_to_remove:
+                self._detach_relationship_ids(
+                    set(rels_to_remove), rels=list(rels_to_remove.values())
+                )
+            for eid in entities_to_remove:
+                self._rels_by_endpoint.pop(eid, None)
+            self._stale_relations_count = 0
 
     def root_entities(self) -> list[Entity]:
         return [e for e in self.entities.values() if e.parent_id is None]
@@ -464,24 +471,25 @@ class InMemoryGraph:
         """Enrich graph entities with raw_content and raw_bytes from storage view."""
         if not storage_view_data:
             return
-        for file_entry in storage_view_data.get("files", []):
-            for entity_data in file_entry.get("entities", []):
-                entity_id = entity_data.get("id")
-                if entity_id and entity_id in self.entities:
-                    entity = self.entities[entity_id]
-                    updates: dict[str, Any] = {}
-                    if "raw_content" in entity_data:
-                        updates["raw_content"] = entity_data["raw_content"]
-                    if "raw_bytes" in entity_data:
-                        raw_bytes_val = entity_data["raw_bytes"]
-                        if isinstance(raw_bytes_val, str) and raw_bytes_val:
-                            updates["raw_bytes"] = bytes.fromhex(raw_bytes_val)
-                        elif raw_bytes_val:
-                            updates["raw_bytes"] = raw_bytes_val
-                    if updates:
-                        self.entities[entity_id] = entity.model_copy(
-                            update=updates
-                        )
+        with self._lock:
+            for file_entry in storage_view_data.get("files", []):
+                for entity_data in file_entry.get("entities", []):
+                    entity_id = entity_data.get("id")
+                    if entity_id and entity_id in self.entities:
+                        entity = self.entities[entity_id]
+                        updates: dict[str, Any] = {}
+                        if "raw_content" in entity_data:
+                            updates["raw_content"] = entity_data["raw_content"]
+                        if "raw_bytes" in entity_data:
+                            raw_bytes_val = entity_data["raw_bytes"]
+                            if isinstance(raw_bytes_val, str) and raw_bytes_val:
+                                updates["raw_bytes"] = bytes.fromhex(raw_bytes_val)
+                            elif raw_bytes_val:
+                                updates["raw_bytes"] = raw_bytes_val
+                        if updates:
+                            self.entities[entity_id] = entity.model_copy(
+                                update=updates
+                            )
 
 
     def __len__(self) -> int:
@@ -601,42 +609,20 @@ class IncrementalGraphUpdater:
                         graph._by_file[entity.file].discard(eid)
                         graph._by_type[entity.type].discard(eid)
  
-                # Update relationships
+                # Update relationships and purge every secondary endpoint
+                # index entry (including counterparts outside the removed
+                # file) plus the adjacency caches.
                 graph.relationships = relationships_to_keep
                 graph._rel_ids = {r.id for r in relationships_to_keep}
- 
-                # Lazy/batch eviction of relationship endpoints
+                removed_relationships = [
+                    r for r in original_relationships
+                    if r.id in rel_ids_to_remove
+                ]
+                graph._detach_relationship_ids(
+                    rel_ids_to_remove, rels=removed_relationships
+                )
                 for eid in entities_to_remove:
                     graph._rels_by_endpoint.pop(eid, None)
- 
-                graph._stale_relations_count += len(rel_ids_to_remove)
- 
-                # Rebuild relationship index if threshold exceeded (e.g. 20% of total relationships or 1000)
-                threshold = max(1000, len(graph.relationships) // 5)
-                if graph._stale_relations_count > threshold:
-                    graph._rels_by_endpoint.clear()
-                    for rel in graph.relationships:
-                        graph._rels_by_endpoint[rel.source_id].append(rel)
-                        graph._rels_by_endpoint[rel.target_id].append(rel)
-                    graph._stale_relations_count = 0
- 
-                # Incremental adjacency cache update (if cache exists)
-                if graph._adj_out is not None:
-                    for eid in entities_to_remove:
-                        if eid in graph._adj_out:
-                            del graph._adj_out[eid]
-                        # Remove entries where eid is a target
-                        for src, targets in list(graph._adj_out.items()):
-                            if eid in targets:
-                                targets.remove(eid)
-                if graph._adj_in is not None:
-                    for eid in entities_to_remove:
-                        if eid in graph._adj_in:
-                            del graph._adj_in[eid]
-                        # Remove entries where eid is a source
-                        for tgt, sources in list(graph._adj_in.items()):
-                            if eid in sources:
-                                sources.remove(eid)
  
                 self.logger.debug(
                     "removed_entities_for_file",
@@ -773,8 +759,11 @@ class IncrementalGraphUpdater:
             target_entity = graph.entities.get(target_id)
             if target_entity is not None and target_entity.type in (EntityType.UNRESOLVED, EntityType.EXTERNAL_SYMBOL):
                 return True
-            # Allow special external references (URLs, files, anchors, imports, resources, variables, images)
-            valid_prefixes = ("external:", "file:", "anchor:", "import:", "resource:", "variable:", "image:", "batho ")
+            # Allow special non-entity reference namespaces. ``batho``
+            # project/external ids are NOT blanket-accepted: every persisted
+            # ``batho`` endpoint must be materialized in the graph
+            # (ARCH-GRAPH-001).
+            valid_prefixes = ("external:", "file:", "anchor:", "import:", "resource:", "variable:", "image:")
             if any(target_id.startswith(prefix) for prefix in valid_prefixes):
                 return True
             return False
@@ -854,7 +843,7 @@ _RESOLUTION_CONFIDENCE: dict[str, float] = {
     "exact_match": 0.95,        # Tier 1: Direct dotpath lookup
     "stdlib_method": 0.90,      # Tier 2: Stdlib method / module prefix match
     "package_alias": 0.85,      # Tier 3b: Derived import-namespace alignment (T11)
-    "external_prefix": 0.85,    # Tier 3c: External module-prefix member synthesis
+    "external_prefix": 0.55,    # Tier 3c: unverified external-prefix member synthesis
     "parent_chain": 0.75,       # Tier 4: Parent stub chain building
     "sibling_module": 0.75,     # Tier 4b: Sibling-stub module join (split attribute refs)
     "relative_path": 0.85,      # T12: importer-relative file specifier ('./', '../', '/');
@@ -1209,6 +1198,75 @@ def _relative_path_key(file_path: Path, fallback: str, root_path: Path) -> str:
             return fallback.replace("\\", "/")
 
 
+def _ensure_external_endpoint(
+    graph: "InMemoryGraph | ArrowGraph",
+    info: Any,
+    name: str | None = None,
+) -> "Entity | None":
+    """Materialize a single external endpoint exactly once.
+
+    Every resolved external target must have an entity so persisted edges
+    never dangle. Heuristic prefix-synthesis hits carry distinct provenance
+    (``is_heuristic`` / ``external_unverified``) so they are never
+    indistinguishable from verified export-table hits (ARCH-GRAPH-001).
+    """
+    symbol_id = getattr(info, "symbol_id", "") or ""
+    if not symbol_id:
+        return None
+    existing = graph.get_entity(symbol_id)
+    if existing is not None:
+        return existing
+    heuristic = bool(getattr(info, "is_heuristic", False))
+    metadata: dict[str, Any] = {
+        "is_hollow": True,
+        "is_external": True,
+        "symbol_type": getattr(info, "symbol_type", "external") or "external",
+        "scope_path": getattr(info, "scope_path", ""),
+    }
+    if heuristic:
+        metadata["is_heuristic"] = True
+        metadata["external_unverified"] = True
+    ent = Entity.model_construct(
+        id_override=symbol_id,
+        name=name or symbol_id,
+        type=EntityType.EXTERNAL_SYMBOL,
+        file="",
+        start_line=1,
+        end_line=1,
+        start_byte=0,
+        end_byte=0,
+        parent_id=None,
+        raw_content=None,
+        raw_bytes=None,
+        metadata=metadata,
+    )
+    graph.add_entity(ent)
+    return ent
+
+
+def _register_synthesized_external(
+    graph: "InMemoryGraph | ArrowGraph",
+    scope_manager: ScopeManager,
+    info: Any,
+    name: str,
+) -> None:
+    """Shared registration+materialization for heuristic external synthesis.
+
+    Used by both the resolution boundary (external_prefix) and the receiver
+    member-synthesis branch so neither path can diverge on provenance or
+    endpoint materialization.
+    """
+    heuristic = bool(getattr(info, "is_heuristic", False))
+    if hasattr(scope_manager, "add_external_symbol"):
+        scope_manager.add_external_symbol(
+            name,
+            info.symbol_id,
+            "external",
+            is_heuristic=heuristic,
+        )
+    _ensure_external_endpoint(graph, info, name=name)
+
+
 def _materialize_external_symbols(graph: "InMemoryGraph | ArrowGraph", scope_manager: ScopeManager) -> int:
     """Create EXTERNAL_SYMBOL entities in the graph for all external symbols in the scope manager.
     
@@ -1233,6 +1291,7 @@ def _materialize_external_symbols(graph: "InMemoryGraph | ArrowGraph", scope_man
         # Skip if entity already exists in graph
         if symbol_id in graph.entities:
             continue
+        heuristic = bool(info.get("is_heuristic", False))
         ent = Entity.model_construct(
             id_override=symbol_id,
             name=name,
@@ -1250,6 +1309,8 @@ def _materialize_external_symbols(graph: "InMemoryGraph | ArrowGraph", scope_man
                 "is_external": True,
                 "symbol_type": info.get("symbol_type", "external"),
                 "scope_path": info.get("scope_path", ""),
+                "is_heuristic": heuristic,
+                "external_unverified": heuristic,
             },
         )
         graph.add_entity(ent)
@@ -1325,7 +1386,8 @@ class CodeGraphIndexer:
         # changes (per build/patch), never mutated after construction.
         self._lazy_module_map: tuple[int, dict[str, "Entity"]] | None = None
         self._lazy_class_index: tuple[int, dict[str, list["Entity"]]] | None = None
-        self._lazy_hierarchy_map: tuple[tuple[int, int], dict[str, str]] | None = None
+        self._lazy_hierarchy_map: tuple[Any, Any] | None = None
+        self._lazy_hierarchy_evidence: tuple[Any, dict[str, set[str]]] | None = None
         # Completion-pass telemetry from the latest build_graph run —
         # {"evaluated", "hits", "plugins"}; orchestrators merge hit counts
         # into run rule telemetry so completion-only rules don't show
@@ -1765,33 +1827,15 @@ class CodeGraphIndexer:
         qualified = f"{var_type}.{method_name}"
         result = scope_manager.resolve_symbol_dotpath(qualified, lang_hint)
         if result:
+            if getattr(result, "is_ambiguous", False):
+                return None
             if result.is_external:
-                # Synthesized external members (e.g. `fastapi.FastAPI
-                # .include_router` under the external `fastapi.FastAPI`
-                # prefix) aren't in the global table — register them, and
-                # materialize the entity immediately so the retargeted edge
-                # never dangles regardless of resolution-pass ordering.
-                scope_manager.add_external_symbol(qualified, result.symbol_id, "external")
-                if graph.get_entity(result.symbol_id) is None:
-                    graph.add_entity(Entity.model_construct(
-                        id_override=result.symbol_id,
-                        name=qualified,
-                        type=EntityType.EXTERNAL_SYMBOL,
-                        file="",
-                        start_line=1,
-                        end_line=1,
-                        start_byte=0,
-                        end_byte=0,
-                        parent_id=None,
-                        raw_content=None,
-                        raw_bytes=None,
-                        metadata={
-                            "is_hollow": True,
-                            "is_external": True,
-                            "symbol_type": "external",
-                            "scope_path": result.scope_path,
-                        },
-                    ))
+                # Synthesized external members aren't verified export hits;
+                # route them through the shared registration+materialization
+                # helper so endpoint/provenance invariants stay identical.
+                _register_synthesized_external(
+                    graph, scope_manager, result, qualified
+                )
             return result, tier
 
         # 2b. Member scan — method entity names carry `_[paramhash]` suffixes
@@ -2264,13 +2308,21 @@ class CodeGraphIndexer:
                     info = scope_manager.resolve_symbol_strict(
                         f"{next(iter(keys))}.{sym}", lang_hint
                     )
-                    if info is not None and not info.is_external:
+                    if (
+                        info is not None
+                        and not info.is_external
+                        and not getattr(info, "is_ambiguous", False)
+                    ):
                         return info
             # The whole ref may name a module itself (`app.services.errors`).
             keys = index.get(cand)
             if keys and len(keys) == 1:
                 info = scope_manager.resolve_symbol_strict(next(iter(keys)), lang_hint)
-                if info is not None and not info.is_external:
+                if (
+                    info is not None
+                    and not info.is_external
+                    and not getattr(info, "is_ambiguous", False)
+                ):
                     return info
         return None
 
@@ -2421,6 +2473,9 @@ class CodeGraphIndexer:
                 # Ambiguity stays ambiguity-only: provenance alone must not
                 # flip the strategy to "ambiguous".
                 extra_meta = self._stub_strategy_meta.pop(stub.id, None)
+                if getattr(resolved_info, "is_heuristic", False):
+                    extra_meta = dict(extra_meta or {})
+                    extra_meta["external_unverified"] = True
                 if amb_meta:
                     if extra_meta:
                         amb_meta = {**amb_meta, **extra_meta}
@@ -2495,6 +2550,7 @@ class CodeGraphIndexer:
                 new_relationships.append(rel)
 
         graph.update_relationships(new_relationships)
+        self._lazy_hierarchy_evidence = None
 
         # Phase 4: Tag resolved stubs with confidence and resolution strategy
         for stub_id, target_id in stub_to_target.items():
@@ -2790,41 +2846,324 @@ class CodeGraphIndexer:
             scope_path = caller_scope.split(" ", 4)[4]
         scope_path = scope_path.split("#", 1)[0].split("(", 1)[0]
         dir_hint = scope_path.rsplit("/", 1)[0] if "/" in scope_path else ""
+        matches = []
         for ent in self._class_name_index(graph).get(tail, ()):
             ent_rel = self._norm_rel_path(getattr(ent, "file", "") or "") or ""
-            if not dir_hint:
-                return ent
-            if ent_rel == dir_hint or ent_rel.startswith(dir_hint + "/"):
-                return ent
-        return None
+            if not dir_hint or ent_rel == dir_hint or ent_rel.startswith(dir_hint + "/"):
+                matches.append(ent)
+        # Ambiguous fallback matches stay unresolved (no id/name winner).
+        return matches[0] if len(matches) == 1 else None
 
-    def _hierarchy_name_map(self, graph: "GraphBackend") -> dict[str, str]:
-        """Name -> entity id for hierarchy resolution, per graph.
+    _HIERARCHY_CLASS_TYPES: frozenset[EntityType] = frozenset({
+        EntityType.CLASS,
+        EntityType.INTERFACE,
+        EntityType.TRAIT,
+        EntityType.STRUCT,
+    })
+    _HIERARCHY_EVIDENCE_REL_TYPES: frozenset[RelationshipType] = frozenset({
+        RelationshipType.IMPORTS,
+        RelationshipType.READS,
+        RelationshipType.USES,
+        RelationshipType.REFERENCES,
+        RelationshipType.INHERITS,
+        RelationshipType.IMPLEMENTS,
+    })
 
-        Mirrors `_derive_hierarchy_relations`'s `name_to_id` (bare name,
-        dotted-name tail, module stem) so the T34 MRO walk resolves base
-        refs with exactly the evidence the derivation pass itself uses.
-        Rebuilt when the entity population changes (externals materialize
-        between resolution passes).
+    def _hierarchy_module_keys(self, raw_file: str) -> list[str]:
+        rel = self._norm_rel_path(raw_file or "")
+        if not rel:
+            return []
+        parts = list(Path(rel).with_suffix("").parts)
+        if parts and parts[-1] in ("__init__", "index", "mod", "lib", "main"):
+            # Only strip markers for their own extensions — a Dart/Zig file
+            # named main.dart still owns its module name.
+            suffix = Path(rel).suffix.lower()
+            if parts[-1] == "__init__" or suffix in self._JS_EXTS or suffix == ".rs":
+                parts = parts[:-1]
+        if not parts:
+            return []
+        keys = [".".join(parts)]
+        if self._root is not None:
+            try:
+                from batho.modules.extraction.package_roots import (
+                    derived_module_variants,
+                )
+
+                for dv in derived_module_variants(self._root, parts):
+                    key = ".".join(dv)
+                    if key and key not in keys:
+                        keys.append(key)
+            except Exception as exc:
+                self.logger.debug(
+                    "hierarchy_module_variants_failed",
+                    file=raw_file,
+                    error=str(exc),
+                )
+        return keys
+
+    def _hierarchy_index(self, graph: "GraphBackend") -> tuple[
+        dict[str, set[str]],
+        dict[str, set[str]],
+        dict[str, set[str]],
+        dict[str, str],
+    ]:
+        """Collision-preserving hierarchy name index for ``graph``.
+
+        No name entry is overwritten: every key maps to the full sorted set
+        of candidate entity ids. Qualified keys (module-path + class name)
+        let import evidence pick one duplicate class deterministically.
         """
         maps_key = (id(graph), len(graph.entities))
         cached = self._lazy_hierarchy_map
         if cached is not None and cached[0] == maps_key:
             return cached[1]
-        out: dict[str, str] = {}
+        class_names: dict[str, set[str]] = {}
+        qualified: dict[str, set[str]] = {}
+        module_names: dict[str, set[str]] = {}
+        file_by_id: dict[str, str] = {}
         for ent in sorted(graph.entities.values(), key=lambda e: e.id):
-            # Contextual stubs are reference-site records, never definition
-            # targets — a resolved import stub must not shadow the real
-            # class it points at under the stub's dotted-tail name.
             if ent.is_contextual_stub:
                 continue
-            out[ent.name] = ent.id
-            if "." in ent.name:
-                out[ent.name.split(".")[-1]] = ent.id
-            if ent.type == EntityType.MODULE:
-                out[Path(ent.file).stem] = ent.id
-        self._lazy_hierarchy_map = (maps_key, out)
+            if ent.type in self._HIERARCHY_CLASS_TYPES:
+                rel = self._norm_rel_path(getattr(ent, "file", "") or "")
+                if rel:
+                    file_by_id[ent.id] = rel
+                class_names.setdefault(ent.name, set()).add(ent.id)
+                if "." in ent.name:
+                    tail = ent.name.rsplit(".", 1)[-1]
+                    class_names.setdefault(tail, set()).add(ent.id)
+                    qualified.setdefault(ent.name, set()).add(ent.id)
+                for mod_key in self._hierarchy_module_keys(getattr(ent, "file", "") or ""):
+                    qualified.setdefault(f"{mod_key}.{ent.name}", set()).add(ent.id)
+                    if "." in ent.name:
+                        tail = ent.name.rsplit(".", 1)[-1]
+                        qualified.setdefault(f"{mod_key}.{tail}", set()).add(ent.id)
+            elif ent.type == EntityType.MODULE:
+                if ent.name:
+                    module_names.setdefault(ent.name, set()).add(ent.id)
+                stem = Path(getattr(ent, "file", "") or "").stem
+                if stem:
+                    module_names.setdefault(stem, set()).add(ent.id)
+        payload = (class_names, qualified, module_names, file_by_id)
+        self._lazy_hierarchy_map = (maps_key, payload)
+        return payload
+
+    def _hierarchy_name_map(self, graph: "GraphBackend") -> dict[str, str]:
+        """Unique-name -> entity id map (ambiguous names are omitted)."""
+        class_names, qualified, module_names, _ = self._hierarchy_index(graph)
+        out: dict[str, str] = {}
+        for mapping in (class_names, qualified, module_names):
+            for name in sorted(mapping):
+                ids = mapping[name]
+                if len(ids) == 1 and name not in out:
+                    out[name] = next(iter(ids))
         return out
+
+    def _hierarchy_evidence(self, graph: "GraphBackend") -> dict[str, set[str]]:
+        """Import/reference evidence: entity id -> imported class ids.
+
+        Reads only graph evidence (retargeted/reads relationships and
+        contextual stub target names resolved against the qualified index);
+        ambiguous edges never vote.
+        """
+        maps_key = (id(graph), len(graph.entities), len(graph.relationships))
+        cached = self._lazy_hierarchy_evidence
+        if cached is not None and cached[0] == maps_key:
+            return cached[1]
+        _class_names, qualified, _module_names, file_by_id = self._hierarchy_index(graph)
+        evidence: dict[str, set[str]] = defaultdict(set)
+
+        def _add_name(src_id: str, target_name: str) -> None:
+            norm = self._normalize_ref_token(target_name)
+            for cid in qualified.get(norm, ()):
+                if cid in file_by_id:
+                    evidence[src_id].add(cid)
+
+        for rel in sorted(
+            graph.relationships,
+            key=lambda r: (r.source_id, r.target_id, str(r.type)),
+        ):
+            meta = rel.metadata or {}
+            if meta.get("ambiguous"):
+                continue
+            if rel.type not in self._HIERARCHY_EVIDENCE_REL_TYPES:
+                continue
+            target_ent = graph.get_entity(rel.target_id)
+            if target_ent is None:
+                continue
+            if target_ent.type in self._HIERARCHY_CLASS_TYPES and target_ent.id in file_by_id:
+                evidence[rel.source_id].add(target_ent.id)
+            elif target_ent.is_contextual_stub:
+                tname = (target_ent.metadata or {}).get("target_name")
+                if tname:
+                    _add_name(rel.source_id, str(tname))
+
+        for ent in sorted(graph.entities.values(), key=lambda e: e.id):
+            if not ent.is_contextual_stub:
+                continue
+            meta = ent.metadata or {}
+            if meta.get("ambiguous"):
+                continue
+            tname = meta.get("target_name")
+            caller_scope = meta.get("caller_scope")
+            if tname and caller_scope:
+                _add_name(str(caller_scope), str(tname))
+        self._lazy_hierarchy_evidence = (maps_key, evidence)
+        return evidence
+
+    def _hierarchy_candidate_ids(
+        self, ref: str, index: tuple[
+            dict[str, set[str]],
+            dict[str, set[str]],
+            dict[str, set[str]],
+            dict[str, str],
+        ],
+    ) -> tuple[list[str], bool]:
+        class_names, qualified, _module_names, _file_by_id = index
+        normalized = self._normalize_ref_token(ref)
+        if not normalized:
+            return [], False
+        if "." in normalized:
+            exact = qualified.get(normalized)
+            if exact:
+                return sorted(exact), True
+            tail = normalized.rsplit(".", 1)[-1]
+            return sorted(class_names.get(tail, ())), False
+        return sorted(class_names.get(normalized, ())), False
+
+    def _resolve_hierarchy_ref(
+        self,
+        graph: "GraphBackend",
+        entity: "Entity",
+        ref: str,
+        index: tuple[
+            dict[str, set[str]],
+            dict[str, set[str]],
+            dict[str, set[str]],
+            dict[str, str],
+        ],
+        evidence: dict[str, set[str]],
+    ) -> str | None:
+        """Resolve one base/extends/implements ref with evidence, or None.
+
+        Order: exact qualified match, import evidence visible in the
+        referencing class, same-file (same-module) class, then explicit
+        ambiguity (None) — never an arbitrary duplicate-name winner.
+        """
+        candidates, exact_qualified = self._hierarchy_candidate_ids(ref, index)
+        if not candidates:
+            return None
+        if len(candidates) == 1:
+            return candidates[0]
+        if exact_qualified:
+            ev_ids = sorted(set(candidates) & evidence.get(entity.id, set()))
+            if len(ev_ids) == 1:
+                return ev_ids[0]
+            return None
+        ev_ids = sorted(set(candidates) & evidence.get(entity.id, set()))
+        if len(ev_ids) == 1:
+            return ev_ids[0]
+        if len(ev_ids) > 1:
+            return None
+        file_by_id = index[3]
+        ent_file = file_by_id.get(entity.id)
+        if ent_file:
+            same_file = [
+                cid for cid in candidates
+                if file_by_id.get(cid) == ent_file
+            ]
+            if len(same_file) == 1:
+                return same_file[0]
+        return None
+
+    def _class_base_ids(
+        self,
+        graph: "GraphBackend",
+        class_ent: "Entity",
+        index: tuple[
+            dict[str, set[str]],
+            dict[str, set[str]],
+            dict[str, set[str]],
+            dict[str, str],
+        ],
+        evidence: dict[str, set[str]],
+    ) -> list[str]:
+        metadata = dict(class_ent.metadata or {})
+        refs: list[str] = []
+        for raw in (metadata.get("bases"), metadata.get("extends")):
+            refs.extend(self._extract_type_references(raw))
+        ordered: list[str] = []
+        seen: set[str] = set()
+        for ref in refs:
+            target_id = self._resolve_hierarchy_ref(
+                graph, class_ent, ref, index, evidence
+            )
+            if target_id and target_id != class_ent.id and target_id not in seen:
+                seen.add(target_id)
+                ordered.append(target_id)
+        return ordered
+
+    def _mro_linearization(
+        self,
+        graph: "GraphBackend",
+        class_ent: "Entity",
+        index: tuple[
+            dict[str, set[str]],
+            dict[str, set[str]],
+            dict[str, set[str]],
+            dict[str, str],
+        ],
+        evidence: dict[str, set[str]],
+        cache: dict[str, list[str]],
+        stack: set[str],
+    ) -> list[str]:
+        cached = cache.get(class_ent.id)
+        if cached is not None:
+            return cached
+        if class_ent.id in stack or len(stack) >= _MRO_MAX_DEPTH:
+            return [class_ent.id]
+        next_stack = set(stack)
+        next_stack.add(class_ent.id)
+        bases = self._class_base_ids(graph, class_ent, index, evidence)
+        seqs: list[list[str]] = []
+        for base_id in bases:
+            base_ent = graph.get_entity(base_id)
+            if base_ent is None or base_ent.type not in _TYPE_LIKE_ENTITY_TYPES:
+                continue
+            seqs.append(
+                self._mro_linearization(
+                    graph, base_ent, index, evidence, cache, next_stack
+                )
+            )
+        if not seqs:
+            cache[class_ent.id] = [class_ent.id]
+            return cache[class_ent.id]
+        seqs.append(list(bases))
+        order = [class_ent.id]
+        pending = [list(seq) for seq in seqs]
+        while any(pending):
+            nonempty = [seq for seq in pending if seq]
+            candidate = None
+            for seq in nonempty:
+                head = seq[0]
+                if all(head not in other[1:] for other in nonempty):
+                    candidate = head
+                    break
+            if candidate is None:
+                # Inconsistent/cyclic hierarchy: degrade to left-to-right
+                # declared order (never entity-id order).
+                for seq in nonempty:
+                    for cid in seq:
+                        if cid not in order:
+                            order.append(cid)
+                break
+            if candidate not in order:
+                order.append(candidate)
+            for seq in pending:
+                if seq and seq[0] == candidate:
+                    seq.pop(0)
+        cache[class_ent.id] = order
+        return order
 
     def _mro_member_lookup(
         self,
@@ -2832,53 +3171,27 @@ class CodeGraphIndexer:
         class_ent: "Entity",
         member: str,
     ) -> "Entity | None":
-        """First base-class entity providing `member` along the inheritance
-        chain.
+        """First base-class member along the C3-ish declared-base MRO.
 
-        The graph derives INHERITS edges only AFTER resolution, so the walk
-        reads the source evidence directly: each class's `bases`/`extends`
-        metadata, resolved through the same name map `_derive_hierarchy_
-        relations` uses. Breadth-first; every level scans its bases in id
-        order and the first hit wins. Cycles are guarded by a visited set
-        and depth is capped — a cycle degrades to same-class-only
-        resolution (honest pending), never to a traversal hang.
+        Base refs resolve through the same collision-preserving, evidence-
+        aware hierarchy index as relation derivation. Declared base order is
+        preserved (A before B), never sorted by entity id. Cycles are
+        guarded and depth is capped — honest pending, never a hang.
         """
-        name_to_id = self._hierarchy_name_map(graph)
-        visited = {class_ent.id}
-        frontier = [class_ent.id]
-        for _depth in range(_MRO_MAX_DEPTH):
-            next_frontier: list[str] = []
-            for class_id in frontier:
-                entity = graph.get_entity(class_id)
-                if entity is None:
-                    continue
-                metadata = dict(entity.metadata or {})
-                refs: list[str] = []
-                for raw in (metadata.get("bases"), metadata.get("extends")):
-                    refs.extend(self._extract_type_references(raw))
-                base_ids: set[str] = set()
-                for ref in refs:
-                    for candidate in self._lookup_candidates(ref):
-                        target_id = name_to_id.get(candidate)
-                        if target_id and target_id != class_id:
-                            base_ids.add(target_id)
-                            break
-                for base_id in sorted(base_ids):
-                    if base_id in visited:
-                        continue
-                    visited.add(base_id)
-                    base_ent = graph.get_entity(base_id)
-                    if base_ent is None or base_ent.type not in _TYPE_LIKE_ENTITY_TYPES:
-                        continue
-                    match = self._find_member_callable(
-                        graph, base_ent.file, f"{base_ent.name}.{member}",
-                    )
-                    if match is not None:
-                        return match
-                    next_frontier.append(base_id)
-            if not next_frontier:
-                return None
-            frontier = next_frontier
+        index = self._hierarchy_index(graph)
+        evidence = self._hierarchy_evidence(graph)
+        order = self._mro_linearization(
+            graph, class_ent, index, evidence, {}, set()
+        )
+        for class_id in order[1:]:
+            base_ent = graph.get_entity(class_id)
+            if base_ent is None or base_ent.type not in _TYPE_LIKE_ENTITY_TYPES:
+                continue
+            match = self._find_member_callable(
+                graph, base_ent.file, f"{base_ent.name}.{member}"
+            )
+            if match is not None:
+                return match
         return None
 
     def _resolve_enclosing_class_method(
@@ -3096,11 +3409,14 @@ class CodeGraphIndexer:
         seen_ids: set[str] = set()
         primary_info = None
         primary_strategy = "unresolved"
+        exact_ambiguity_candidates: list[Any] = []
 
         def _try(info, strat):
             """Record a candidate. Sets primary on first success."""
             nonlocal primary_info, primary_strategy
             if not info:
+                return
+            if getattr(info, "is_ambiguous", False):
                 return
             # A contextual stub is a reference-site record, never a
             # resolution target: registering one as a candidate lets
@@ -3109,6 +3425,8 @@ class CodeGraphIndexer:
                 return
             if info.symbol_id == stub.id:
                 return
+            if getattr(info, "is_heuristic", False) and strat == "exact_match":
+                strat = "external_prefix"
             if info.symbol_id not in seen_ids:
                 seen_ids.add(info.symbol_id)
                 all_candidates.append((info, strat))
@@ -3157,7 +3475,20 @@ class CodeGraphIndexer:
         # dotpath's external-prefix synthesis must not run at this step: it
         # would fabricate an external ghost as primary before first-party
         # package-alias resolution (1a) can reach the real local entity.
-        _try(scope_manager.resolve_symbol_strict(target_name, lang_hint), "exact_match")
+        _exact_info = scope_manager.resolve_symbol_strict(target_name, lang_hint)
+        if _exact_info is not None and getattr(_exact_info, "is_ambiguous", False):
+            # Preserve the full collision set; only an evidence-bearing
+            # strategy (package_alias/import/scope/method) may pick one.
+            # If none does, emit explicit ambiguity below — never an
+            # insertion-order exact winner (ARCH-GRAPH-010).
+            if hasattr(scope_manager, "resolve_symbol_candidates"):
+                exact_ambiguity_candidates = list(
+                    scope_manager.resolve_symbol_candidates(target_name, lang_hint)
+                )
+            else:
+                exact_ambiguity_candidates = []
+        else:
+            _try(_exact_info, "exact_match")
 
         # 1a. Package-alias: align import-path refs against file-path-registered
         # modules (marker-chain/manifest evidence + suffix matching), so
@@ -3345,8 +3676,28 @@ class CodeGraphIndexer:
             if bounded_res is not None:
                 _try(*bounded_res)
 
+        if primary_info is None and exact_ambiguity_candidates:
+            ordered = sorted(
+                exact_ambiguity_candidates,
+                key=lambda info: (info.symbol_id, info.symbol_type),
+            )
+            return (
+                ordered[0],
+                "ambiguous",
+                [(info, "ambiguous") for info in ordered],
+            )
         if primary_info is None:
             return None, "unresolved", all_candidates
+        if (
+            getattr(primary_info, "is_heuristic", False)
+            and getattr(primary_info, "is_external", False)
+            and not getattr(primary_info, "is_ambiguous", False)
+        ):
+            _register_synthesized_external(
+                graph, scope_manager, primary_info, target_name
+            )
+            extra = self._stub_strategy_meta.setdefault(stub.id, {})
+            extra["external_unverified"] = True
         return primary_info, primary_strategy, all_candidates
 
     def _resolve_single_stub(
@@ -3411,19 +3762,21 @@ class CodeGraphIndexer:
         ]
 
         if len(other_candidates) == 0:
-            # Single candidate — not ambiguous
-            return self._resolution_confidence_map().get(strategy, 0.5), {}
+            # Single candidate — not ambiguous. Unverified external-prefix
+            # synthesis is capped at the external_prefix tier regardless of
+            # which tier synthesised the member (ARCH-GRAPH-001).
+            conf_map = self._resolution_confidence_map()
+            confidence = conf_map.get(strategy, 0.5)
+            if getattr(resolved_info, "is_heuristic", False):
+                confidence = min(confidence, conf_map["external_prefix"])
+            return confidence, {}
 
-        # Multiple candidates — this is ambiguous
-        all_candidate_ids = [resolved_info.symbol_id] + [info.symbol_id for info, _ in other_candidates]
-        # Deduplicate while preserving order
-        seen: set[str] = set()
-        unique_ids: list[str] = []
-        for cid in all_candidate_ids:
-            if cid not in seen:
-                seen.add(cid)
-                unique_ids.append(cid)
-
+        # Multiple candidates — explicit ambiguity with deterministic sorted
+        # candidate ids (insertion/registration order never leaks).
+        unique_ids = sorted(
+            {resolved_info.symbol_id}
+            | {info.symbol_id for info, _ in other_candidates}
+        )
         return self._resolution_confidence_map()["ambiguous"], {
             "ambiguous": True,
             "ambiguous_candidates": unique_ids,
@@ -3514,6 +3867,9 @@ class CodeGraphIndexer:
             # bounded_attribute) rides the same channel as ambiguity
             # metadata into the stub entity's persisted state.
             extra_meta = self._stub_strategy_meta.pop(stub.id, None)
+            if getattr(resolved_info, "is_heuristic", False):
+                extra_meta = dict(extra_meta or {})
+                extra_meta["external_unverified"] = True
             if amb_meta:
                 strategy = "ambiguous"
                 updated_meta.update(amb_meta)
@@ -4314,6 +4670,10 @@ class CodeGraphIndexer:
                         for _hier_key in ("bases", "extends", "implements"):
                             if _hier_key in node:
                                 metadata[_hier_key] = node[_hier_key]
+                        # Restore export status carried through hollow topology
+                        # so orphan pruning honors keep_exports (ARCH-GRAPH-011).
+                        if node.get("is_exported"):
+                            metadata["is_exported"] = True
 
                         ent = Entity.model_construct(
                             id_override=node["id"],
@@ -5225,24 +5585,13 @@ class CodeGraphIndexer:
         if not graph.entities:
             return 0
 
-        name_to_id: dict[str, str] = {}
-        class_like = {
-            EntityType.CLASS,
-            EntityType.INTERFACE,
-            EntityType.TRAIT,
-            EntityType.STRUCT,
-        }
-        # FIX 5: collect class-like entities during the name_to_id pass so we
-        # only iterate graph.entities.values() once instead of twice.
-        class_entities: list[Entity] = []
-        for ent in sorted(graph.entities.values(), key=lambda e: e.id):
-            name_to_id[ent.name] = ent.id
-            if "." in ent.name:
-                name_to_id[ent.name.split(".")[-1]] = ent.id
-            if ent.type == EntityType.MODULE:
-                name_to_id[Path(ent.file).stem] = ent.id
-            if ent.type in class_like:
-                class_entities.append(ent)
+        index = self._hierarchy_index(graph)
+        evidence = self._hierarchy_evidence(graph)
+        class_entities = [
+            ent
+            for ent in sorted(graph.entities.values(), key=lambda e: e.id)
+            if ent.type in self._HIERARCHY_CLASS_TYPES
+        ]
 
         existing = {
             (
@@ -5253,21 +5602,11 @@ class CodeGraphIndexer:
             for rel in graph.relationships
         }
 
-        def _resolve_target(ref: str) -> str | None:
-            for candidate in self._lookup_candidates(ref):
-                target_id = name_to_id.get(candidate)
-                if target_id:
-                    return target_id
-            return None
-
         added = 0
-        # Process collected class-like entities (name_to_id is now complete)
         for entity in class_entities:
-
             metadata = dict(entity.metadata or {})
             # e5b7c9d1 fix: `bases` refs (C# base_list) mix base classes and
             # interfaces — classify by the resolved target's entity type.
-            # `extends`/`implements` keep their explicit relation types.
             relation_specs = [
                 ("bases", metadata.get("bases")),
                 (RelationshipType.INHERITS, metadata.get("extends")),
@@ -5275,7 +5614,9 @@ class CodeGraphIndexer:
             ]
             for relation_type, raw_refs in relation_specs:
                 for ref in self._extract_type_references(raw_refs):
-                    target_id = _resolve_target(ref)
+                    target_id = self._resolve_hierarchy_ref(
+                        graph, entity, ref, index, evidence
+                    )
                     if not target_id or target_id == entity.id:
                         continue
 

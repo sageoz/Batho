@@ -75,8 +75,12 @@ def diff_file_nodes(
 
     Algorithm:
     1. Build maps: old_map = {e["id"]: e}, new_map = {e["id"]: e}
-    2. Fast-path hash check: For IDs in both maps, skip deep diff if content_hash matches.
-    3. Deep diff on hash mismatch: Compare TRACKED_FIELDS only; emit NodeDiff(kind="modified").
+    2. Deep diff for IDs in both maps: always compare TRACKED_FIELDS (content-hash
+       equality is never a total-object shortcut — pure line shifts can keep
+       the hash); emit NodeDiff(kind="modified"). Body-only edits (same tracked
+       fields, different content_hash) add a content_hash marker.
+    3. Deterministic iteration: ids are sorted (ascending) so output order and
+       ambiguous-rename pairing are independent of PYTHONHASHSEED.
     4. Rename heuristic: Match removed_ids ↔ added_ids by exact content_hash. If matched:
        emit kind="renamed" with changed_fields={"old_id": old_id}.
     5. Line-stable pairing: contextual-stub ids embed `@<line>`; pair
@@ -92,17 +96,16 @@ def diff_file_nodes(
 
     diffs: list[NodeDiff] = []
 
-    # 1. Fast-path check & deep diff for matching IDs
+    # 1. Deep diff for matching IDs. Content-hash equality is NOT a total-
+    #    object equality shortcut: a pure line shift can keep the hash while
+    #    tracked geometry fields move, so always compare TRACKED_FIELDS.
     common_ids = set(old_map.keys()) & set(new_map.keys())
-    for eid in common_ids:
+    for eid in sorted(common_ids):
         old_ent = old_map[eid]
         new_ent = new_map[eid]
 
         old_ch = _get_val(old_ent, "content_hash") or ""
         new_ch = _get_val(new_ent, "content_hash") or ""
-
-        if old_ch and new_ch and old_ch == new_ch:
-            continue
 
         changed_fields = {}
         for f in TRACKED_FIELDS:
@@ -135,7 +138,7 @@ def diff_file_nodes(
     added_ids = set(new_map.keys()) - set(old_map.keys())
 
     removed_by_hash: dict[str, list[str]] = {}
-    for rid in removed_ids:
+    for rid in sorted(removed_ids):
         ch = _get_val(old_map[rid], "content_hash")
         if ch:
             removed_by_hash.setdefault(ch, []).append(rid)

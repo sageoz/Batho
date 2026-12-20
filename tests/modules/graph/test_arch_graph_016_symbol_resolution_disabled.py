@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import batho.modules.graph.builder.codegraph as cg
-from batho.core.config import get_config_cached
+from batho.core.config import ConfigRootNotSetError, get_active_root, get_config_cached, set_active_root
 
 
 def test_arch_graph_016_disabled_symbol_resolution_skips_stub_pass(
@@ -29,6 +29,11 @@ def test_arch_graph_016_disabled_symbol_resolution_skips_stub_pass(
         calls.append(lazy)
         return real_resolve(self, graph, scope_manager, lazy=lazy)
 
+    try:
+        previous_root = get_active_root()
+    except ConfigRootNotSetError:
+        previous_root = None
+    set_active_root(root)
     cfg = copy.deepcopy(get_config_cached())
     cfg.setdefault("bsg", {}).setdefault("symbol_resolution", {})["enabled"] = False
     with patch.object(cg.CodeGraphIndexer, "resolve_contextual_stubs", _spy), patch.object(
@@ -53,3 +58,4 @@ def test_arch_graph_016_disabled_symbol_resolution_skips_stub_pass(
             )
         finally:
             indexer.close()
+            set_active_root(previous_root)

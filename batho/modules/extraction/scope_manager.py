@@ -48,6 +48,8 @@ class SymbolInfo:
     scope_path: str
     is_external: bool = False
     is_heuristic: bool = False
+    is_ambiguous: bool = False
+    ambiguous_candidates: tuple[str, ...] = ()
 
 
 class ReadWriteLock:
@@ -138,9 +140,15 @@ class ScopeManager:
         self._global_lock = threading.RLock()
         self._locks: Dict[str, ReadWriteLock] = {}
 
-        # Maps partition_key -> (name -> SymbolInfo)
+        # Maps partition_key -> (name -> SymbolInfo). Values are unique
+        # symbols or deterministic ambiguity sentinels; all colliding
+        # candidates live in the parallel *_candidates maps below.
         self._partitioned_global: Dict[str, Dict[str, SymbolInfo]] = {}
         self._partitioned_local: Dict[str, Dict[str, Dict[str, SymbolInfo]]] = {}
+        self._global_candidates: Dict[str, Dict[str, Dict[str, SymbolInfo]]] = {}
+        self._local_candidates: Dict[
+            str, Dict[str, Dict[str, Dict[str, SymbolInfo]]]
+        ] = {}
 
         # Sentinel cache for failed lookups (Eclipse JDT TheNotFoundType pattern).
         # Avoids repeated O(n) lookups for names known to be unresolvable.
@@ -185,7 +193,37 @@ class ScopeManager:
                 self._locks[partition] = ReadWriteLock()
                 self._partitioned_global[partition] = {}
                 self._partitioned_local[partition] = {}
+                self._global_candidates[partition] = {}
+                self._local_candidates[partition] = {}
             return self._locks[partition]
+
+    @staticmethod
+    def _candidate_view(candidates: Dict[str, SymbolInfo]) -> SymbolInfo:
+        """Effective SymbolInfo view, or a deterministic ambiguity sentinel.
+
+        Project (non-external) candidates outrank same-named externals, and
+        verified export hits outrank heuristic synthesis — matching
+        ``resolve_symbol_candidates`` precedence.
+        """
+        values = list(candidates.values())
+        project = [c for c in values if not c.is_external]
+        if project:
+            pool = project
+        else:
+            verified = [c for c in values if not c.is_heuristic]
+            pool = verified or values
+        if len(pool) == 1:
+            return pool[0]
+        ids = tuple(sorted(c.symbol_id for c in pool))
+        first = min(pool, key=lambda c: (c.symbol_id, c.symbol_type))
+        return SymbolInfo(
+            symbol_id="",
+            symbol_type="ambiguous",
+            scope_path=first.scope_path,
+            is_external=all(c.is_external for c in pool),
+            is_ambiguous=True,
+            ambiguous_candidates=ids,
+        )
 
     def push_scope(self, scope_name: str, scope_type: str) -> str:
         """Enter a new scope and return its full path."""
@@ -225,8 +263,12 @@ class ScopeManager:
         sentinel cache is NOT cleared here (it would defeat the cache)."""
         self._batho_module_suffix_index = None
 
-    def define_symbol(self, name: str, symbol_id: str, symbol_type: str, is_global: bool = False) -> None:
-        """Define a symbol in the current scope or the global table."""
+    def define_symbol(self, name: str, symbol_id: str, symbol_type: str, is_global: bool = False) -> bool:
+        """Define a symbol in the current scope or the global table.
+
+        Returns True when the symbol table changed (new candidate), False
+        when the identical candidate was already registered.
+        """
         if symbol_id.startswith("unresolved:"):
             # Contract guard: a contextual stub is a reference-site record,
             # never a resolution target. Registering one lets exact_match
@@ -235,7 +277,7 @@ class ScopeManager:
                 "stub_symbol_registration_rejected",
                 name=name, symbol_id=symbol_id,
             )
-            return
+            return False
         # Module-suffix index contract: the lazily-built index maps dotted
         # suffixes of FIRST-PARTY MODULE symbols only (build_module_suffix_index
         # filters is_external and symbol_type != "MODULE"). Non-module defines
@@ -254,22 +296,40 @@ class ScopeManager:
         clean_name = _PARAM_HASH_PATTERN.sub('', name)
 
         if is_global or not current_scope:
-            partition = self._get_partition_key(name)
-            lock = self._get_partition_lock(partition)
-            with lock.write_lock():
-                self._partitioned_global[partition][name] = symbol_info
+            changed = self._store_global_candidate(name, symbol_info)
             if clean_name != name:
-                clean_partition = self._get_partition_key(clean_name)
-                clean_lock = self._get_partition_lock(clean_partition)
-                with clean_lock.write_lock():
-                    self._partitioned_global[clean_partition][clean_name] = symbol_info
-        else:
-            partition = self._get_partition_key(current_scope)
-            lock = self._get_partition_lock(partition)
-            with lock.write_lock():
-                self._partitioned_local[partition].setdefault(current_scope, {})[name] = symbol_info
-                if clean_name != name:
-                    self._partitioned_local[partition].setdefault(current_scope, {})[clean_name] = symbol_info
+                changed = self._store_global_candidate(clean_name, symbol_info) or changed
+            return changed
+        partition = self._get_partition_key(current_scope)
+        lock = self._get_partition_lock(partition)
+        changed = False
+        with lock.write_lock():
+            scope_cands = self._local_candidates[partition].setdefault(
+                current_scope, {}
+            )
+            for _name in (name, clean_name):
+                cands = scope_cands.setdefault(_name, {})
+                prior = cands.get(symbol_info.symbol_id)
+                if prior is None or prior != symbol_info:
+                    cands[symbol_info.symbol_id] = symbol_info
+                    changed = True
+                self._partitioned_local[partition].setdefault(current_scope, {})[
+                    _name
+                ] = self._candidate_view(cands)
+        return changed
+
+    def _store_global_candidate(self, name: str, symbol_info: SymbolInfo) -> bool:
+        partition = self._get_partition_key(name)
+        lock = self._get_partition_lock(partition)
+        changed = False
+        with lock.write_lock():
+            cands = self._global_candidates[partition].setdefault(name, {})
+            prior = cands.get(symbol_info.symbol_id)
+            if prior is None or prior != symbol_info:
+                cands[symbol_info.symbol_id] = symbol_info
+                changed = True
+            self._partitioned_global[partition][name] = self._candidate_view(cands)
+        return changed
 
     def define_global_symbol_qualified(self, name: str, symbol_id: str, symbol_type: str, filepath: str, is_global: bool = False) -> None:
         """
@@ -328,7 +388,15 @@ class ScopeManager:
                     self.define_symbol(f"{module_dot}.{name}", symbol_id, symbol_type, is_global=is_global)
                     self.define_symbol(f"{module_slash}/{name}", symbol_id, symbol_type, is_global=is_global)
 
-    def add_external_symbol(self, name: str, symbol_id: str, symbol_type: str, *, stdlib: bool = False) -> None:
+    def add_external_symbol(
+        self,
+        name: str,
+        symbol_id: str,
+        symbol_type: str,
+        *,
+        stdlib: bool = False,
+        is_heuristic: bool = False,
+    ) -> None:
         """Add an external symbol (from another package) to global table.
 
         ``stdlib=True`` marks the registration as language-stdlib: it always
@@ -358,35 +426,119 @@ class ScopeManager:
             symbol_id=symbol_id,
             symbol_type=symbol_type,
             scope_path="external",
-            is_external=True
+            is_external=True,
+            is_heuristic=is_heuristic,
         )
 
         partition = self._get_partition_key(name)
         lock = self._get_partition_lock(partition)
-        
+
         with lock.write_lock():
-            self._partitioned_global[partition][name] = symbol_info
+            cands = self._global_candidates[partition].setdefault(name, {})
+            if stdlib:
+                # Stdlib registrations claim the flat key outright (preserves
+                # the historical stdlib-precedence contract).
+                cands.clear()
+            else:
+                # External export tables are single-winner (DependencyIndexer
+                # resolves key collisions deterministically and re-registers
+                # the winner); a later external registration replaces prior
+                # external candidates while project (non-external) candidates
+                # stay intact and outrank externals at resolution time.
+                for existing_id in [
+                    sid for sid, cand in cands.items()
+                    if cand.is_external and sid != symbol_id
+                ]:
+                    del cands[existing_id]
+            cands[symbol_id] = symbol_info
+            self._partitioned_global[partition][name] = self._candidate_view(cands)
 
     def iter_global_symbols(self, prefix: str = "") -> Iterator[Tuple[str, SymbolInfo]]:
         """Iterate registered global symbols whose name starts with prefix.
 
         Used for package re-export aliasing (``from .mod import *`` in
         __init__.py) which must enumerate a submodule's public names.
+        Deterministic sorted order; ambiguity sentinels are skipped because
+        they are not a concrete symbol to copy.
 
         Each partition is snapshotted before yielding: callers register
         aliases mid-iteration (``define_symbol`` inside the loop), and a
         live ``dict.items()`` view raises ``RuntimeError`` on mutation.
         """
         with self._global_lock:
-            for table in self._partitioned_global.values():
-                for name, info in list(table.items()):
-                    if not prefix or name.startswith(prefix):
-                        yield name, info
+            partitions = sorted(self._partitioned_global)
+        for part in partitions:
+            with self._global_lock:
+                items = sorted(
+                    self._partitioned_global.get(part, {}).items()
+                )
+            for name, info in items:
+                if getattr(info, "is_ambiguous", False):
+                    continue
+                if not prefix or name.startswith(prefix):
+                    yield name, info
+
+    def _local_symbol_candidates(self, scope: str, name: str) -> List[SymbolInfo]:
+        partition = self._get_partition_key(scope)
+        lock = self._get_partition_lock(partition)
+        with lock.read_lock():
+            cands = (
+                self._local_candidates.get(partition, {})
+                .get(scope, {})
+                .get(name, {})
+            )
+            return sorted(cands.values(), key=lambda i: (i.symbol_id, i.symbol_type))
+
+    def _global_symbol_candidates(self, name: str) -> List[SymbolInfo]:
+        partition = self._get_partition_key(name)
+        lock = self._get_partition_lock(partition)
+        with lock.read_lock():
+            cands = self._global_candidates.get(partition, {}).get(name, {})
+            return sorted(cands.values(), key=lambda i: (i.symbol_id, i.symbol_type))
+
+    def resolve_symbol_candidates(
+        self, name: str, lang_hint: str | None = None
+    ) -> List[SymbolInfo]:
+        """Return every concrete candidate for ``name`` in deterministic order.
+
+        Collisions are preserved (never last-write-wins): project (non-
+        external) candidates outrank externals; external candidates prefer
+        verified export-table hits over heuristic prefix synthesis.
+        """
+        # 1. Local scopes (innermost first).
+        for scope in reversed(self._scope_stack):
+            local = self._local_symbol_candidates(scope, name)
+            if local:
+                return local
+
+        # 2. Flat global lookup — project symbols win over same-named
+        #    externals; multiple project definitions stay ambiguous.
+        flat = self._global_symbol_candidates(name)
+        project = [c for c in flat if not c.is_external]
+        if project:
+            return project
+
+        # 3. Namespaced external keys (per-language external fallback).
+        if lang_hint:
+            for ns_name in _namespaced_keys(name, lang_hint):
+                ns = self._global_symbol_candidates(ns_name)
+                if ns:
+                    verified = [c for c in ns if not c.is_heuristic]
+                    return verified or ns
+
+        if flat:
+            verified = [c for c in flat if not c.is_heuristic]
+            return verified or flat
+        return []
 
     def resolve_symbol(self, name: str, lang_hint: str | None = None) -> Optional[SymbolInfo]:
         """
         Resolve symbol by searching from the current scope stack outward,
         then check the exact global partition matching the name.
+
+        Duplicate definitions produce an explicit ambiguity sentinel with
+        ``is_ambiguous=True`` and sorted ``ambiguous_candidates`` — never an
+        insertion-order winner.
 
         With ``lang_hint`` (the importing file's language), namespaced
         external keys (``"{lang}:{name}"`` — including the JS/TS sibling
@@ -394,42 +546,29 @@ class ScopeManager:
         symbols always win over same-named externals (e.g. a project-local
         ``json`` module beats the stdlib stub).
         """
-        stack = self._scope_stack
-
-        # 1. Search local scopes (innermost first)
-        for scope in reversed(stack):
-            partition = self._get_partition_key(scope)
-            lock = self._get_partition_lock(partition)
-            with lock.read_lock():
-                local_map = self._partitioned_local[partition].get(scope)
-                if local_map and name in local_map:
-                    return local_map[name]
-
-        # 2. Flat global lookup — a project-defined (non-external) symbol wins
-        #    over same-named externals. An *external* flat hit is only held as
-        #    a fallback: the namespaced keys still pick the hint's own language
-        #    first (the flat key is last-writer-wins across languages).
-        flat_hit = self._resolve_global_flat(name)
-        if flat_hit is not None and not flat_hit.is_external:
-            return flat_hit
-
-        # 3. Namespaced external keys (per-language external fallback)
-        if lang_hint:
-            for ns_name in _namespaced_keys(name, lang_hint):
-                info = self._resolve_global(ns_name)
-                if info:
-                    return info
-        return flat_hit
+        candidates = self.resolve_symbol_candidates(name, lang_hint)
+        if not candidates:
+            return None
+        if len(candidates) == 1:
+            return candidates[0]
+        ids = tuple(sorted(c.symbol_id for c in candidates))
+        return SymbolInfo(
+            symbol_id="",
+            symbol_type="ambiguous",
+            scope_path=candidates[0].scope_path,
+            is_external=all(c.is_external for c in candidates),
+            is_ambiguous=True,
+            ambiguous_candidates=ids,
+        )
 
     def _resolve_global(self, name: str) -> Optional[SymbolInfo]:
-        """Exact global-partition lookup for ``name``."""
-        primary_partition = self._get_partition_key(name)
-        lock = self._get_partition_lock(primary_partition)
-        with lock.read_lock():
-            global_map = self._partitioned_global[primary_partition]
-            if name in global_map:
-                return global_map[name]
-        return None
+        """Exact global-partition lookup for ``name`` (ambiguity-aware)."""
+        candidates = self._global_symbol_candidates(name)
+        if not candidates:
+            return None
+        return self._candidate_view(
+            {c.symbol_id: c for c in candidates}
+        )
 
     # Historical alias — flat lookup used by unhinted callers
     _resolve_global_flat = _resolve_global
@@ -484,6 +623,8 @@ class ScopeManager:
         # 1. Exact match
         info = self.resolve_symbol(name, lang_hint)
         if info:
+            if getattr(info, "is_ambiguous", False):
+                return None
             return info
 
         # 2. Module prefix match (for external symbols)
@@ -492,9 +633,16 @@ class ScopeManager:
             for i in range(len(parts) - 1, 0, -1):
                 prefix = ".".join(parts[:i])
                 prefix_info = self.resolve_symbol(prefix, lang_hint)
-                if prefix_info and prefix_info.is_external:
-                    # Synthesize SymbolInfo for the sub-symbol
-                    # We assume it exists if the parent module is external.
+                if (
+                    prefix_info
+                    and not getattr(prefix_info, "is_ambiguous", False)
+                    and prefix_info.is_external
+                ):
+                    # Synthesize SymbolInfo for the sub-symbol. The parent
+                    # being external is an assumption, not a verified export
+                    # hit — mark heuristic so downstream confidence and
+                    # endpoint materialization keep provenance distinct
+                    # (ARCH-GRAPH-001).
                     # Separator guard (f6ae6dea546c): a prefix synthesized for
                     # an intermediate module (e.g. `pyarrow/compute`) carries
                     # no trailing delimiter — without the guard the member
@@ -509,7 +657,8 @@ class ScopeManager:
                         symbol_id=f"{prefix_info.symbol_id}{sep}{'.'.join(parts[i:])}",
                         symbol_type="external",
                         scope_path=prefix_info.scope_path,
-                        is_external=True
+                        is_external=True,
+                        is_heuristic=True,
                     )
 
         # 2b. Slash-subpath prefix match — npm `@scope/pkg/sub`, go `pkg/sub`,
@@ -522,7 +671,11 @@ class ScopeManager:
             for i in range(len(parts) - 1, min_prefix - 1, -1):
                 prefix = "/".join(parts[:i])
                 prefix_info = self.resolve_symbol(prefix, lang_hint)
-                if prefix_info and prefix_info.is_external:
+                if (
+                    prefix_info
+                    and not getattr(prefix_info, "is_ambiguous", False)
+                    and prefix_info.is_external
+                ):
                     # Same separator guard as the dotpath branch
                     # (f6ae6dea546c): `pkg/sub` + `x` must not become
                     # `pkg/subx` when the intermediate prefix was synthesized.
@@ -532,6 +685,7 @@ class ScopeManager:
                         symbol_type="external",
                         scope_path=prefix_info.scope_path,
                         is_external=True,
+                        is_heuristic=True,
                     )
 
         # 2c. Hyphen/underscore first-segment variant — cargo manifests declare
@@ -542,12 +696,17 @@ class ScopeManager:
                 if variant == first:
                     continue
                 variant_info = self.resolve_symbol(variant, lang_hint)
-                if variant_info and variant_info.is_external:
+                if (
+                    variant_info
+                    and not getattr(variant_info, "is_ambiguous", False)
+                    and variant_info.is_external
+                ):
                     return SymbolInfo(
                         symbol_id=f"{variant_info.symbol_id}{rest}" if rest else variant_info.symbol_id,
                         symbol_type="external",
                         scope_path=variant_info.scope_path,
                         is_external=True,
+                        is_heuristic=True,
                     )
 
         return None
@@ -569,8 +728,16 @@ class ScopeManager:
         for part in partitions:
             lock = self._get_partition_lock(part)
             with lock.read_lock():
-                for info in self._partitioned_global[part].values():
-                    seen.add(info.symbol_id)
+                cand_map = self._global_candidates.get(part, {})
+                if cand_map:
+                    for cands in cand_map.values():
+                        for sid in cands:
+                            if sid:
+                                seen.add(sid)
+                else:
+                    for info in self._partitioned_global[part].values():
+                        if info.symbol_id:
+                            seen.add(info.symbol_id)
         return len(seen)
 
     def get_global_symbols(self) -> dict[str, dict[str, dict[str, Any]]]:
@@ -588,7 +755,9 @@ class ScopeManager:
                         "symbol_type": info.symbol_type,
                         "scope_path": info.scope_path,
                         "is_external": info.is_external,
-                        "is_heuristic": info.is_heuristic
+                        "is_heuristic": info.is_heuristic,
+                        "is_ambiguous": info.is_ambiguous,
+                        "ambiguous_candidates": list(info.ambiguous_candidates),
                     }
                     for name, info in self._partitioned_global[part].items()
                 }
@@ -600,15 +769,36 @@ class ScopeManager:
             for part, symbols_map in data.items():
                 lock = self._get_partition_lock(part)
                 with lock.write_lock():
-                    self._partitioned_global[part] = {
-                        name: SymbolInfo(
+                    loaded: Dict[str, SymbolInfo] = {}
+                    loaded_cands: Dict[str, Dict[str, SymbolInfo]] = {}
+                    for name, info in symbols_map.items():
+                        sym_info = SymbolInfo(
                             symbol_id=info["symbol_id"],
                             symbol_type=info["symbol_type"],
                             scope_path=info["scope_path"],
                             is_external=info.get("is_external", False),
-                            is_heuristic=info.get("is_heuristic", False)
+                            is_heuristic=info.get("is_heuristic", False),
+                            is_ambiguous=info.get("is_ambiguous", False),
+                            ambiguous_candidates=tuple(
+                                info.get("ambiguous_candidates", ())
+                            ),
                         )
-                        for name, info in symbols_map.items()
-                    }
+                        loaded[name] = sym_info
+                        if sym_info.is_ambiguous:
+                            loaded_cands[name] = {
+                                sid: SymbolInfo(
+                                    symbol_id=sid,
+                                    symbol_type="ambiguous",
+                                    scope_path=sym_info.scope_path,
+                                    is_external=sym_info.is_external,
+                                )
+                                for sid in sym_info.ambiguous_candidates
+                            }
+                        else:
+                            loaded_cands[name] = {
+                                sym_info.symbol_id: sym_info
+                            }
+                    self._partitioned_global[part] = loaded
+                    self._global_candidates[part] = loaded_cands
         self._invalidate_resolution_indexes()
 

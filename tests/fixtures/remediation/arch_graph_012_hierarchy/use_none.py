@@ -1,0 +1,2 @@
+class Orphan(Base):
+    pass

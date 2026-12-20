@@ -273,6 +273,10 @@ def _serialize_extraction_result(
                 _hier_val = e.metadata.get(_hier_key)
                 if _hier_val:
                     node[_hier_key] = _hier_val
+            # Export status must survive hollowing so orphan pruning keeps
+            # exported entry symbols (ARCH-GRAPH-011).
+            if e.metadata.get("is_exported"):
+                node["is_exported"] = True
             hollow_topology.append(node)
     hollow_bytes = msgpack.packb(hollow_topology)
 

@@ -103,7 +103,7 @@ RE_PY_FROM_IMPORT = re.compile(
 
 # JS/TS barrel re-exports in index.* files. [2]
 RE_JS_BRACED = re.compile(
-    r"export\s*\{([^}]*)\}\s*from\s*['\"]([^'\"]+)['\"]"
+    r"export\s+(?:type\s+)?\{([^}]*)\}\s*from\s*['\"]([^'\"]+)['\"]"
 )
 RE_JS_STAR_NS = re.compile(
     r"export\s+\*\s+as\s+(\w+)\s+from\s*['\"]([^'\"]+)['\"]"
@@ -190,34 +190,87 @@ _SOURCE_EXTS = frozenset({
 })
 
 
-def _resolve_spec_module(spec: str, parts: list[str]) -> str | None:
-    """Relative JS/Dart/Zig specifier → package-relative dotted module path.
+def _strip_source_ext(seg: str) -> str:
+    last = Path(seg)
+    if last.suffix.lower() in _SOURCE_EXTS:
+        return last.stem
+    return seg
 
-    ``./x``, ``../x``, ``../../x/y`` resolve against the barrel file's own
-    package parts; ``package:pkg/src/x.dart`` (Dart) resolves against ``src``.
-    A trailing source extension on the final segment is stripped. Returns None
-    when the specifier escapes the package or is package-external.
+
+def _resolve_spec_candidates(
+    spec: str, parts: list[str], *, file_relative: bool = False
+) -> list[str]:
+    """Relative JS/Dart/Zig specifier → ordered candidate dotted module paths.
+
+    ``parts`` are the barrel file's registered module parts. For stripped
+    package-entry modules (JS ``index``, Python ``__init__``, Rust init)
+    those parts ARE the containing package. For file-relative languages
+    (Dart/Zig) the last segment is the file stem, so the containing
+    directory is ``parts[:-1]``; the full-parts spelling is kept as a
+    deterministic fallback for callers that pass directory-only parts.
     """
-    segs = spec.split("/")
+    segs = [seg for seg in spec.split("/") if seg]
+    out: list[str] = []
+
+    def _add(seg_list: list[str]) -> None:
+        token = ".".join(seg_list)
+        if token and token not in out:
+            out.append(token)
+
     if segs and segs[0].startswith("package:"):
-        # package:pkg/src/x.dart → treat src/... as the package root.
-        segs = segs[0].split(":", 1)[1:] + segs[1:]
-        if "src" in segs:
-            i = segs.index("src")
-            segs = segs[i + 1:]
-            return ".".join(segs) if segs else None
-        return None
+        head = [seg for seg in segs[0].split(":", 1)[1].split("/") if seg]
+        rest = head + segs[1:]
+        path_segs = list(rest[1:]) if rest else []
+        if path_segs:
+            path_segs[-1] = _strip_source_ext(path_segs[-1])
+        if "src" in path_segs:
+            after_src = path_segs[path_segs.index("src") + 1:]
+            if after_src:
+                # Normalized trailing spelling (extension stripped), e.g.
+                # package:pkg/src/models.dart → models.
+                _add(after_src)
+        if not path_segs:
+            return out
+        bases: list[list[str]] = []
+        if file_relative and len(parts) > 1:
+            bases.append(parts[:-1])
+            bases.append(parts)
+        else:
+            bases.append(parts)
+        for base in bases:
+            _add(base + path_segs)
+        _add(path_segs)
+        return out
+
     up = 0
     while segs and segs[0] in (".", ".."):
         if segs[0] == "..":
             up += 1
         segs.pop(0)
     if not segs or up > len(parts):
-        return None
-    last = Path(segs[-1])
-    if last.suffix.lower() in _SOURCE_EXTS:
-        segs[-1] = last.stem
-    return ".".join(parts[: len(parts) - up] + segs)
+        return []
+    segs[-1] = _strip_source_ext(segs[-1])
+    bases = []
+    if file_relative and len(parts) > 1:
+        bases.append(parts[:-1])
+        bases.append(parts)
+    else:
+        bases.append(parts)
+    for base in bases:
+        if up > len(base):
+            continue
+        _add(base[: len(base) - up] + segs)
+    return out
+
+
+def _resolve_spec_module(
+    spec: str, parts: list[str], *, file_relative: bool = False
+) -> str | None:
+    """Primary package-relative dotted module path for a specifier."""
+    candidates = _resolve_spec_candidates(
+        spec, parts, file_relative=file_relative
+    )
+    return candidates[0] if candidates else None
 
 
 def iter_reexport_files(
@@ -292,6 +345,24 @@ def package_prefixes(
     return prefixes
 
 
+def _register_alias(
+    scope_manager, name: str, symbol_id: str, symbol_type: str
+) -> bool:
+    """Register an alias only when it is new or changes target.
+
+    Returns True when the table changed; fixpoint passes use this to detect
+    convergence (and repeated passes stay idempotent).
+    """
+    if not symbol_id:
+        return False
+    changed = scope_manager.define_symbol(
+        name, symbol_id, symbol_type, is_global=True
+    )
+    # The real ScopeManager reports whether the candidate table changed.
+    # Minimal duck-typed test doubles return None; treat that as a write.
+    return True if changed is None else bool(changed)
+
+
 def alias_export(
     scope_manager,
     prefixes: list[str],
@@ -303,7 +374,7 @@ def alias_export(
     under every package-name variant in ``prefixes``.
 
     ``orig == '*'`` enumerates the target module's registered public members.
-    Returns the number of aliases registered.
+    Returns the number of newly-changed aliases.
     """
     pkg_dotted = prefixes[0]
     if orig == "*":
@@ -312,26 +383,35 @@ def alias_export(
         for reg_name, info in scope_manager.iter_global_symbols(prefix):
             leaf = reg_name[len(prefix):]
             if "." not in leaf and not leaf.startswith("_"):
+                changed = False
                 for p in prefixes:
-                    scope_manager.define_symbol(
-                        f"{p}.{leaf}", info.symbol_id,
-                        info.symbol_type, is_global=True,
-                    )
-                count += 1
+                    if _register_alias(
+                        scope_manager,
+                        f"{p}.{leaf}",
+                        info.symbol_id,
+                        info.symbol_type,
+                    ):
+                        changed = True
+                if changed:
+                    count += 1
         return count
     info = scope_manager.resolve_symbol_dotpath(f"{target_module}.{orig}")
     if info is None:
         # `from . import loader` / `export * as ns` — name is a submodule
         # (module entities are registered by the module-entity pass).
         info = scope_manager.resolve_symbol(f"{pkg_dotted}.{orig}")
-    if info is None:
+    if info is None or getattr(info, "is_ambiguous", False):
         return 0
+    changed_any = False
     for p in prefixes:
-        scope_manager.define_symbol(
-            f"{p}.{public}", info.symbol_id,
-            info.symbol_type, is_global=True,
-        )
-    return 1
+        if _register_alias(
+            scope_manager,
+            f"{p}.{public}",
+            info.symbol_id,
+            info.symbol_type,
+        ):
+            changed_any = True
+    return 1 if changed_any else 0
 
 
 # ---------------------------------------------------------------------------
@@ -381,13 +461,18 @@ def reexports_js(src, parts, prefixes, scope_manager) -> int:
         if target_module is None:
             continue
         info = scope_manager.resolve_symbol_dotpath(target_module)
-        if info is not None:
+        if info is not None and not getattr(info, "is_ambiguous", False):
+            changed = False
             for p in prefixes:
-                scope_manager.define_symbol(
-                    f"{p}.{m.group(1)}", info.symbol_id,
-                    info.symbol_type, is_global=True,
-                )
-            aliased += 1
+                if _register_alias(
+                    scope_manager,
+                    f"{p}.{m.group(1)}",
+                    info.symbol_id,
+                    info.symbol_type,
+                ):
+                    changed = True
+            if changed:
+                aliased += 1
     for m in RE_JS_STAR.finditer(src):
         target_module = _resolve_spec_module(m.group(1), parts)
         if target_module is None:
@@ -514,30 +599,47 @@ def reexports_dart(src, parts, prefixes, scope_manager) -> int:
     """`export 'src/x.dart' show A, B;` / `hide C;` / bare whole-library."""
     aliased = 0
     for m in RE_DART_EXPORT.finditer(src):
-        target_module = _resolve_spec_module(m.group(1), parts)
-        if target_module is None:
+        candidates = _resolve_spec_candidates(
+            m.group(1), parts, file_relative=True
+        )
+        if not candidates:
             continue
         if m.group(2):  # show A, B — alias only listed names
-            for item in m.group(2).split(","):
-                item = item.strip()
-                if item:
-                    aliased += alias_export(
-                        scope_manager, prefixes, target_module, item, item
-                    )
+            for target_module in candidates:
+                per_target = 0
+                for item in m.group(2).split(","):
+                    item = item.strip()
+                    if item:
+                        per_target += alias_export(
+                            scope_manager, prefixes, target_module, item, item
+                        )
+                if per_target:
+                    aliased += per_target
+                    break
         else:  # bare or hide — alias all public members (minus hidden)
             hidden = set()
             if m.group(3):
                 hidden = {x.strip() for x in m.group(3).split(",") if x.strip()}
-            prefix = f"{target_module}."
-            for reg_name, info in scope_manager.iter_global_symbols(prefix):
-                leaf = reg_name[len(prefix):]
-                if "." not in leaf and not leaf.startswith("_") and leaf not in hidden:
-                    for p in prefixes:
-                        scope_manager.define_symbol(
-                            f"{p}.{leaf}", info.symbol_id,
-                            info.symbol_type, is_global=True,
-                        )
-                    aliased += 1
+            for target_module in candidates:
+                prefix = f"{target_module}."
+                per_target = 0
+                for reg_name, info in scope_manager.iter_global_symbols(prefix):
+                    leaf = reg_name[len(prefix):]
+                    if "." not in leaf and not leaf.startswith("_") and leaf not in hidden:
+                        changed = False
+                        for p in prefixes:
+                            if _register_alias(
+                                scope_manager,
+                                f"{p}.{leaf}",
+                                info.symbol_id,
+                                info.symbol_type,
+                            ):
+                                changed = True
+                        if changed:
+                            per_target += 1
+                if per_target:
+                    aliased += per_target
+                    break
     return aliased
 
 
@@ -553,13 +655,20 @@ def reexports_swift(src, parts, prefixes, scope_manager) -> int:
             info = scope_manager.resolve_symbol_dotpath(f"{pkg_dotted}.{target}")
         if info is None:
             continue
+        if getattr(info, "is_ambiguous", False):
+            continue
         leaf = target.rsplit(".", 1)[-1]
+        changed = False
         for p in prefixes:
-            scope_manager.define_symbol(
-                f"{p}.{leaf}", info.symbol_id,
-                info.symbol_type, is_global=True,
-            )
-        aliased += 1
+            if _register_alias(
+                scope_manager,
+                f"{p}.{leaf}",
+                info.symbol_id,
+                info.symbol_type,
+            ):
+                changed = True
+        if changed:
+            aliased += 1
     return aliased
 
 
@@ -602,38 +711,106 @@ def reexports_zig(src, parts, prefixes, scope_manager) -> int:
     aliased = 0
     for m in RE_ZIG_EXPORT.finditer(src):
         public, spec, field = m.group(1), m.group(2), m.group(3)
-        target_module = _resolve_spec_module(spec, parts)
-        if target_module is None:
+        candidates = _resolve_spec_candidates(spec, parts, file_relative=True)
+        if not candidates:
             continue
         if field:
             # `pub const Foo = @import("foo.zig").Foo;` — single decl.
-            aliased += alias_export(scope_manager, prefixes, target_module, field, public)
+            for target_module in candidates:
+                n = alias_export(
+                    scope_manager, prefixes, target_module, field, public
+                )
+                if n:
+                    aliased += n
+                    break
         else:
             # `pub const x = @import("x.zig");` — whole-module alias.
-            info = scope_manager.resolve_symbol_dotpath(target_module)
-            if info is not None:
+            for target_module in candidates:
+                info = scope_manager.resolve_symbol_dotpath(target_module)
+                if info is None or getattr(info, "is_ambiguous", False):
+                    continue
+                changed = False
                 for p in prefixes:
-                    scope_manager.define_symbol(
-                        f"{p}.{public}", info.symbol_id,
-                        info.symbol_type, is_global=True,
-                    )
-                aliased += 1
+                    if _register_alias(
+                        scope_manager,
+                        f"{p}.{public}",
+                        info.symbol_id,
+                        info.symbol_type,
+                    ):
+                        changed = True
+                if changed:
+                    aliased += 1
+                break
     return aliased
+
+
+def _haskell_module_export_lists(src: str):
+    """Yield ``(module_name, export_list_body)`` with balanced parentheses.
+
+    A regex ``\\(([^)]*)\\)`` truncates at the first nested constructor list
+    (``Stack(..)``), dropping following export items. The scanner tracks
+    nesting so the full list is captured.
+    """
+    header_re = re.compile(r"^[ \t]*module[ \t]+([\w.']+)[ \t]*\(", re.MULTILINE)
+    for m in header_re.finditer(src):
+        start = m.end() - 1
+        depth = 0
+        end = None
+        for i in range(start, len(src)):
+            ch = src[i]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    end = i
+                    break
+        if end is not None:
+            yield m.group(1), src[start + 1:end]
+
+
+def _split_haskell_export_items(body: str) -> list[str]:
+    items: list[str] = []
+    depth = 0
+    start = 0
+    for i, ch in enumerate(body):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            items.append(body[start:i].strip())
+            start = i + 1
+    items.append(body[start:].strip())
+    return [item for item in items if item]
+
+
+def _haskell_candidates(
+    target: str, parts: list[str], prefixes: list[str]
+) -> list[str]:
+    cands: list[str] = [target]
+    if "." not in target and len(parts) > 1:
+        cands.append(".".join(parts[:-1] + [target]))
+    for p in reversed(prefixes):
+        if p != target:
+            cands.append(f"{p}.{target}")
+    seen: set[str] = set()
+    out: list[str] = []
+    for c in cands:
+        if c not in seen:
+            seen.add(c)
+            out.append(c)
+    return out
 
 
 def reexports_haskell(src, parts, prefixes, scope_manager) -> int:
     aliased = 0
-    for m in RE_HS_MODULE_HEADER.finditer(src):
-        for item in m.group(2).split(","):
-            item = item.strip()
-            if not item:
-                continue
+    for _module, export_body in _haskell_module_export_lists(src):
+        for item in _split_haskell_export_items(export_body):
             if item.startswith("module "):
                 # `module N` — re-export all of N's exported entities.
                 target = item[len("module "):].strip()
-                candidates = [target] + [
-                    f"{p}.{target}" for p in reversed(prefixes) if p != target
-                ]
+                candidates = _haskell_candidates(target, parts, prefixes)
                 for cand in candidates:
                     n = alias_export(scope_manager, prefixes, cand, "*", "*")
                     if n:
@@ -641,11 +818,9 @@ def reexports_haskell(src, parts, prefixes, scope_manager) -> int:
                         break
             elif "." in item:
                 # `N.f` — qualified single-entity re-export. `N` is a module
-                # path; try it bare, then package-prefixed.
+                # path; try it bare, containing-directory, then package-prefixed.
                 target, orig = item.rsplit(".", 1)
-                candidates = [target] + [
-                    f"{p}.{target}" for p in reversed(prefixes) if p != target
-                ]
+                candidates = _haskell_candidates(target, parts, prefixes)
                 for cand in candidates:
                     n = alias_export(scope_manager, prefixes, cand, orig, orig)
                     if n:
@@ -702,36 +877,64 @@ def register_package_reexports(
     if not file_parts:
         return 0
     if root is None:
-        from batho.core.config import get_active_root
+        from batho.core.config import ConfigRootNotSetError, get_active_root
 
-        root = get_active_root()
-    aliased = 0
+        try:
+            root = get_active_root()
+        except ConfigRootNotSetError:
+            root = None
+    records: list[tuple[str, list[str], str, list[str], str]] = []
     for fpath, parts, language in iter_reexport_files(file_parts):
         src = read_source(fpath)
         if src is None:
             continue
-        variants = derived_module_variants(root, parts) if root else []
+        variants = derived_module_variants(Path(root), parts) if root else []
         prefixes = package_prefixes(parts, language, variants)
+        if not prefixes:
+            continue
+        records.append((fpath, parts, language, prefixes, src))
+    records.sort(key=lambda item: (item[0], tuple(item[1]), item[2]))
+
+    def _dispatch(
+        language: str,
+        src: str,
+        parts: list[str],
+        prefixes: list[str],
+    ) -> int:
         if language == "python":
-            aliased += reexports_python(src, parts, prefixes, scope_manager)
-        elif language == "js":
-            aliased += reexports_js(src, parts, prefixes, scope_manager)
-        elif language == "rust":
-            aliased += reexports_rust(src, parts, prefixes, scope_manager)
-        elif language == "dart":
-            aliased += reexports_dart(src, parts, prefixes, scope_manager)
-        elif language == "swift":
-            aliased += reexports_swift(src, parts, prefixes, scope_manager)
-        elif language == "scala":
-            aliased += reexports_scala(src, parts, prefixes, scope_manager)
-        elif language == "zig":
-            aliased += reexports_zig(src, parts, prefixes, scope_manager)
-        elif language == "haskell":
-            aliased += reexports_haskell(src, parts, prefixes, scope_manager)
-        elif language == "julia":
-            aliased += reexports_julia(src, parts, prefixes, scope_manager)
-        elif language == "elixir":
-            aliased += reexports_elixir(src, parts, prefixes, scope_manager)
+            return reexports_python(src, parts, prefixes, scope_manager)
+        if language == "js":
+            return reexports_js(src, parts, prefixes, scope_manager)
+        if language == "rust":
+            return reexports_rust(src, parts, prefixes, scope_manager)
+        if language == "dart":
+            return reexports_dart(src, parts, prefixes, scope_manager)
+        if language == "swift":
+            return reexports_swift(src, parts, prefixes, scope_manager)
+        if language == "scala":
+            return reexports_scala(src, parts, prefixes, scope_manager)
+        if language == "zig":
+            return reexports_zig(src, parts, prefixes, scope_manager)
+        if language == "haskell":
+            return reexports_haskell(src, parts, prefixes, scope_manager)
+        if language == "julia":
+            return reexports_julia(src, parts, prefixes, scope_manager)
+        if language == "elixir":
+            return reexports_elixir(src, parts, prefixes, scope_manager)
+        return 0
+
+    # Deterministic fixpoint: chained re-exports (A re-exports B re-exports C)
+    # converge regardless of path/registration order. A chain of N barrel
+    # records closes in at most N passes (worst-case one hop per pass).
+    aliased = 0
+    max_passes = max(1, len(records))
+    for _ in range(max_passes):
+        pass_added = 0
+        for _fpath, parts, language, prefixes, src in records:
+            pass_added += _dispatch(language, src, parts, prefixes)
+        aliased += pass_added
+        if pass_added == 0:
+            break
     if aliased and logger is not None:
         logger.info("package_reexports_registered", aliases=aliased)
     return aliased
