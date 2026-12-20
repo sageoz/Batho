@@ -1,13 +1,12 @@
 """
-Unified file I/O utilities for Batho.
+batho/utils/file_io.py — Unified file I/O utilities with locking.
 
 Provides consistent file reading and writing operations with:
 - Size limits and binary detection
 - Encoding normalization
-- Atomic writes
+- Durable atomic writes
+- Reentrant inter-process locking
 - Error handling
-
-This consolidates duplicate file operations from across the codebase.
 """
 
 from __future__ import annotations
@@ -15,21 +14,20 @@ from __future__ import annotations
 import json
 import os
 import threading
+import uuid
 from pathlib import Path
-from typing import Any, Union
+from typing import Any
 
 from batho.core.config import get_config_cached
 from batho.utils.encoding import normalize_to_utf8
 from batho.utils.hash import _is_binary, compute_bytes_hash
 from batho.utils.logging import get_logger
 
-LOGGER = get_logger(__name__)
-
-
+LOGGER = get_logger(__name__, component="file_io")
 
 
 def read_file_bytes(
-    filepath: Union[str, Path],
+    filepath: str | Path,
     max_size_kb: int | None = None,
     normalize_encoding: bool = True,
     detect_binary: bool = False,
@@ -86,43 +84,43 @@ def read_file_bytes(
         return None
 
 
-def read_file_text(
-    filepath: Union[str, Path],
-    max_size_kb: int | None = None,
-    encoding: str = "utf-8",
-    errors: str = "replace",
-) -> str | None:
-    """
-    Read file as text with encoding fallback.
-
-    Args:
-        filepath: Path to the file to read.
-        max_size_kb: Maximum file size in KB.
-        encoding: Preferred encoding.
-        errors: Error handling strategy.
-
-    Returns:
-        File content as string, or None if file cannot be read.
-    """
-    bytes_content = read_file_bytes(
-        filepath, max_size_kb=max_size_kb, normalize_encoding=False, detect_binary=True
-    )
-
-    if bytes_content is None:
-        return None
-
+def _fsync_directory(directory: Path) -> None:
+    """Best-effort directory fsync after atomic rename (unsupported on Windows)."""
+    if os.name == "nt":
+        return
     try:
-        return bytes_content.decode(encoding, errors="strict")
-    except UnicodeDecodeError:
-        # Use the encoding utility's fallback mechanism
-        from batho.utils.encoding import decode_bytes_with_fallback
-
-        return decode_bytes_with_fallback(bytes_content, errors=errors)
+        dir_fd = os.open(str(directory), os.O_RDONLY)
+    except OSError as exc:
+        LOGGER.debug(
+            "directory_fsync_failed",
+            directory=str(directory),
+            stage="open",
+            error=str(exc),
+        )
+        return
+    try:
+        os.fsync(dir_fd)
+    except OSError as exc:
+        LOGGER.debug(
+            "directory_fsync_failed",
+            directory=str(directory),
+            stage="fsync",
+            error=str(exc),
+        )
+    finally:
+        try:
+            os.close(dir_fd)
+        except OSError as exc:
+            LOGGER.debug(
+                "directory_fsync_close_failed",
+                directory=str(directory),
+                error=str(exc),
+            )
 
 
 def write_atomically(
-    path: Union[str, Path],
-    content: Union[str, bytes, dict],
+    path: str | Path,
+    content: str | bytes | dict[str, Any],
     *,
     is_json: bool = False,
     encoding: str = "utf-8",
@@ -130,9 +128,10 @@ def write_atomically(
     ensure_parent: bool = True,
 ) -> bool:
     """
-    Write content to file atomically.
+    Write content to file atomically with durability.
 
-    Creates a temporary file, writes content, then renames to avoid partial writes.
+    Creates a temporary file, writes and fsyncs content, then renames to avoid
+    partial writes, and fsyncs the parent directory where supported.
 
     Args:
         path: Target file path.
@@ -172,25 +171,36 @@ def write_atomically(
         if path.exists():
             try:
                 original_mode = path.stat().st_mode & 0o7777
-            except OSError:
-                pass
+            except OSError as exc:
+                LOGGER.debug(
+                    "original_mode_stat_failed",
+                    path=str(path),
+                    error=str(exc),
+                )
 
         # Write to temporary file with a unique name
-        import uuid
         tmp_path = path.with_suffix(f".tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
-        
+
         with open(tmp_path, "wb") as f:
             f.write(bytes_content)
+            f.flush()
+            os.fsync(f.fileno())
 
         if original_mode is not None:
             try:
                 os.chmod(tmp_path, original_mode)
-            except OSError:
-                pass
+            except OSError as exc:
+                LOGGER.debug(
+                    "temp_file_chmod_failed",
+                    temp_path=str(tmp_path),
+                    error=str(exc),
+                )
 
         # Atomic rename
         tmp_path.replace(path)
         tmp_path = None
+
+        _fsync_directory(path.parent)
 
         LOGGER.debug("file_written_atomically", path=str(path))
         return True
@@ -211,90 +221,175 @@ def write_atomically(
         return False
 
 
+class _HeldLock:
+    """Process-local record of a held lock file."""
 
+    __slots__ = ("owner_thread", "depth", "fd", "backend")
+
+    def __init__(self, owner_thread: int, fd: Any, backend: str) -> None:
+        self.owner_thread = owner_thread
+        self.depth = 1
+        self.fd = fd
+        self.backend = backend
 
 
 class InterProcessLock:
     """An advisory file lock to prevent concurrent build/patch runs on the same repository."""
 
     _acquired_paths: set[Path] = set()
+    _held_locks: dict[Path, _HeldLock] = {}
+    _registry_lock = threading.Lock()
 
     def __init__(self, lock_file_path: Path | str) -> None:
         self.lock_file_path = Path(lock_file_path).resolve()
         self.fd: Any = None
+        self._acquire_count = 0
+
+    def _close_fd(self, fd: Any, operation: str) -> None:
+        if fd is None:
+            return
+        try:
+            fd.close()
+        except Exception as exc:
+            LOGGER.debug(
+                "lock_release_failed",
+                operation=operation,
+                path=str(self.lock_file_path),
+                error=str(exc),
+            )
+
+    def _acquire_os_lock(self) -> tuple[Any, str]:
+        try:
+            import fcntl
+        except ImportError:
+            pass
+        else:
+            fd = open(self.lock_file_path, "w")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                self._close_fd(fd, "acquire_failure")
+                raise RuntimeError(
+                    "Another Batho process is already running on this repository."
+                ) from None
+            except BaseException:
+                self._close_fd(fd, "acquire_failure")
+                raise
+            return fd, "fcntl"
+
+        try:
+            import msvcrt
+        except ImportError:
+            # Basic lock-file checking fallback if neither is available
+            if self.lock_file_path.exists():
+                raise RuntimeError(
+                    "Another Batho process is already running on this repository."
+                )
+            self.lock_file_path.touch()
+            return None, "fallback"
+
+        fd = open(self.lock_file_path, "w")
+        try:
+            msvcrt.locking(fd.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            self._close_fd(fd, "acquire_failure")
+            raise RuntimeError(
+                "Another Batho process is already running on this repository."
+            ) from None
+        except BaseException:
+            self._close_fd(fd, "acquire_failure")
+            raise
+        return fd, "msvcrt"
+
+    def _release_os_lock(self, fd: Any, backend: str) -> None:
+        if backend == "fcntl":
+            import fcntl
+
+            if fd is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except Exception as exc:
+                    LOGGER.debug(
+                        "lock_release_failed",
+                        operation="unlock",
+                        path=str(self.lock_file_path),
+                        error=str(exc),
+                    )
+                self._close_fd(fd, "close")
+            return
+
+        if backend == "msvcrt":
+            import msvcrt
+
+            if fd is not None:
+                try:
+                    fd.seek(0)
+                    msvcrt.locking(fd.fileno(), msvcrt.LK_UNLCK, 1)
+                except Exception as exc:
+                    LOGGER.debug(
+                        "lock_release_failed",
+                        operation="unlock",
+                        path=str(self.lock_file_path),
+                        error=str(exc),
+                    )
+                self._close_fd(fd, "close")
+            return
+
+        try:
+            if self.lock_file_path.exists():
+                self.lock_file_path.unlink()
+        except Exception as exc:
+            LOGGER.debug(
+                "lock_release_failed",
+                operation="unlink",
+                path=str(self.lock_file_path),
+                error=str(exc),
+            )
 
     def __enter__(self) -> InterProcessLock:
-        try:
-            import fcntl
-            self.fd = open(self.lock_file_path, "w")
-            try:
-                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                self.fd.close()
-                self.fd = None
-                raise RuntimeError("Another Batho process is already running on this repository.")
-            except BaseException:
-                self.fd.close()
-                self.fd = None
-                raise
-        except ImportError:
-            # Fallback for Windows
-            try:
-                import msvcrt
-                self.fd = open(self.lock_file_path, "w")
-                try:
-                    msvcrt.locking(self.fd.fileno(), msvcrt.LK_NBLCK, 1)
-                except (OSError, IOError):
-                    self.fd.close()
-                    self.fd = None
-                    raise RuntimeError("Another Batho process is already running on this repository.")
-                except BaseException:
-                    self.fd.close()
-                    self.fd = None
-                    raise
-            except ImportError:
-                # Basic lock-file checking fallback if neither is available
-                if self.lock_file_path.exists():
-                    raise RuntimeError("Another Batho process is already running on this repository.")
-                self.lock_file_path.touch()
-        
-        InterProcessLock._acquired_paths.add(self.lock_file_path)
-        return self
+        with self._registry_lock:
+            held = self._held_locks.get(self.lock_file_path)
+            if held is not None:
+                if held.owner_thread != threading.get_ident():
+                    raise RuntimeError(
+                        "This repository lock is already held by another thread."
+                    )
+                held.depth += 1
+                self._acquire_count += 1
+                self.fd = held.fd
+                return self
+
+            fd, backend = self._acquire_os_lock()
+            self._held_locks[self.lock_file_path] = _HeldLock(
+                owner_thread=threading.get_ident(),
+                fd=fd,
+                backend=backend,
+            )
+            self._acquired_paths.add(self.lock_file_path)
+            self.fd = fd
+            self._acquire_count += 1
+            return self
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
-        InterProcessLock._acquired_paths.discard(self.lock_file_path)
-        try:
-            import fcntl
-            if self.fd:
-                try:
-                    fcntl.flock(self.fd, fcntl.LOCK_UN)
-                except Exception:
-                    pass
-                try:
-                    self.fd.close()
-                except Exception:
-                    pass
-                self.fd = None
-        except ImportError:
-            try:
-                import msvcrt
-                if self.fd:
-                    try:
-                        self.fd.seek(0)
-                        msvcrt.locking(self.fd.fileno(), msvcrt.LK_UNLCK, 1)
-                    except Exception:
-                        pass
-                    try:
-                        self.fd.close()
-                    except Exception:
-                        pass
+        with self._registry_lock:
+            held = self._held_locks.get(self.lock_file_path)
+            if held is None or self._acquire_count <= 0:
+                LOGGER.debug(
+                    "lock_release_skipped",
+                    path=str(self.lock_file_path),
+                    reason="not_acquired",
+                )
+                return
+            held.depth -= 1
+            self._acquire_count -= 1
+            if held.depth > 0:
+                if self._acquire_count == 0:
                     self.fd = None
-            except ImportError:
-                try:
-                    if self.lock_file_path.exists():
-                        self.lock_file_path.unlink()
-                except Exception:
-                    pass
+                return
+            self._held_locks.pop(self.lock_file_path, None)
+            self._acquired_paths.discard(self.lock_file_path)
+            self.fd = None
+            self._release_os_lock(held.fd, held.backend)
 
     @classmethod
     def is_locked_by_other(cls, lock_file_path: Path | str) -> bool:
@@ -302,13 +397,18 @@ class InterProcessLock:
             path = Path(lock_file_path).resolve()
             if not path.exists():
                 return False
-            if path in cls._acquired_paths:
-                return False
+            with cls._registry_lock:
+                if path in cls._acquired_paths:
+                    return False
             lock = cls(path)
             with lock:
                 return False
         except RuntimeError:
             return True
-        except Exception:
+        except Exception as exc:
+            LOGGER.debug(
+                "lock_status_check_failed",
+                path=str(lock_file_path),
+                error=str(exc),
+            )
             return False
-
