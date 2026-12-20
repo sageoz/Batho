@@ -70,7 +70,8 @@ class CommentClassifyHook:
         The engine's scan (T16 wiring) tags candidate comment entities with a
         transient ``_marker_text`` metadata hint; this hook converts the hint
         into the final E2 metadata and removes the transient key. Entities
-        without the hint pass through untouched.
+        without the hint pass through untouched. Metadata already stamped by
+        the inline pass is left byte-identical and only provenance is recorded.
         """
         changed = 0
         for entity in ctx.entities:
@@ -80,11 +81,20 @@ class CommentClassifyHook:
             marker_text = meta.pop("_marker_text", None)
             if marker_text is None:
                 continue
-            meta.update(
-                classify_marker(
-                    str(marker_text), ctx.language, ctx.tree_root is not None
-                )
+            marker_str = str(marker_text)
+            expected_kind = marker_str.rstrip(":").strip().lower() or "comment"
+            has_parse_tree = ctx.tree_root is not None
+            inline_stamped = (
+                meta.get("marker_comment") is True
+                and meta.get("rationale_kind") == expected_kind
+                and "language" in meta
+                and meta.get("language") == ctx.language
+                and (has_parse_tree or meta.get("line_scan_fallback") is True)
             )
+            if not inline_stamped:
+                meta.update(
+                    classify_marker(marker_str, ctx.language, has_parse_tree)
+                )
             ctx.record_hook_mark(self.plugin_id, entity)
             changed += 1
         return StageResult(changed=changed > 0, detail={"classified": changed})
