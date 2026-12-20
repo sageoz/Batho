@@ -866,3 +866,158 @@ def test_poisoned_entities_do_not_abort_detection():
     members = [set(c.member_entity_ids) for c in communities]
     assert {"a1", "a2"} in members, "healthy cluster lost to poisoned entities"
     assert {"b1", "b2"} in members, "healthy cluster lost to poisoned entities"
+
+
+# ----------------------------------------------------------------------
+# ARCH-GRAPH-023: relationship input order must not influence clustering
+# ----------------------------------------------------------------------
+
+_GRAPH_023_EIDS = [f"v{i:02d}" for i in range(15)]
+_GRAPH_023_EDGES = [
+    ("v00", "v01"), ("v00", "v09"), ("v00", "v14"), ("v01", "v02"),
+    ("v01", "v09"), ("v02", "v03"), ("v03", "v04"), ("v03", "v07"),
+    ("v03", "v12"), ("v04", "v05"), ("v05", "v06"), ("v05", "v07"),
+    ("v06", "v07"), ("v06", "v12"), ("v07", "v08"), ("v07", "v09"),
+    ("v08", "v09"), ("v08", "v10"), ("v08", "v11"), ("v09", "v10"),
+    ("v10", "v11"), ("v11", "v12"), ("v12", "v13"), ("v13", "v14"),
+]
+
+
+def _relationship_orders(edges: list[tuple[str, str]]) -> list[list[tuple[str, str]]]:
+    original = list(edges)
+    reversed_order = list(reversed(edges))
+    # deterministic non-trivial permutations
+    interleaved = [edges[i] for i in range(1, len(edges), 2)] + [
+        edges[i] for i in range(0, len(edges), 2)
+    ]
+    swapped = [tuple(sorted(edge, reverse=True)) for edge in edges]
+    return [original, reversed_order, interleaved, swapped]
+
+
+def test_arch_graph_023_relationship_order_byte_identical():
+    import json
+
+    files = {f"pkg/{eid}.py": [eid] for eid in _GRAPH_023_EIDS}
+    orders = _relationship_orders(_GRAPH_023_EDGES)
+    for algorithm in ("leiden", "louvain", "greedy_modularity"):
+        cfg = {
+            "domain_grouping": False,
+            "min_community_entities": 2,
+            "algorithm": algorithm,
+            "seed": 1234,
+        }
+        payloads = []
+        for order in orders:
+            graph = _make_graph(files, order)
+            communities = detect_communities(graph, cfg)
+            rows = [c.to_dict() for c in communities]
+            payloads.append(json.dumps(rows, sort_keys=True))
+        assert len(set(payloads)) == 1, (
+            f"{algorithm}: shuffled relationship order changed communities"
+        )
+
+
+def test_arch_graph_023_equal_weight_reattachment_tie_break():
+    """Equal-weight reattachment edges must choose a deterministic total
+    order (neighbor id ascending), independent of relationship insertion."""
+    files = {"pkg/graph.py": ["a1", "a2", "a3", "b1", "b2", "b3", "h"]}
+    edges = [
+        ("a1", "a2"), ("a2", "a3"), ("a3", "a1"),
+        ("b1", "b2"), ("b2", "b3"), ("b3", "b1"),
+        ("h", "a1"), ("h", "a2"), ("h", "a3"),
+        ("h", "b1"), ("h", "b2"), ("h", "b3"),
+    ]
+    orders = _relationship_orders(edges)
+    for algorithm in ("leiden", "louvain", "greedy_modularity"):
+        cfg = {
+            "domain_grouping": False,
+            "min_community_entities": 2,
+            "algorithm": algorithm,
+            "seed": 1234,
+            "superhub_degree_percentile": 50,
+        }
+        signatures = set()
+        for order in orders:
+            graph = _make_graph(files, order)
+            communities = detect_communities(graph, cfg)
+            signature = tuple(sorted(
+                (tuple(sorted(c.member_entity_ids)), c.heuristic_label)
+                for c in communities
+            ))
+            signatures.add(signature)
+            hub_community = next(
+                set(c.member_entity_ids)
+                for c in communities
+                if "h" in c.member_entity_ids
+            )
+            assert "a1" in hub_community, (
+                f"{algorithm}: equal-weight tie did not break on lowest neighbor id"
+            )
+        assert len(signatures) == 1, (
+            f"{algorithm}: equal-weight tie depended on relationship order"
+        )
+
+
+# ----------------------------------------------------------------------
+# ARCH-GRAPH-024: mixed-core superhub/star components stay covered
+# ----------------------------------------------------------------------
+
+
+def _arch_graph_024_mixed_star_graph():
+    files: dict[str, list[str]] = {
+        "tri/t1.py": ["t1"],
+        "tri/t2.py": ["t2"],
+        "tri/t3.py": ["t3"],
+        "star/h.py": ["h"],
+        "star/x.py": ["x"],
+        "star/y.py": ["y"],
+        "star/z.py": ["z"],
+    }
+    rels: list[tuple] = [
+        ("t1", "t2", RelationshipType.CALLS),
+        ("t2", "t3", RelationshipType.CALLS),
+        ("t3", "t1", RelationshipType.CALLS),
+        ("h", "x", RelationshipType.CALLS),
+        ("h", "y", RelationshipType.CALLS),
+        ("h", "z", RelationshipType.CALLS),
+    ]
+    for i in range(196):
+        a, b = f"p{i}a", f"p{i}b"
+        files[f"pairs/p{i}a.py"] = [a]
+        files[f"pairs/p{i}b.py"] = [b]
+        rels.append((a, b, RelationshipType.CALLS))
+    return _make_graph(files, rels)
+
+
+def test_arch_graph_024_mixed_core_star_component_covered():
+    """An independent hub-and-spoke component beside a clusterable core must
+    materialize as a residual community — every non-noise entity appears in
+    exactly one live leaf row under both flat and domain-grouped detection."""
+    for domain_grouping in (False, True):
+        graph = _arch_graph_024_mixed_star_graph()
+        communities = detect_communities(
+            graph,
+            {"domain_grouping": domain_grouping},
+        )
+        has_children = {
+            c.parent_id for c in communities if c.parent_id is not None
+        }
+        leaves = [
+            c
+            for c in communities
+            if c.id not in has_children and c.absorbed_into is None
+        ]
+        covered = [
+            eid for c in leaves for eid in c.member_entity_ids
+        ]
+        assert len(covered) == len(set(covered)), (
+            f"domain_grouping={domain_grouping}: duplicated leaf coverage"
+        )
+        assert set(covered) == set(graph.entities), (
+            f"domain_grouping={domain_grouping}: dropped "
+            f"{sorted(set(graph.entities) - set(covered))}"
+        )
+        leaf_members = [set(c.member_entity_ids) for c in leaves]
+        assert {"h", "x", "y", "z"} in leaf_members, (
+            f"domain_grouping={domain_grouping}: star component not materialized"
+        )

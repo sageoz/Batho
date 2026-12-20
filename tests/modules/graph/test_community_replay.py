@@ -415,10 +415,286 @@ def test_report_written_when_replay_runs(tmp_path):
     import json as _json
 
     journal.write_text(
-        _json.dumps(_label_entry(["a", "b"], "L")) + "\n", encoding="utf-8"
+        _json.dumps(_label_entry(["a", "b"], "L")) + "\n", encoding="utf-8",
     )
     rows = _rows((7, ["a", "b"]))
     result = replay_from_journal(rows, bundle_dir, None)
     assert result is not None
     assert result["counts"]["replayed"] == 1
     assert (agent_dir / "last_replay.json").exists()
+
+
+# ----------------------------------------------------------------------
+# ARCH-GRAPH-021: labels on interior/parent communities are replayable
+# ----------------------------------------------------------------------
+
+
+def _interior_rows():
+    def row(cid, members, parent=None, level=0):
+        return {
+            "community_id": cid,
+            "name": f"comm{cid}",
+            "parent_id": parent,
+            "level": level,
+            "member_entity_ids": sorted(members),
+            "entity_count": len(members),
+            "absorbed_into": None,
+            "heuristic_label": f"comm{cid}",
+        }
+
+    return [
+        row(90, ["a", "b", "c", "d"], level=0),
+        row(1, ["a", "b"], parent=90, level=1),
+        row(2, ["c", "d"], parent=90, level=1),
+    ]
+
+
+def test_arch_graph_021_split_parent_label_replays():
+    """A label recorded for a target that becomes interior after replaying a
+    split must replay onto the parent union row — never `membership-fragmented`."""
+    rows = _rows((9, ["a", "b", "c", "d"]))
+    journal = [
+        _label_entry(["a", "b", "c", "d"], "Split Parent"),
+        _split_entry(
+            ["a", "b", "c", "d"],
+            [["a", "b"], ["c", "d"]],
+            names=["AB", "CD"],
+        ),
+    ]
+    report = replay_refinements(rows, journal)
+    assert report["counts"]["replayed"] == 2
+    assert report["counts"]["dead"] == 0
+    assert report["dead"] == []
+    parent = next(r for r in rows if r["community_id"] == 9)
+    assert parent["llm_label"] == "Split Parent"
+    children = [r for r in rows if r.get("parent_id") == 9]
+    assert len(children) == 2
+    assert all(not c.get("llm_label") for c in children)
+
+
+def test_arch_graph_021_natural_interior_parent_label_replays():
+    rows = _interior_rows()
+    journal = [_label_entry(["a", "b", "c", "d"], "Parent Label")]
+    report = replay_refinements(rows, journal)
+    assert report["counts"]["replayed"] == 1
+    assert report["counts"]["dead"] == 0
+    parent = next(r for r in rows if r["community_id"] == 90)
+    assert parent["llm_label"] == "Parent Label"
+
+
+def test_arch_graph_021_apply_split_target_label_journals_interior_and_replays(
+    monkeypatch,
+):
+    """Apply a label on a split target: the journal anchors post-transform
+    membership + target role, and regeneration replay lands it on the parent."""
+    from pathlib import Path
+
+    from batho.core.config import loader
+    from batho.modules.graph.community_decisions import (
+        CommunityDecisions,
+        apply_decisions,
+        compute_bundle_hash,
+        journal_entries_for_decisions,
+    )
+
+    monkeypatch.setattr(
+        loader, "get_active_root", lambda: Path("/tmp/batho-replay-test")
+    )
+    graph = _fake_graph()
+    rows = _full_rows()
+    bundle_hash = compute_bundle_hash(rows, graph)
+    decisions = CommunityDecisions.model_validate({
+        "schema": "batho.community_decisions.v1",
+        "based_on_label_input_hash": bundle_hash,
+        "labels": [{
+            "community_id": 2,
+            "name": "Billing Split Parent",
+        }],
+        "splits": [{
+            "community_id": 2,
+            "sub_groups": [["bill_1"], ["bill_2", "bill_3"]],
+            "names": ["Charge", "Billing IO"],
+            "evidence": ["two roles"],
+        }],
+    })
+    applied_rows, errors, _stats = apply_decisions(
+        decisions, rows, graph, bundle_hash, min_community_entities=3,
+    )
+    assert errors == []
+    entries = journal_entries_for_decisions(decisions, applied_rows)
+    label_entry = next(e for e in entries if e["op"] == "label")
+    assert sorted(label_entry["member_ids"]) == ["bill_1", "bill_2", "bill_3"]
+    assert label_entry["payload"].get("target_role") == "interior"
+
+    fresh = copy.deepcopy(rows)
+    for row in fresh:
+        row["community_id"] += 100
+    report = replay_refinements(
+        fresh, entries, graph, min_size=3, max_card_tokens=200,
+    )
+    assert report["counts"]["dead"] == 0
+    assert report["counts"]["replayed"] == 2
+    parent = next(
+        r
+        for r in fresh
+        if sorted(r["member_entity_ids"]) == ["bill_1", "bill_2", "bill_3"]
+        and r.get("parent_id") is None
+    )
+    assert parent["llm_label"] == "Billing Split Parent"
+
+
+def test_arch_graph_021_duplicate_membership_target_role_disambiguates(
+    monkeypatch,
+):
+    from pathlib import Path
+
+    from batho.core.config import loader
+
+    monkeypatch.setattr(
+        loader, "get_active_root", lambda: Path("/tmp/batho-replay-test")
+    )
+    def make_rows():
+        return [
+            {
+                "community_id": 10,
+                "name": "root",
+                "parent_id": None,
+                "level": 0,
+                "member_entity_ids": ["a", "b"],
+                "entity_count": 2,
+                "absorbed_into": None,
+                "heuristic_label": "root",
+            },
+            {
+                "community_id": 11,
+                "name": "child",
+                "parent_id": 10,
+                "level": 1,
+                "member_entity_ids": ["a", "b"],
+                "entity_count": 2,
+                "absorbed_into": None,
+                "heuristic_label": "child",
+            },
+        ]
+
+    parent_rows = make_rows()
+    parent_entry = _label_entry(["a", "b"], "Parent Label")
+    parent_entry["payload"]["target_role"] = "interior"
+    parent_entry["payload"]["target_level"] = 0
+    replay_refinements(parent_rows, [parent_entry])
+    assert parent_rows[0]["llm_label"] == "Parent Label"
+    assert not parent_rows[1].get("llm_label")
+
+    child_rows = make_rows()
+    child_entry = _label_entry(["a", "b"], "Child Label")
+    child_entry["payload"]["target_role"] = "leaf"
+    child_entry["payload"]["target_level"] = 1
+    replay_refinements(child_rows, [child_entry])
+    assert child_rows[1]["llm_label"] == "Child Label"
+    assert not child_rows[0].get("llm_label")
+
+
+# ----------------------------------------------------------------------
+# ARCH-GRAPH-022: merge + label regeneration replay (already fixed)
+# ----------------------------------------------------------------------
+
+
+def test_arch_graph_022_merge_label_regeneration_replay(monkeypatch):
+    """Regression guard: a label on a merge target anchors to the post-merge
+    union in the journal and replays after regeneration renumbers ids."""
+    from pathlib import Path
+
+    from batho.core.config import loader
+    from batho.modules.graph.community_decisions import (
+        CommunityDecisions,
+        apply_decisions,
+        compute_bundle_hash,
+        journal_entries_for_decisions,
+    )
+
+    monkeypatch.setattr(
+        loader, "get_active_root", lambda: Path("/tmp/batho-replay-test")
+    )
+    graph = _fake_graph()
+    rows = _full_rows()
+    auth_members = ["auth_1", "auth_2", "auth_3"]
+    ext_members = ["ext_1", "ext_2", "ext_3"]
+    bundle_hash = compute_bundle_hash(rows, graph)
+    decisions = CommunityDecisions.model_validate({
+        "schema": "batho.community_decisions.v2",
+        "labels": [{
+            "community_id": 0,
+            "name": "United Pipeline",
+            "member_digest": compute_member_digest(auth_members),
+        }],
+        "merges": [{
+            "into": 0,
+            "members": [1],
+            "evidence": ["same parent dir src"],
+            "member_digests": [
+                compute_member_digest(auth_members),
+                compute_member_digest(ext_members),
+            ],
+        }],
+    })
+    applied_rows, errors, stats = apply_decisions(
+        decisions, rows, graph, bundle_hash, min_community_entities=3,
+    )
+    assert errors == []
+    assert stats["applied"] == 2
+    entries = journal_entries_for_decisions(decisions, applied_rows)
+    label_entry = next(e for e in entries if e["op"] == "label")
+    assert sorted(label_entry["member_ids"]) == sorted(auth_members + ext_members)
+
+    # Simulate regeneration: same membership under different community ids.
+    fresh = copy.deepcopy(rows)
+    renumber = {0: 42, 1: 7, 2: 99}
+    for row in fresh:
+        row["community_id"] = renumber[row["community_id"]]
+        if row.get("parent_id") is not None:
+            row["parent_id"] = renumber.get(row["parent_id"], row["parent_id"])
+    report = replay_refinements(
+        fresh, entries, graph, min_size=3, max_card_tokens=200,
+    )
+    assert report["counts"]["replayed"] == 2
+    assert report["counts"]["dead"] == 0
+    union_row = next(
+        r
+        for r in fresh
+        if sorted(r["member_entity_ids"]) == sorted(auth_members + ext_members)
+        and r.get("absorbed_into") is None
+    )
+    assert union_row["llm_label"] == "United Pipeline"
+
+
+def test_arch_graph_022_label_on_already_absorbed_row_rejected(monkeypatch):
+    from pathlib import Path
+
+    from batho.core.config import loader
+    from batho.modules.graph.community_decisions import (
+        CommunityDecisions,
+        apply_decisions,
+        compute_bundle_hash,
+    )
+
+    monkeypatch.setattr(
+        loader, "get_active_root", lambda: Path("/tmp/batho-replay-test")
+    )
+    graph = _fake_graph()
+    rows = _full_rows()
+    rows[1]["absorbed_into"] = 0
+    decisions = CommunityDecisions.model_validate({
+        "schema": "batho.community_decisions.v2",
+        "labels": [{
+            "community_id": 1,
+            "name": "Dead Label",
+            "member_digest": compute_member_digest(
+                ["ext_1", "ext_2", "ext_3"]
+            ),
+        }],
+    })
+    new_rows, errors, _stats = apply_decisions(
+        decisions, rows, graph, compute_bundle_hash(rows, graph),
+    )
+    assert new_rows is None
+    assert any("absorbed" in error for error in errors)

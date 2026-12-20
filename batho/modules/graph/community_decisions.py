@@ -26,6 +26,7 @@ Contract:
 from __future__ import annotations
 
 from collections import Counter
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -345,6 +346,8 @@ def build_candidates(
     graph: Any,
     min_community_entities: int = 3,
     max_cluster_size: int = 50,
+    *,
+    root: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Deterministic review candidates: tiny communities, name-affinity
     grey-band pairs, oversized leaves. Sorted by (kind, id) for stable
@@ -404,7 +407,8 @@ def build_candidates(
                 # dominant_dirs) — absolute checkout paths must not leak
                 # into the agent-facing bundle.
                 "file_paths": [
-                    display_path(p) for p in (row.get("file_paths") or [])[:5]
+                    display_path(p, root)
+                    for p in (row.get("file_paths") or [])[:5]
                 ],
             })
             continue
@@ -1367,13 +1371,30 @@ def journal_entries_for_decisions(
             "run_uuid": run_uuid,
         }
 
+    has_children = {
+        r.get("parent_id") for r in new_rows if r.get("parent_id") is not None
+    }
     for d in decisions.labels:
         row = by_id.get(d.community_id)
         if row is None:
             continue
+        payload: dict[str, Any] = {
+            "name": d.name,
+            "summary": d.summary,
+            "confidence": d.confidence,
+            "target_role": (
+                "interior" if d.community_id in has_children else "leaf"
+            ),
+            "target_level": int(row.get("level") or 0),
+        }
+        parent = by_id.get(row.get("parent_id"))
+        if parent is not None:
+            payload["parent_digest"] = compute_member_digest(
+                parent.get("member_entity_ids") or []
+            )
         entries.append(_record(
             "label",
-            {"name": d.name, "summary": d.summary, "confidence": d.confidence},
+            payload,
             row.get("member_entity_ids") or [],
         ))
     for d in decisions.merges:

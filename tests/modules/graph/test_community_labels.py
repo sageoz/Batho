@@ -276,3 +276,151 @@ class TestCardMachineIndependence:
         # already-relative → unchanged (up to tail truncation)
         assert display_path("src/auth.py") == "src/auth.py"
         assert display_path("") == ""
+
+
+# ----------------------------------------------------------------------
+# ARCH-GRAPH-020: root-normalize heuristic label inputs (labels, cards,
+# card hashes, bundle hashes must be checkout-independent)
+# ----------------------------------------------------------------------
+
+
+class _DetEntity:
+    def __init__(self, eid: str, name: str, file: str):
+        from batho.core.schemas import EntityType
+
+        self.id = eid
+        self.name = name
+        self.file = file
+        self.type = EntityType.FUNCTION
+        self.metadata = {}
+        self.signature = None
+
+
+class _DetRel:
+    def __init__(self, source_id: str, target_id: str):
+        from batho.core.schemas import RelationshipType
+
+        self.source_id = source_id
+        self.target_id = target_id
+        self.type = RelationshipType.CALLS
+        self.confidence = 1.0
+
+
+class _DetGraph:
+    def __init__(self, files_by_eid: dict[str, list[str]], edges: list[tuple[str, str]]):
+        self.entities = {
+            eid: _DetEntity(eid, eid, path)
+            for path, eids in files_by_eid.items()
+            for eid in eids
+        }
+        self.relationships = [_DetRel(s, t) for s, t in edges]
+        degrees: dict[str, int] = {}
+        for rel in self.relationships:
+            degrees[rel.source_id] = degrees.get(rel.source_id, 0) + 1
+            degrees[rel.target_id] = degrees.get(rel.target_id, 0) + 1
+        self._degrees = degrees
+
+    def degree_by_endpoint(self, eid: str) -> int:
+        return self._degrees.get(eid, 0)
+
+
+def _root_graph(root: Path) -> _DetGraph:
+    """Same repo-relative layout under any checkout prefix: root-level files,
+    a one-level directory, and a live-shaped `batho/core` path."""
+    layout = {
+        "core_entry.py": ["root_alpha", "root_beta"],
+        "billing/charge.py": ["charge_start", "charge_audit", "charge_cancel"],
+        "batho/core/engine.py": ["engine_start", "engine_stop", "engine_run"],
+    }
+    files_by_eid: dict[str, list[str]] = {}
+    edges: list[tuple[str, str]] = []
+    for rel, eids in layout.items():
+        files_by_eid[str(root / rel)] = list(eids)
+        for a, b in zip(eids, eids[1:]):
+            edges.append((a, b))
+    return _DetGraph(files_by_eid, edges)
+
+
+def test_arch_graph_020_labels_cards_and_hashes_root_independent(tmp_path, monkeypatch):
+    from batho.core.config import loader
+    from batho.modules.graph.community import communities_to_rows, detect_communities
+    from batho.modules.graph.community_decisions import compute_bundle_hash
+
+    roots = [
+        tmp_path / "Alice Repo",
+        tmp_path / "opt" / "checkout" / "repo",
+    ]
+    fingerprints = []
+    for root in roots:
+        root.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(loader, "get_active_root", lambda root=root: root)
+        graph = _root_graph(root)
+        communities = detect_communities(
+            graph, {"domain_grouping": False, "min_community_entities": 2}
+        )
+        rows = sorted(
+            communities_to_rows(communities),
+            key=lambda r: r["community_id"],
+        )
+        cards = [
+            build_community_card(row, graph)
+            for row in rows
+        ]
+        fingerprints.append((
+            [r["heuristic_label"] for r in rows],
+            cards,
+            [card_input_hash(c) for c in cards],
+            compute_bundle_hash(rows, graph),
+        ))
+
+    labels = [fp[0] for fp in fingerprints]
+    cards = [fp[1] for fp in fingerprints]
+    hashes = [fp[2] for fp in fingerprints]
+    bundle_hashes = [fp[3] for fp in fingerprints]
+    assert labels[0] == labels[1], (
+        f"heuristic labels leak checkout paths: {labels}"
+    )
+    assert cards[0] == cards[1], "community cards differ across checkout roots"
+    assert hashes[0] == hashes[1], "card_input_hash differs across checkout roots"
+    assert bundle_hashes[0] == bundle_hashes[1], (
+        "bundle hash differs across checkout roots"
+    )
+    blob = json.dumps({"labels": labels[0], "cards": cards[0]})
+    for leaked in ("Alice", "checkout", "Sageoz", "batho-wt"):
+        assert leaked not in blob, f"checkout segment {leaked!r} leaked into labels/cards"
+
+
+def test_arch_graph_020_outside_root_paths_degrade_to_name_tier(monkeypatch):
+    from batho.core.config import loader
+
+    monkeypatch.setattr(loader, "get_active_root", lambda: Path("/srv/repo"))
+    entities = {
+        "a": _Ent("a", "widget_parse"),
+        "b": _Ent("b", "widget_render"),
+    }
+    comm = _comm(
+        0,
+        ["a", "b"],
+        [
+            "/mnt/alice/Checkout/widget/parse.py",
+            "/mnt/alice/Checkout/widget/render.py",
+        ],
+    )
+    labels = _label([comm], entities)
+    assert labels == ["Widget"], (
+        f"outside-root path should degrade to name labeling, got {labels}"
+    )
+    assert "Alice" not in labels[0] and "Checkout" not in labels[0]
+
+
+def test_arch_graph_020_display_path_without_active_root_degrades(monkeypatch):
+    from batho.core.config import loader
+    from batho.core.config.loader import ConfigRootNotSetError
+
+    def _raise():
+        raise ConfigRootNotSetError("no active root")
+
+    monkeypatch.setattr(loader, "get_active_root", _raise)
+    assert display_path("src/auth.py") == "src/auth.py"
+    # absolute path without root context: keep tail, never crash
+    assert display_path("/opt/checkout/src/auth.py") == "checkout/src/auth.py"

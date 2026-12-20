@@ -61,6 +61,23 @@ _DEFAULT_GENERIC_DIR_BLOCKLIST: tuple[str, ...] = (
 )
 
 
+def _relationship_sort_key(rel: Any) -> tuple[str, str, str, float]:
+    """Canonical total order for clustering input relationships.
+
+    Endpoints are normalized to (lo, hi) so reversed-orientation duplicates
+    contribute in the same accumulation order; relation kind and confidence
+    complete the deterministic order.
+    """
+    src = str(getattr(rel, "source_id", ""))
+    tgt = str(getattr(rel, "target_id", ""))
+    lo, hi = (src, tgt) if src <= tgt else (tgt, src)
+    rel_type = getattr(rel, "type", None)
+    type_name = getattr(rel_type, "name", str(rel_type))
+    conf = getattr(rel, "confidence", None)
+    conf_val = 1.0 if conf is None else float(conf)
+    return (lo, hi, str(type_name), conf_val)
+
+
 @dataclass
 class Community:
     """A detected community of code entities."""
@@ -138,11 +155,12 @@ def _sample_graph_by_files(graph: "GraphBackend", sample_threshold: int) -> tupl
     for eid, ent in graph.entities.items():
         entities_by_file[getattr(ent, "file", "")].append(eid)
 
-    # Sort files by entity count descending; keep whole files until under threshold
+    # Sort files by entity count descending, then path asc; keep whole files
+    # until under threshold. Canonical tie-break makes sampling independent
+    # of entity iteration order.
     sorted_files = sorted(
         entities_by_file.items(),
-        key=lambda item: len(item[1]),
-        reverse=True,
+        key=lambda item: (-len(item[1]), item[0]),
     )
     kept_ids: set[str] = set()
     running_total = 0
@@ -153,12 +171,15 @@ def _sample_graph_by_files(graph: "GraphBackend", sample_threshold: int) -> tupl
         kept_ids.update(eids)
         running_total += count
 
-    filtered_rels = [
-        rel for rel in graph.relationships
-        if rel.type in _CLUSTERING_RELATIONS
-        and rel.source_id in kept_ids
-        and rel.target_id in kept_ids
-    ]
+    filtered_rels = sorted(
+        (
+            rel for rel in graph.relationships
+            if rel.type in _CLUSTERING_RELATIONS
+            and rel.source_id in kept_ids
+            and rel.target_id in kept_ids
+        ),
+        key=_relationship_sort_key,
+    )
     return kept_ids, filtered_rels
 
 
@@ -249,6 +270,12 @@ def detect_communities(graph: "GraphBackend", config: dict[str, Any] | None = No
             and rel.source_id in entity_ids_all
             and rel.target_id in entity_ids_all
         ]
+
+    # Canonicalize the clustering input: relationships arrive in extraction/
+    # worker completion order in production; sorting here makes adjacency
+    # insertion, pair-weight accumulation, and all downstream tie-breaks
+    # independent of that order.
+    whitelisted = sorted(whitelisted, key=_relationship_sort_key)
 
     try:
         import networkx as nx
@@ -533,7 +560,7 @@ def _repair_disconnected(
             stack = [start]
             while stack:
                 node = stack.pop()
-                for nbr in adjacency.get(node, {}):
+                for nbr in sorted(adjacency.get(node, {})):
                     if nbr in members and nbr not in seen:
                         seen.add(nbr)
                         comp.add(nbr)
@@ -561,7 +588,7 @@ def _run_clustering(
     if algorithm == "leiden":
         edges = [
             (a, b, w)
-            for (a, b), w in pair_weight.items()
+            for (a, b), w in sorted(pair_weight.items())
             if a in cluster_id_set and b in cluster_id_set
         ]
         try:
@@ -599,7 +626,7 @@ def _cluster_subset(
     if algorithm == "leiden":
         edges = [
             (a, b, w)
-            for (a, b), w in pair_weight.items()
+            for (a, b), w in sorted(pair_weight.items())
             if a in member_set and b in member_set
         ]
         if edges:
@@ -730,25 +757,32 @@ def _expand_atom_sets(
 
     dropped = 0
     multi = 0
-    for root, members in members_of_atom.items():
+    single = 0
+    dropped_single = 0
+    for root in sorted(members_of_atom):
+        members = members_of_atom[root]
         if len(members) <= 1:
+            single += 1
+            if root not in member_of:
+                dropped_single += 1
             continue
         multi += 1
         if root not in member_of:
             dropped += 1
 
     expanded_sets = [
-        {e for atom in aset for e in members_of_atom.get(atom, (atom,))}
+        {e for atom in sorted(aset) for e in members_of_atom.get(atom, (atom,))}
         for aset in final_sets
     ]
     expanded_member_of = {
         e: fi
-        for atom, fi in member_of.items()
-        for e in members_of_atom.get(atom, (atom,))
+        for atom, fi in sorted(member_of.items())
+        for e in sorted(members_of_atom.get(atom, (atom,)))
     }
 
     fragmented = 0
-    for root, members in members_of_atom.items():
+    for root in sorted(members_of_atom):
+        members = members_of_atom[root]
         if len(members) <= 1:
             continue
         if len({expanded_member_of.get(e) for e in members}) > 1:
@@ -757,8 +791,10 @@ def _expand_atom_sets(
         "ownership_coarsening",
         atoms=len(members_of_atom),
         multi_member_atoms=multi,
+        single_member_atoms=single,
         fragmented_atoms=fragmented,
         dropped_atoms=dropped,
+        dropped_single_member_atoms=dropped_single,
         compression=round(len(atom_of) / max(len(members_of_atom), 1), 2),
     )
     return expanded_sets, expanded_member_of
@@ -885,7 +921,7 @@ def _cluster_partition(
 
     pair_weight: dict[tuple[str, str], float] = {}
     adjacency: dict[str, dict[str, float]] = {}
-    for rel in whitelisted:
+    for rel in sorted(whitelisted, key=_relationship_sort_key):
         kind_w = edge_weights.get(rel.type.name, 0.0)
         if kind_w <= 0:
             continue
@@ -903,6 +939,15 @@ def _cluster_partition(
         pair_weight[key] = pair_weight.get(key, 0.0) + kind_w * conf
         adjacency.setdefault(a, {})[b] = adjacency.get(a, {}).get(b, 0.0) + kind_w * conf
         adjacency.setdefault(b, {})[a] = adjacency.get(b, {}).get(a, 0.0) + kind_w * conf
+
+    # Canonical insertion order for every downstream consumer: networkx
+    # edge insertion, clustering edges, reattachment, absorption, and
+    # adjacency-driven graph walks all read these dicts in order.
+    pair_weight = dict(sorted(pair_weight.items()))
+    adjacency = {
+        node: dict(sorted(nbrs.items()))
+        for node, nbrs in sorted(adjacency.items())
+    }
 
     # COM-01 (restored for the domain tier): a partition with NO clusterable
     # (nonzero-weight) intra-partition edges is ONE community. The residual
@@ -990,17 +1035,31 @@ def _cluster_partition(
     nx_graph.add_nodes_from(cluster_ids)
     nx_graph.add_weighted_edges_from(
         (a, b, w)
-        for (a, b), w in pair_weight.items()
+        for (a, b), w in sorted(pair_weight.items())
         if a in cluster_id_set and b in cluster_id_set
     )
+
+    def _flat_residual_fallback() -> "_ClusterResult":
+        return _residual_partition_result(
+            sorted(connected_ids),
+            isolate_ids,
+            adjacency,
+            atom_of,
+            coarsen,
+        )
+
     if nx_graph.number_of_edges() == 0:
-        return None
+        if collapse_on_edgeless:
+            return None
+        return _flat_residual_fallback()
 
     base_sets, algorithm = _run_clustering(
         algorithm, nx, nx_graph, pair_weight, adjacency, cluster_id_set, seed
     )
     if not base_sets:
-        return None
+        if collapse_on_edgeless:
+            return None
+        return _flat_residual_fallback()
 
     # ------------------------------------------------------------------
     # T15 node tree: interior nodes → parent rows; leaves → community
@@ -1056,10 +1115,14 @@ def _cluster_partition(
     # are atom ids (member_of keys are atom-space) — multiplicity is kept
     # per member entity so majority counting preserves entity-weighted
     # semantics exactly as pre-coarsening.
-    ent_file = {eid: getattr(graph.entities.get(eid), "file", "") or "" for eid in kept_ids}
+    ent_file = {
+        eid: getattr(graph.entities.get(eid), "file", "") or ""
+        for eid in sorted(kept_ids)
+    }
     file_members: dict[str, list[str]] = {}
     dir_members: dict[str, list[str]] = {}
-    for eid, fpath in ent_file.items():
+    for eid in sorted(ent_file):
+        fpath = ent_file[eid]
         if fpath:
             keyed = atom_of.get(eid, eid) if coarsen else eid
             file_members.setdefault(fpath, []).append(keyed)
@@ -1083,11 +1146,18 @@ def _cluster_partition(
     # all placed before stranded nodes start, so a stranded node whose only
     # neighbor is a hub always finds it in member_of (the stranding fix).
     def _reattach_by_weight(eid: str) -> bool:
-        best_idx, best_w = -1, 0.0
-        for nbr, w in adjacency.get(eid, {}).items():
+        best_idx, best_w, best_nbr = -1, 0.0, ""
+        for nbr in sorted(adjacency.get(eid, {})):
+            w = adjacency[eid][nbr]
             idx = member_of.get(nbr)
-            if idx is not None and w > best_w:
-                best_w, best_idx = w, idx
+            if idx is None or w <= 0.0:
+                continue
+            if (
+                best_idx < 0
+                or w > best_w
+                or (w == best_w and nbr < best_nbr)
+            ):
+                best_w, best_idx, best_nbr = w, idx, nbr
         if best_idx < 0:
             return False
         final_sets[best_idx].add(eid)
@@ -1106,6 +1176,47 @@ def _cluster_partition(
         if idx is not None:
             final_sets[idx].add(eid)
             member_of[eid] = idx
+
+    # Mixed-core residual materialization: in a graph with a clusterable
+    # core, an independent superhub/star component has no placed neighbor and
+    # fails file/dir affinity — the old reattachment loop returned False and
+    # silently dropped every star node. Materialize any still-unplaced
+    # superhub/stranded connected components as residual leaf communities so
+    # every keyed atom lands in exactly one output row.
+    unplaced = sorted(
+        eid for eid in (superhub_set | set(stranded_ids))
+        if eid not in member_of
+    )
+    if unplaced:
+        residual_set = set(unplaced)
+        seen_residual: set[str] = set()
+        residual_groups: list[set[str]] = []
+        for start in unplaced:
+            if start in seen_residual:
+                continue
+            comp = {start}
+            seen_residual.add(start)
+            stack = [start]
+            while stack:
+                node = stack.pop()
+                for nbr in sorted(adjacency.get(node, {})):
+                    if nbr in residual_set and nbr not in seen_residual:
+                        seen_residual.add(nbr)
+                        comp.add(nbr)
+                        stack.append(nbr)
+            residual_groups.append(comp)
+        for comp in residual_groups:
+            new_idx = len(final_sets)
+            final_sets.append(set(comp))
+            nodes.append((set(comp), 0, None))
+            owner_leaf[new_idx] = len(nodes) - 1
+            for eid in comp:
+                member_of[eid] = new_idx
+        LOGGER.info(
+            "community_residual_reattachment_unplaced",
+            atoms=len(unplaced),
+            communities=len(residual_groups),
+        )
 
     # ------------------------------------------------------------------
     # T1.4 small-community absorption: communities below min_size absorb
@@ -1128,8 +1239,9 @@ def _cluster_partition(
             continue
         comm = final_sets[si]
         scores: dict[int, float] = {}
-        for m in comm:
-            for nbr, w in adjacency.get(m, {}).items():
+        for m in sorted(comm):
+            for nbr in sorted(adjacency.get(m, {})):
+                w = adjacency[m][nbr]
                 idx = member_of.get(nbr)
                 if idx is not None and idx != si and idx in active:
                     scores[idx] = scores.get(idx, 0.0) + w
@@ -1144,14 +1256,18 @@ def _cluster_partition(
             )[0]
         if best_idx is None:
             best_idx = _attach_to_majority(
-                [cid for m in comm for cid in file_members.get(ent_file.get(m, ""), [])],
+                [
+                    cid
+                    for m in sorted(comm)
+                    for cid in file_members.get(ent_file.get(m, ""), [])
+                ],
                 self_idx=si,
             )
         if best_idx is None:
             best_idx = _attach_to_majority(
                 [
                     cid
-                    for m in comm
+                    for m in sorted(comm)
                     for cid in dir_members.get(
                         ent_file.get(m, "").rsplit("/", 1)[0], []
                     )
@@ -1224,6 +1340,27 @@ def _cluster_partition(
         # permanent fragmentation/coverage monitor (fragmented_atoms and
         # dropped_atoms both structurally zero post-fallback).
         final_sets, member_of = _expand_atom_sets(final_sets, member_of, atom_of)
+
+    # Coverage telemetry for ALL keyed atoms (not only multi-member ones):
+    # every keyed atom must appear in exactly one final community.
+    expected_atoms = (
+        {atom_of.get(e, e) for e in kept_ids} if coarsen else set(kept_ids)
+    )
+    missing_atoms = sorted(
+        atom for atom in expected_atoms if atom not in member_of
+    )
+    if missing_atoms:
+        LOGGER.warning(
+            "community_coverage_missing",
+            count=len(missing_atoms),
+            sample=missing_atoms[:10],
+        )
+    else:
+        LOGGER.info(
+            "community_coverage_complete",
+            keyed_atoms=len(expected_atoms),
+            communities=len(final_sets),
+        )
 
     # ------------------------------------------------------------------
     # Leaf attribution: eid -> leaf node idx (original leaf for clustered
@@ -1323,7 +1460,7 @@ def _component_sizes(
         while stack:
             node = stack.pop()
             size += 1
-            for nbr in adjacency.get(node, {}):
+            for nbr in sorted(adjacency.get(node, {})):
                 if nbr not in seen:
                     seen.add(nbr)
                     stack.append(nbr)
@@ -1351,12 +1488,14 @@ def _is_connected(
     members: set[str], adjacency: dict[str, dict[str, float]]
 ) -> bool:
     """True when the member set forms one component over whitelisted edges."""
-    start = next(iter(members))
+    if not members:
+        return False
+    start = min(members)
     seen = {start}
     stack = [start]
     while stack:
         node = stack.pop()
-        for nbr in adjacency.get(node, {}):
+        for nbr in sorted(adjacency.get(node, {})):
             if nbr in members and nbr not in seen:
                 seen.add(nbr)
                 stack.append(nbr)

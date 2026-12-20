@@ -142,6 +142,7 @@ def build_community_review_bundle(
             (parent or {}).get("llm_label") or (parent or {}).get("heuristic_label"),
             max_card_tokens,
             edge_profile=edge_profiles.get(cid),
+            root=root,
         )
         # Spec-03 E1: the v2 authoring anchor. Agents cannot hand-compute
         # membership digests — echoing it here is what makes v2 decisions
@@ -158,6 +159,7 @@ def build_community_review_bundle(
             community_cfg.get("min_community_entities", 3)
         ),
         max_cluster_size=int(community_cfg.get("max_cluster_size", 50)),
+        root=root,
     )
     bundle_hash = compute_bundle_hash(rows, graph, max_card_tokens)
 

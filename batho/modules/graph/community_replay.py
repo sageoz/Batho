@@ -6,8 +6,13 @@ partition entities, the rows covering any recorded membership are
 determined — replay needs no fragment identities from the past.
 
 Matching semantics:
-- exact — the covering rows' combined membership equals the recorded set;
-  the entry replays regardless of what ids detection assigned this run.
+- exact — labels match any non-absorbed row (leaf or interior parent)
+  whose membership equals the recorded set; structural ops match the
+  covering leaf partition exactly. A label recorded on an interior union
+  row replays onto that row (payload target_role/target_level disambiguate
+  duplicate memberships; legacy entries prefer leaf, then deepest level,
+  then lowest id). For structural ops the covering rows' combined
+  membership must equal the recorded set.
 - fuzzy (labels only, opt-in) — one row whose Jaccard overlap with the
   recorded set meets ``overlap_threshold``. Merges/splits never replay
   fuzzy: a label is cosmetic, a structural mutation on a 90% guess is not.
@@ -291,31 +296,119 @@ def _replay_split(entry, rows, covering, recorded, exact, claimed, touched, next
     return "replayed"
 
 
+def _row_role(
+    row: dict[str, Any], has_children: set[Any]
+) -> str:
+    return "interior" if row.get("community_id") in has_children else "leaf"
+
+
+def _select_exact_label_target(
+    matches: list[dict[str, Any]],
+    payload: dict[str, Any],
+    has_children: set[Any],
+) -> dict[str, Any]:
+    """Deterministic pick among non-absorbed rows with identical membership.
+
+    New journal entries carry ``target_role``/``target_level`` and narrow the
+    choice; legacy entries fall back to a documented total order: leaf rows
+    first (partition identity / pre-fix behavior), then deepest level, then
+    lowest community id.
+    """
+    candidates = list(matches)
+    role = payload.get("target_role")
+    if role not in ("leaf", "interior"):
+        role = None
+    if role is not None:
+        narrowed = [
+            r for r in candidates
+            if _row_role(r, has_children) == role
+        ]
+        if narrowed:
+            candidates = narrowed
+    level = payload.get("target_level")
+    if isinstance(level, int) and not isinstance(level, bool):
+        narrowed = [
+            r for r in candidates
+            if int(r.get("level") or 0) == level
+        ]
+        if narrowed:
+            candidates = narrowed
+    return min(
+        candidates,
+        key=lambda r: (
+            0 if _row_role(r, has_children) == "leaf" else 1,
+            -(int(r.get("level") or 0)),
+            int(r.get("community_id") or 0),
+        ),
+    )
+
+
 def _replay_label(entry, rows, covering, recorded, exact, e2r, overlap_threshold, report, describe) -> str:
-    name = entry.get("payload", {}).get("name")
+    payload = dict(entry.get("payload", {}) or {})
+    for meta_key in ("target_role", "target_level"):
+        if meta_key not in payload and meta_key in entry:
+            payload[meta_key] = entry[meta_key]
+    name = payload.get("name")
     if not name:
         report["dead"].append(describe(entry, "empty-label"))
         return "dead"
+    non_absorbed = [
+        r for r in rows if r.get("absorbed_into") is None
+    ]
+    has_children = {
+        r.get("parent_id") for r in rows if r.get("parent_id") is not None
+    }
+    # Exact first: every non-absorbed row, interior parents included — a
+    # parent row's membership is the union of its descendants, so a label
+    # recorded before/after a split stays replayable onto that row.
+    exact_matches = [
+        row
+        for row in non_absorbed
+        if {
+            str(m) for m in row.get("member_entity_ids") or []
+        } == recorded
+    ]
     target_row = None
     fuzzy = False
-    if exact and len(covering) == 1:
-        target_row = next(iter(covering.values()))
-    elif exact and len(covering) > 1:
-        # membership now spans several rows — the labelled whole is gone
+    if exact_matches:
+        target_row = _select_exact_label_target(
+            exact_matches, payload, has_children
+        )
+    elif exact:
+        # Recorded membership = union of several leaf rows, but no single
+        # row (interior or leaf) carries it — the labelled whole is gone.
         report["dead"].append(describe(entry, "membership-fragmented"))
         return "dead"
     elif overlap_threshold < 1.0:
-        # fuzzy: best single-row Jaccard over the rows sharing any member
-        best_row, best_ratio = None, 0.0
-        for row in sorted(covering.values(), key=lambda r: r.get("community_id", 0)):
-            members = set(str(m) for m in row.get("member_entity_ids") or [])
+        # fuzzy: best single-row Jaccard over all non-absorbed rows sharing
+        # any member (interior rows participate for the same union reason).
+        candidates = [
+            row
+            for row in non_absorbed
+            if {
+                str(m) for m in row.get("member_entity_ids") or []
+            } & recorded
+        ]
+        role = payload.get("target_role")
+        if role in ("leaf", "interior"):
+            narrowed = [
+                r for r in candidates if _row_role(r, has_children) == role
+            ]
+            if narrowed:
+                candidates = narrowed
+        best_row, best_ratio, best_diff = None, 0.0, 0
+        for row in sorted(
+            candidates, key=lambda r: int(r.get("community_id") or 0)
+        ):
+            members = {str(m) for m in row.get("member_entity_ids") or []}
             ratio = _jaccard(recorded, members)
-            if ratio > best_ratio or (
-                ratio == best_ratio
-                and best_row is not None
-                and len(members ^ recorded) < len(set(str(m) for m in best_row.get("member_entity_ids") or []) ^ recorded)
+            diff = len(members ^ recorded)
+            if (
+                best_row is None
+                or ratio > best_ratio
+                or (ratio == best_ratio and diff < best_diff)
             ):
-                best_row, best_ratio = row, ratio
+                best_row, best_ratio, best_diff = row, ratio, diff
         if best_row is not None and best_ratio >= overlap_threshold:
             target_row, fuzzy = best_row, True
     if target_row is None:

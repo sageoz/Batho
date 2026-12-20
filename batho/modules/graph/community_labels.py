@@ -48,6 +48,49 @@ _CARD_NOISY_META_KEYS = frozenset({"bsg.rules"})
 # their trailing segments after root-normalization — see display_path.
 _CARD_DIR_TAIL_SEGMENTS = 3
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_ROOT_DIR_LABEL: str = "Root"
+
+
+def _resolve_root(root: Path | None = None) -> Path | None:
+    """Resolve the root to normalize against: explicit → active → None.
+
+    Callers without an active root (direct ``detect_communities`` tests,
+    embedders) degrade gracefully instead of raising: relative paths stay
+    usable and absolute paths outside any known root are never treated as
+    repo-relative directory evidence.
+    """
+    if root is not None:
+        return Path(root)
+    from batho.core.config.loader import ConfigRootNotSetError, get_active_root
+
+    try:
+        return get_active_root()
+    except ConfigRootNotSetError:
+        return None
+
+
+def _root_relative_path(path: str, root: Path | None) -> str | None:
+    """Repo-relative path for paths under ``root`` or already relative.
+
+    Returns ``None`` for an absolute path that cannot be proven to live
+    under the root — callers degrade (skip directory evidence) rather than
+    leak machine-specific checkout segments.
+    """
+    if not path:
+        return ""
+    p = Path(path)
+    if not p.is_absolute():
+        return p.as_posix()
+    if root is None:
+        return None
+    try:
+        return p.relative_to(root).as_posix()
+    except ValueError:
+        pass
+    try:
+        return p.resolve().relative_to(root.resolve()).as_posix()
+    except (ValueError, OSError):
+        return None
 
 
 def display_path(path: str, root: Path | None = None) -> str:
@@ -64,15 +107,11 @@ def display_path(path: str, root: Path | None = None) -> str:
     already) keep their form before truncation: degrade gracefully,
     never fail on a stray path.
     """
-    from batho.core.config.loader import get_active_root
-
     rel = path
     if path:
-        base = root if root is not None else get_active_root()
-        try:
-            rel = str(Path(path).relative_to(base))
-        except ValueError:
-            pass
+        normalized = _root_relative_path(path, _resolve_root(root))
+        if normalized is not None:
+            rel = normalized
     return "/".join(rel.split("/")[-_CARD_DIR_TAIL_SEGMENTS:])
 
 
@@ -100,16 +139,28 @@ def _title_case(text: str) -> str:
     return " ".join(w.capitalize() for w in text.split() if w)
 
 
-def _dir_label(file_paths: list[str], blocklist: set[str]) -> str | None:
-    """Tier 1: plurality parent directory of member files, generic segments
-    dropped, remaining segments title-cased (`backend/app/services` →
-    "Backend Services")."""
+def _dir_label_from_relative(
+    relative_paths: list[str],
+    blocklist: set[str],
+    *,
+    include_root: bool = False,
+) -> str | None:
+    """Tier 1 over repo-relative paths: plurality parent directory of member
+    files, generic segments dropped, remaining segments title-cased
+    (`backend/app/services` → "Backend Services").
+
+    ``include_root`` counts checkout-rooted files (parent "") as directory
+    evidence and labels them with a stable root label — root-independent,
+    and unlike population-dependent c-TF-IDF it stays stable when unrelated
+    communities appear later (label carry-forward). Relative bare filenames
+    keep the legacy fallback order.
+    """
     dir_counts: Counter[str] = Counter()
-    for path in file_paths:
-        if not path:  # None/empty from poisoned entities or old artifacts
+    for rel in relative_paths:
+        if not rel:  # None/empty from poisoned entities or old artifacts
             continue
-        parent = path.rsplit("/", 1)[0] if "/" in path else ""
-        if parent:
+        parent = rel.rsplit("/", 1)[0] if "/" in rel else ""
+        if parent or include_root:
             dir_counts[parent] += 1
     if not dir_counts:
         return None
@@ -117,6 +168,8 @@ def _dir_label(file_paths: list[str], blocklist: set[str]) -> str | None:
     dominant = min(
         dir_counts.items(), key=lambda kv: (-kv[1], kv[0])
     )[0]
+    if dominant == "":
+        return _ROOT_DIR_LABEL
     segments = [
         seg
         for seg in dominant.split("/")
@@ -124,9 +177,33 @@ def _dir_label(file_paths: list[str], blocklist: set[str]) -> str | None:
     ]
     if not segments:
         return None
-    # Entity.file may be absolute — take the deepest non-generic segments so
-    # machine-specific prefixes never leak into labels.
-    return _title_case(" ".join(segments[-2:]).replace("-", "_").replace("_", " "))
+    return _title_case(
+        " ".join(segments[-2:]).replace("-", "_").replace("_", " ")
+    )
+
+
+def _dir_label(
+    file_paths: list[str],
+    blocklist: set[str],
+    root: Path | None = None,
+) -> str | None:
+    """Tier 1 over raw member file paths — normalized against ``root``
+    first so checkout prefixes never become directory evidence. Absolute
+    paths outside the root are skipped (tier 2–4 name evidence takes over)."""
+    resolved_root = _resolve_root(root)
+    relative: list[str] = []
+    for path in file_paths:
+        if not path:
+            continue
+        rel = _root_relative_path(path, resolved_root)
+        if rel is not None:
+            relative.append(rel)
+    include_root = any(
+        Path(path).is_absolute() for path in file_paths if path
+    )
+    return _dir_label_from_relative(
+        relative, blocklist, include_root=include_root
+    )
 
 
 def _ctfidf_label(
@@ -192,8 +269,16 @@ def label_communities(
     entities: dict[str, "Entity"],
     degree_of: Callable[[str], int],
     generic_dir_blocklist: set[str],
+    *,
+    root: Path | None = None,
 ) -> None:
-    """Assign `heuristic_label` on each community in place; dedup with (n)."""
+    """Assign `heuristic_label` on each community in place; dedup with (n).
+
+    All path inputs are normalized against ``root`` (explicit or active)
+    before tier-1 directory labeling — labels must be identical across
+    checkout prefixes.
+    """
+    resolved_root = _resolve_root(root)
     all_name_tokens = [
         {
             tok
@@ -211,7 +296,25 @@ def label_communities(
             for eid in comm.member_entity_ids
             if eid in entities
         ]
-        label = _dir_label(comm.file_paths, generic_dir_blocklist)
+        relative_paths = [
+            rel
+            for rel in (
+                _root_relative_path(path, resolved_root)
+                for path in comm.file_paths
+                if path
+            )
+            if rel is not None
+        ]
+        include_root = any(
+            Path(path).is_absolute()
+            for path in comm.file_paths
+            if path
+        )
+        label = _dir_label_from_relative(
+            relative_paths,
+            generic_dir_blocklist,
+            include_root=include_root,
+        )
         if label is None:
             label = _ctfidf_label(member_names, all_name_tokens)
         if label is None:
@@ -273,6 +376,7 @@ def build_community_card(
     parent_label: str | None = None,
     max_card_tokens: int = 200,
     edge_profile: dict[str, float] | None = None,
+    root: Path | None = None,
 ) -> dict[str, Any]:
     """Deterministic community card — the only content the model sees.
 
@@ -315,15 +419,18 @@ def build_community_card(
     # anyway. Counts are keyed on FULL paths before truncation so
     # same-tail dirs in different trees don't merge.
     file_paths = row.get("file_paths") or []
+    resolved_root = _resolve_root(root)
     dir_counts: dict[str, int] = {}
     file_names: list[str] = []
     for fp in file_paths:
-        if "/" in fp:
-            d = fp.rsplit("/", 1)[0]
+        rel = _root_relative_path(fp, resolved_root)
+        evidence = rel if rel is not None else fp
+        if "/" in evidence:
+            d = evidence.rsplit("/", 1)[0]
             dir_counts[d] = dir_counts.get(d, 0) + 1
-        file_names.append(fp.rsplit("/", 1)[-1])
+        file_names.append(evidence.rsplit("/", 1)[-1])
     dominant_dirs = [
-        (display_path(d), n)
+        (display_path(d, resolved_root), n)
         for d, n in sorted(dir_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
     ]
 
