@@ -34,6 +34,7 @@ logger = get_logger(__name__, component="pipeline")
 _WORKER_LOGGING_INITIALIZED = False
 _WORKER_CACHE: BathoCache | None = None
 _WORKER_RULES_CACHE: list[Any] | None = None
+_WORKER_FAIL_ON_RULE_ERROR: bool = False
 _WORKER_PLUGIN_HOST: Any | None = None  # T22: PluginHost for stage dispatch (T11)
 _WORKER_ROOT_PATH: str | None = None
 _WORKER_ZSTD_COMPRESSOR: Any | None = None
@@ -522,7 +523,7 @@ def _initialize_worker(
     plugin_host: Any = None,
 ) -> None:
     """Apply configured logging, initialize cache, and pre-load BSG rules once per worker process."""
-    global _WORKER_LOGGING_INITIALIZED, _WORKER_CACHE, _WORKER_RULES_CACHE, _WORKER_PLUGIN_HOST, _WORKER_ROOT_PATH, _WORKER_ZSTD_COMPRESSOR, _WORKER_HOOKS_METADATA
+    global _WORKER_LOGGING_INITIALIZED, _WORKER_CACHE, _WORKER_RULES_CACHE, _WORKER_FAIL_ON_RULE_ERROR, _WORKER_PLUGIN_HOST, _WORKER_ROOT_PATH, _WORKER_ZSTD_COMPRESSOR, _WORKER_HOOKS_METADATA
 
     import gc
     gc.set_threshold(50000, 50, 50)
@@ -577,6 +578,10 @@ def _initialize_worker(
             set_active_root(Path(root_path))
         except Exception as exc:
             logger.debug("worker_active_root_bind_failed", error=str(exc))
+
+    _WORKER_FAIL_ON_RULE_ERROR = bool(
+        (rules_config or {}).get("fail_on_rule_error", False)
+    )
 
     if root_path and rules_config and _WORKER_RULES_CACHE is None:
         try:
@@ -816,15 +821,21 @@ def process_file_single_pass_worker(
         file_rule_perf: dict[str, dict[str, int]] = {}
         if _WORKER_RULES_CACHE:
             try:
-                from batho_plugin.rule_engine import apply_bsg_rules_to_entities
+                from batho_plugin.rule_engine import (
+                    RuleApplicationError,
+                    apply_bsg_rules_to_entities,
+                )
                 entities, file_security_audit = apply_bsg_rules_to_entities(
                     entities=entities,
                     relationships=relationships,
                     rules=_WORKER_RULES_CACHE,
                     root_path=_WORKER_ROOT_PATH or str(file_path.parent),
                     file_path=filepath,
+                    fail_on_rule_error=_WORKER_FAIL_ON_RULE_ERROR,
                     perf_out=file_rule_perf,
                 )
+            except RuleApplicationError:
+                raise
             except Exception as exc:
                 logger.warning(
                     "worker_bsg_rules_failed",

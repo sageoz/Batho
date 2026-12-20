@@ -29,6 +29,7 @@ def run_rule_completion_pass(
     all_rules: list,
     root: Path,
     stub_meta_channel: dict[str, dict[str, Any]] | None = None,
+    fail_on_rule_error: bool = False,
 ) -> dict[str, Any]:
     """Evaluate rules over entity classes workers cannot correctly stamp.
 
@@ -54,6 +55,7 @@ def run_rule_completion_pass(
         if not all_rules:
             return empty
         from batho_plugin.rule_engine import (
+            RuleApplicationError,
             apply_bsg_rules_to_entities,
             rule_referenced_metadata_keys,
         )
@@ -81,7 +83,7 @@ def run_rule_completion_pass(
         evaluated = 0
         hits: dict[str, int] = {}
         plugins_by_rule = {
-            r.name: (getattr(r, "plugin", "") or "") for r in all_rules
+            r.rule_id: (getattr(r, "plugin", "") or "") for r in all_rules
         }
 
         def _count_new_hits(before_md: dict[str, dict], updated_ents: list) -> None:
@@ -124,6 +126,7 @@ def run_rule_completion_pass(
                 before = {e.id: dict(e.metadata or {}) for e in ents}
                 updated, _audit = apply_bsg_rules_to_entities(
                     list(ents), [], all_rules, str(root), fp,
+                    fail_on_rule_error=fail_on_rule_error,
                 )
                 # Hit attribution is gated on write-back success: a stamp
                 # that never persisted must not count as a hit (that is the
@@ -134,6 +137,8 @@ def run_rule_completion_pass(
                     if _write_back(u):
                         _count_new_hits(before, [u])
                 evaluated += len(updated)
+            except RuleApplicationError:
+                raise
             except Exception as exc:
                 LOGGER.warning("synth_rule_eval_failed", file=fp, error=str(exc))
 
@@ -143,6 +148,7 @@ def run_rule_completion_pass(
                 before = {e.id: dict(e.metadata or {}) for e in ents}
                 updated, _audit = apply_bsg_rules_to_entities(
                     list(ents), [], postpass_rules, str(root), fp,
+                    fail_on_rule_error=fail_on_rule_error,
                 )
                 for u in updated:
                     if u is None or u.id not in graph.entities:
@@ -166,6 +172,8 @@ def run_rule_completion_pass(
                     if diff:
                         stub_rematched += 1
                 evaluated += len(updated)
+            except RuleApplicationError:
+                raise
             except Exception as exc:
                 LOGGER.warning("stub_rule_completion_failed", file=fp, error=str(exc))
 

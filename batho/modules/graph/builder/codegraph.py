@@ -1407,6 +1407,7 @@ class CodeGraphIndexer:
         # Stats from the same load_effective_rules call (rules_fingerprint,
         # plugin_files, builtin counts) — used by the T05 rule_stats payload.
         self._bsg_rules_stats: dict[str, Any] = {}
+        self._bsg_fail_on_rule_error: bool = False
 
     def close(self) -> None:
         """Close the cache database connection to release file locks."""
@@ -1437,6 +1438,9 @@ class CodeGraphIndexer:
             cfg = get_config_cached()
             from batho_plugin.rule_engine import effective_rules_config
             rules_cfg = effective_rules_config(cfg)
+            self._bsg_fail_on_rule_error = bool(
+                rules_cfg.get("fail_on_rule_error", False)
+            ) if isinstance(rules_cfg, dict) else False
             if isinstance(rules_cfg, dict) and rules_cfg.get("enabled", False):
                 try:
                     from batho_plugin.rule_engine import (
@@ -4867,13 +4871,15 @@ class CodeGraphIndexer:
                 # plugins-apply path still uses on the metadata-carrying
                 # artifact graph). Joining back to the loaded RuleDefinitions
                 # restores plugin/severity/tags attribution.
-                _loaded_rule_defs = {r.name: r for r in (self._bsg_rules() or [])}
+                _loaded_rule_defs = {
+                    r.rule_id: r for r in (self._bsg_rules() or [])
+                }
                 per_rule = [
                     {
-                        "rule_id": getattr(
-                            _loaded_rule_defs.get(_rn), "rule_id", _rn
+                        "rule_id": _rn,
+                        "rule": getattr(
+                            _loaded_rule_defs.get(_rn), "name", _rn
                         ),
-                        "rule": _rn,
                         "plugin": getattr(
                             _loaded_rule_defs.get(_rn), "plugin", ""
                         ) or "",
@@ -4898,7 +4904,7 @@ class CodeGraphIndexer:
                     for pid, pdata in (merged_audit.get("plugins") or {}).items()
                 }
                 _hits_by_rule = {
-                    t["rule"]: t["entities_matched"] for t in per_rule
+                    t["rule_id"]: t["entities_matched"] for t in per_rule
                 }
                 # Every LOADED rule gets a rule_perf entry — rules never
                 # evaluated in workers (bidirectional-only or when-gated)
@@ -4965,6 +4971,7 @@ class CodeGraphIndexer:
                         _rc_rules,
                         Path(root),
                         stub_meta_channel=self.stub_entity_meta,
+                        fail_on_rule_error=self._bsg_fail_on_rule_error,
                     )
             except Exception as exc:
                 self.logger.warning("rule_completion_pass_failed", error=str(exc))
@@ -5147,6 +5154,8 @@ class CodeGraphIndexer:
                     apply_bsg_rules_to_entities,
                 )
 
+                from batho_plugin.rule_engine import RuleApplicationError
+
                 entities, _ = apply_bsg_rules_to_entities(
                     entities=entities,
                     relationships=rels,
@@ -5157,7 +5166,10 @@ class CodeGraphIndexer:
                         else str(Path(filepath).parent)
                     ),
                     file_path=filepath,
+                    fail_on_rule_error=self._bsg_fail_on_rule_error,
                 )
+            except RuleApplicationError:
+                raise
             except Exception as exc:
                 self.logger.warning(
                     "bsg_rules_failed", filepath=filepath, error=str(exc)

@@ -14,7 +14,7 @@ data:
       exact_match: 0.95          # Tier 1: Direct dotpath lookup
       stdlib_method: 0.90        # Tier 2: Stdlib method / module prefix match
       package_alias: 0.85        # Tier 3b: Derived import-namespace alignment (T11)
-      external_prefix: 0.85      # Tier 3c: External module-prefix member synthesis
+      external_prefix: 0.55      # Tier 3c: unverified external-prefix member synthesis
       parent_chain: 0.75         # Tier 4: Parent stub chain building
       sibling_module: 0.75       # Tier 4b: Sibling-stub module join
       relative_path: 0.85        # T12: importer-relative file specifier

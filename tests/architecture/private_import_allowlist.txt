@@ -51,7 +51,6 @@ batho/modules/graph/builder/codegraph.py | batho.modules.extraction.submodules.p
 batho/modules/graph/rule_completion.py | batho.modules.storage.arrow_bundle.writer | _STUB_POSTPASS_META_KEYS | ARCH-XCUT-002
 batho/modules/integrity/checkers/graph_checker.py | batho.core.config.loader | _get_config_cached_for_root | ARCH-XCUT-002
 batho/modules/integrity/checkers/graph_checker.py | batho.modules.storage.arrow_bundle.helpers | _expand_graph_payload | ARCH-XCUT-002
-batho/modules/storage/arrow_bundle/bundle.py | batho.core.config.loader | _get_config_cached_for_root | ARCH-XCUT-002
 batho/modules/storage/arrow_bundle/incremental.py | batho.modules.graph.incremental | _collect_candidate_files | ARCH-XCUT-002
 batho/orchestrator/build.py | batho.modules.storage.arrow_bundle.helpers | _accumulate_scratch_rows, _expand_graph_payload | ARCH-ORCH-005
 batho/orchestrator/build.py | batho.utils.hash | _is_binary | ARCH-ORCH-005
