@@ -57,7 +57,9 @@ def _write_repo(root: Path, files: dict[str, str]) -> Path:
 
 def _communities_bytes(root: Path) -> bytes:
     db = BathoBundle(root)
-    return (db.artifact_dir / "communities.ipc").read_bytes()
+    comm_path = db._manager.active_path("communities")
+    assert comm_path is not None, "active communities table missing"
+    return comm_path.read_bytes()
 
 
 def test_golden_two_builds_byte_identical_communities_ipc(tmp_path: Path):
@@ -109,8 +111,8 @@ def test_poisoned_file_does_not_abort_community_build(tmp_path: Path):
     assert res.success, f"build failed on poisoned file: {res.warnings}"
 
     db = BathoBundle(root)
-    comm_path = db.artifact_dir / "communities.ipc"
-    assert comm_path.exists(), "communities.ipc missing after poisoned-file build"
+    comm_path = db._manager.active_path("communities")
+    assert comm_path is not None, "communities table missing after poisoned-file build"
 
     import pyarrow as pa
     import pyarrow.ipc as ipc

@@ -524,14 +524,13 @@ def _load_communities(reader: Any) -> list[dict[str, Any]] | None:
     except Exception:
         return None
     try:
-        manifest = reader.get_manifest()
-    except Exception:
-        manifest = None
-    if isinstance(manifest, dict):
-        active = manifest.get("active_files")
-        if isinstance(active, dict) and active and "communities" not in active:
+        from batho.modules.storage.arrow_bundle.manager import BathoBundleManager
+
+        if not artifact_dir.is_dir():
             return None
-    if not (artifact_dir / "communities.ipc").exists():
+        if BathoBundleManager(artifact_dir).active_path("communities") is None:
+            return None
+    except Exception:
         return None
     try:
         rows = load_communities(artifact_dir)

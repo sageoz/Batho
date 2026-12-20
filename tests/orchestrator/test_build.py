@@ -464,11 +464,10 @@ def _review_stats(root: Path) -> dict:
 
 
 def _community_row_count(root: Path) -> int:
+    from batho.mcp.community_summaries import load_communities
     from batho.modules.storage.arrow_bundle.bundle import resolve_bundle_dir
-    from batho.modules.storage.arrow_bundle.writer import read_ipc_table
 
-    p = resolve_bundle_dir(root) / "communities.ipc"
-    return read_ipc_table(p).num_rows if p.exists() else 0
+    return len(load_communities(resolve_bundle_dir(root)))
 
 
 def test_build_creates_agent_layout(tmp_path: Path):

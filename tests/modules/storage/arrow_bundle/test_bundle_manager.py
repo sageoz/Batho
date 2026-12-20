@@ -307,68 +307,40 @@ class TestGarbageCollect:
         mgr = BathoBundleManager(tmp_path)
         assert mgr.garbage_collect() == 0
 
-    def test_gc_preserves_non_versioned_ipc(self, tmp_path):
-        """Verify garbage_collect does NOT delete non-versioned .ipc files.
-
-        Scenario:
-            A non-versioned side-table (e.g. communities.ipc) exists in the
-            artifact dir alongside versioned generational files.  It is not
-            listed in the manifest's active_files.
-
-        Execution Flow:
-            1. Commit a runs table (generation 1).
-            2. Create a bare ``communities.ipc`` file (no .vN. suffix).
-            3. Call garbage_collect.
-            4. Assert communities.ipc still exists.
-
-        Expectations:
-            - Non-versioned .ipc files are preserved because they are not
-              generational artifacts managed by commit_patch.
-        """
+    def test_gc_preserves_scratch_tmp_ipc(self, tmp_path):
+        """Verify garbage_collect does NOT delete un-stamped scratch .ipc files."""
         mgr = BathoBundleManager(tmp_path)
         tmp = _write_tmp_ipc(tmp_path, "runs", [_run_row("r1")], RUNS_SCHEMA)
         mgr.commit_patch({"runs": tmp}, "r1")
 
-        communities_path = tmp_path / "communities.ipc"
-        write_simple_ipc([], RUNS_SCHEMA, communities_path)  # any schema; content irrelevant
-        assert communities_path.exists()
+        scratch_path = tmp_path / "communities.tmp.ipc"
+        write_simple_ipc([], RUNS_SCHEMA, scratch_path)  # any schema; content irrelevant
+        assert scratch_path.exists()
 
         mgr.garbage_collect()
-        assert communities_path.exists(), "non-versioned .ipc was deleted by garbage_collect"
+        assert scratch_path.exists(), "scratch .ipc was deleted by garbage_collect"
 
-    def test_gc_preserves_registered_simple_file(self, tmp_path):
-        """Verify garbage_collect preserves a file registered via register_simple_file.
-
-        Scenario:
-            A non-versioned file is registered in the manifest so GC treats it
-            as active even though it has no .vN. suffix.
-
-        Execution Flow:
-            1. Commit a runs table.
-            2. Create communities.ipc and register it.
-            3. Commit a second generation (orphaning gen-1 runs).
-            4. Call garbage_collect.
-            5. Assert communities.ipc survives and gen-1 runs is deleted.
-
-        Expectations:
-            - Registered simple files survive GC.
-            - Orphaned generational files are still cleaned up.
-        """
+    def test_gc_preserves_versioned_simple_table(self, tmp_path):
+        """Verify a versioned side-table committed via update_simple_table survives GC."""
         mgr = BathoBundleManager(tmp_path)
         tmp1 = _write_tmp_ipc(tmp_path, "runs", [_run_row("r1")], RUNS_SCHEMA)
         mgr.commit_patch({"runs": tmp1}, "r1")
 
-        communities_path = tmp_path / "communities.ipc"
-        write_simple_ipc([], RUNS_SCHEMA, communities_path)
-        mgr.register_simple_file("communities", "communities.ipc")
+        comm_tmp = tmp_path / "communities.tmp.ipc"
+        write_simple_ipc([], COMMUNITIES_SCHEMA, comm_tmp)
+        mgr.update_simple_table("communities", comm_tmp, "r1")
 
         tmp2 = _write_tmp_ipc(tmp_path, "runs", [_run_row("r2")], RUNS_SCHEMA)
         mgr.commit_patch({"runs": tmp2}, "r2")
 
         deleted = mgr.garbage_collect()
+        assert deleted == 1
         assert not (tmp_path / "runs.v1.ipc").exists()
-        assert (tmp_path / "runs.v2.ipc").exists()
-        assert communities_path.exists()
+        assert (tmp_path / "runs.v3.ipc").exists()
+        manifest = mgr.load_manifest()
+        assert manifest["active_files"]["communities"] == "communities.v2.ipc"
+        assert (tmp_path / "communities.v2.ipc").exists()
+        assert not (tmp_path / "communities.ipc").exists()
 
 
 class TestExportUnpack:
@@ -550,24 +522,7 @@ class TestExportUnpack:
             dst_mgr.unpack_artifact(zip_path)
 
     def test_export_unpack_communities_roundtrip(self, tmp_path):
-        """Verify communities.ipc survives an export → unpack round-trip.
-
-        Scenario:
-            A bundle has both versioned tables (runs) and a non-versioned
-            simple file (communities.ipc) registered in the manifest.
-
-        Execution Flow:
-            1. Build a bundle with a runs table.
-            2. Write communities.ipc and register it via register_simple_file.
-            3. Export to ZIP.
-            4. Unpack into a fresh destination directory.
-            5. Verify communities.ipc exists (not stamped with .vN.) and is readable.
-
-        Expectations:
-            - communities.ipc is exported as communities.ipc.zst in the ZIP.
-            - After unpack, the file is named communities.ipc (no generation stamp).
-            - The manifest's active_files lists "communities": "communities.ipc".
-        """
+        """Verify a versioned communities table survives export → unpack."""
         src_dir = tmp_path / "src"
         src_dir.mkdir()
         mgr = self._build_bundle(src_dir)
@@ -578,14 +533,13 @@ class TestExportUnpack:
              "file_paths": ["a.py", "b.py"], "member_entity_ids": ["1", "2"],
              "is_singleton": False},
         ]
-        comm_path = src_dir / "communities.ipc"
+        comm_path = src_dir / "communities.tmp.ipc"
         write_simple_ipc(communities_rows, COMMUNITIES_SCHEMA, comm_path)
-        mgr.register_simple_file("communities", "communities.ipc")
+        mgr.update_simple_table("communities", comm_path, "r1")
 
         zip_path = tmp_path / "bundle.batho"
         mgr.export_artifact(zip_path)
 
-        # Verify communities is in the ZIP
         with zipfile.ZipFile(zip_path, "r") as zf:
             assert "communities.ipc.zst" in zf.namelist()
 
@@ -594,13 +548,11 @@ class TestExportUnpack:
         dst_mgr = BathoBundleManager(dst_dir)
         manifest = dst_mgr.unpack_artifact(zip_path)
 
-        # File should be communities.ipc, not communities.vN.ipc
-        assert manifest["active_files"]["communities"] == "communities.ipc"
-        assert (dst_dir / "communities.ipc").exists()
-        assert not any(dst_dir.glob("communities.v*.ipc"))
+        assert manifest["active_files"]["communities"] == "communities.v2.ipc"
+        assert (dst_dir / "communities.v2.ipc").exists()
+        assert not (dst_dir / "communities.ipc").exists()
 
-        # Content should be readable
-        table = read_ipc_table(dst_dir / "communities.ipc")
+        table = read_ipc_table(dst_dir / "communities.v2.ipc")
         assert table.num_rows == 1
         assert table.column("name").to_pylist() == ["test_community"]
 
@@ -732,26 +684,8 @@ class TestExportUnpack:
         assert not (dst_dir / "runs.ipc").exists(), \
             "legacy unpack must not restore a non-versioned runs.ipc"
 
-    def test_unpack_legacy_export_preserves_non_versioned_side_table(self, tmp_path):
-        """Verify legacy unpack keeps non-versioned side tables un-stamped.
-
-        Scenario:
-            A legacy export contains both a versioned table (runs) and a
-            non-versioned side table (communities). Both have ZIP member
-            names in active_files. The unpacker must force the stamp for
-            runs but leave communities.ipc un-stamped.
-
-        Execution Flow:
-            1. Build a bundle with runs (gen 1) and communities (simple file).
-            2. Export and rewrite the manifest to legacy format (.zst names).
-            3. Unpack into a fresh destination.
-            4. Assert runs.v1.ipc exists (stamped) and communities.ipc exists
-               (un-stamped).
-
-        Expectations:
-            - Versioned tables get the generation stamp even in legacy exports.
-            - Non-versioned side tables keep their plain name.
-        """
+    def test_unpack_legacy_export_stamps_side_table(self, tmp_path):
+        """Legacy exports stamp every table, including communities."""
         src_dir = tmp_path / "src"
         src_dir.mkdir()
         mgr = self._build_bundle(src_dir)
@@ -762,14 +696,13 @@ class TestExportUnpack:
              "file_paths": ["a.py"], "member_entity_ids": ["1"],
              "is_singleton": False},
         ]
-        comm_path = src_dir / "communities.ipc"
+        comm_path = src_dir / "communities.tmp.ipc"
         write_simple_ipc(communities_rows, COMMUNITIES_SCHEMA, comm_path)
-        mgr.register_simple_file("communities", "communities.ipc")
+        mgr.update_simple_table("communities", comm_path, "r2")
 
         zip_path = tmp_path / "legacy.batho"
         mgr.export_artifact(zip_path)
 
-        # Simulate legacy export format
         import shutil as _shutil
         tmp_zip = zip_path.with_suffix(".tmp.batho")
         with zipfile.ZipFile(zip_path, "r") as src_zf, zipfile.ZipFile(tmp_zip, "w") as dst_zf:
@@ -788,76 +721,31 @@ class TestExportUnpack:
         dst_mgr = BathoBundleManager(dst_dir)
         manifest = dst_mgr.unpack_artifact(zip_path)
 
-        assert manifest["active_files"]["runs"] == "runs.v1.ipc"
-        assert (dst_dir / "runs.v1.ipc").exists()
-        assert manifest["active_files"]["communities"] == "communities.ipc"
-        assert (dst_dir / "communities.ipc").exists()
-        assert not any(dst_dir.glob("communities.v*.ipc"))
+        assert manifest["active_files"]["runs"] == "runs.v2.ipc"
+        assert (dst_dir / "runs.v2.ipc").exists()
+        assert manifest["active_files"]["communities"] == "communities.v2.ipc"
+        assert (dst_dir / "communities.v2.ipc").exists()
+        assert not (dst_dir / "communities.ipc").exists()
 
-    def test_ensure_simple_files_registered_self_heals(self, tmp_path):
-        """Verify ensure_simple_files_registered auto-registers orphaned .ipc files.
-
-        Scenario:
-            An old artifact has communities.ipc on disk but it's missing from
-            the manifest (built before register_simple_file existed).
-
-        Execution Flow:
-            1. Build a bundle with a runs table.
-            2. Write communities.ipc WITHOUT registering it.
-            3. Call ensure_simple_files_registered.
-            4. Verify communities is now in the manifest's active_files.
-
-        Expectations:
-            - The method detects communities.ipc on disk and adds it to the manifest.
-        """
-        mgr = BathoBundleManager(tmp_path)
-        tmp = _write_tmp_ipc(tmp_path, "runs", [_run_row("r1")], RUNS_SCHEMA)
-        mgr.commit_patch({"runs": tmp}, "r1")
-
-        comm_path = tmp_path / "communities.ipc"
-        write_simple_ipc([], COMMUNITIES_SCHEMA, comm_path)
-        assert comm_path.exists()
-
-        manifest = mgr.load_manifest()
-        assert "communities" not in manifest["active_files"]
-
-        mgr.ensure_simple_files_registered()
-
-        manifest = mgr.load_manifest()
-        assert manifest["active_files"]["communities"] == "communities.ipc"
-
-    def test_register_simple_file_rejects_unsafe_filename(self, tmp_path):
-        """Verify register_simple_file rejects path-traversal filenames.
-
-        Scenario:
-            register_simple_file is a public method on BathoBundleManager.
-            An attacker with manifest control could pass a filename containing
-            ".." or path separators to make active_path resolve outside
-            artifact_dir.
-
-        Execution Flow:
-            1. Initialize a manager.
-            2. Attempt to register filenames with traversal/separator patterns.
-            3. Assert each raises PathSecurityError and is not written to disk.
-
-        Expectations:
-            - Unsafe filenames are rejected before touching the manifest.
-        """
+    def test_update_simple_table_rejects_unsafe_logical_name(self, tmp_path):
+        """Verify update_simple_table rejects path-traversal logical names."""
         mgr = BathoBundleManager(tmp_path)
         bad_names = [
-            "../evil.ipc",
-            "subdir/evil.ipc",
-            "..\\evil.ipc",
-            "evil.ipc\0",
+            "../evil",
+            "subdir/evil",
+            "..\\evil",
+            "evil\0",
             "/etc/passwd",
         ]
+        tmp = tmp_path / "safe.tmp.ipc"
+        write_simple_ipc([], COMMUNITIES_SCHEMA, tmp)
         for bad in bad_names:
             with pytest.raises(PathSecurityError):
-                mgr.register_simple_file("evil", bad)
+                mgr.update_simple_table(bad, tmp, "r1")
+        assert not (tmp_path / "meta.json").exists()
 
-        # A safe name still works.
-        mgr.register_simple_file("communities", "communities.ipc")
-        assert mgr.load_manifest()["active_files"]["communities"] == "communities.ipc"
+        mgr.update_simple_table("communities", tmp, "r1")
+        assert mgr.load_manifest()["active_files"]["communities"] == "communities.v1.ipc"
 
 
 class TestBundleManagerSecurityAndLimits:

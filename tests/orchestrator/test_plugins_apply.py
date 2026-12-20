@@ -143,8 +143,8 @@ class TestPluginsApply:
         assert result.success, result.message
 
         db = BathoBundle(tmp_path)
-        comm_path = db.artifact_dir / "communities.ipc"
-        assert comm_path.exists(), "communities.ipc not refreshed by plugins apply"
+        comm_path = db._manager.active_path("communities")
+        assert comm_path is not None, "communities not refreshed by plugins apply"
         rows = read_ipc_table(comm_path).to_pylist()
         members = {
             e for r in rows for e in (r.get("member_entity_ids") or [])
@@ -608,7 +608,6 @@ def test_unchanged_apply_preserves_refined_communities(tmp_path):
     """A no-op re-apply must not rebuild over Level-2 merge/split state."""
     from batho.core.config.loader import reload_config
     from batho.modules.storage.arrow_bundle.schemas import COMMUNITIES_SCHEMA
-    from batho.modules.storage.arrow_bundle.writer import write_simple_ipc
     from batho.orchestrator.plugins_apply import (
         PluginsApplyOptions, run_plugins_apply,
     )
@@ -620,7 +619,6 @@ def test_unchanged_apply_preserves_refined_communities(tmp_path):
     assert first.success, first.message
 
     db = BathoBundle(tmp_path)
-    comm_path = db.artifact_dir / "communities.ipc"
     refined_rows = [{
         "community_id": 0,
         "name": "refined",
@@ -640,13 +638,18 @@ def test_unchanged_apply_preserves_refined_communities(tmp_path):
         "label_input_hash": "abc123",
         "label_model": "test",
     }]
-    write_simple_ipc(refined_rows, COMMUNITIES_SCHEMA, comm_path)
+    db.commit_simple_table(
+        "communities", refined_rows, COMMUNITIES_SCHEMA, db.get_latest_run_id()
+    )
+    comm_path = db._manager.active_path("communities")
+    assert comm_path is not None
     refined_bytes = comm_path.read_bytes()
 
     second = run_plugins_apply(PluginsApplyOptions(root=tmp_path))
     assert second.success, second.message
     assert second.entities_updated == 0
     assert comm_path.read_bytes() == refined_bytes
+    assert db._manager.active_path("communities") == comm_path
     assert not any("refinements must be re-applied" in w for w in second.warnings)
     reload_config()
 
@@ -757,8 +760,9 @@ def test_apply_detection_disabled_clears_communities(tmp_path):
     reload_config()
     first = run_plugins_apply(PluginsApplyOptions(root=tmp_path))
     assert first.success, first.message
-    comm_path = BathoBundle(tmp_path).artifact_dir / "communities.ipc"
-    assert comm_path.exists(), "first apply wrote no communities.ipc"
+    db = BathoBundle(tmp_path)
+    comm_path = db._manager.active_path("communities")
+    assert comm_path is not None, "first apply wrote no communities table"
 
     (tmp_path / "batho.yaml").write_text(
         "rules:\n  enabled: true\n  auto_load_all_plugins: false\n"
@@ -769,7 +773,10 @@ def test_apply_detection_disabled_clears_communities(tmp_path):
     reload_config()
     second = run_plugins_apply(PluginsApplyOptions(root=tmp_path))
     assert second.success, second.message
-    assert read_ipc_table(comm_path).num_rows == 0, (
+    cleared_path = db._manager.active_path("communities")
+    assert cleared_path is not None
+    assert cleared_path != comm_path
+    assert read_ipc_table(cleared_path).num_rows == 0, (
         "detection-disabled apply left stale community rows"
     )
     reload_config()
@@ -787,10 +794,7 @@ def test_apply_detection_failure_retains_file_and_zeroes_review(
     import batho.modules.graph.community as community_mod
     from batho.core.config.loader import reload_config
     from batho.modules.storage.arrow_bundle.schemas import COMMUNITIES_SCHEMA
-    from batho.modules.storage.arrow_bundle.writer import (
-        read_ipc_table,
-        write_simple_ipc,
-    )
+    from batho.modules.storage.arrow_bundle.writer import read_ipc_table
     from batho.orchestrator.plugins_apply import (
         PluginsApplyOptions, run_plugins_apply,
     )
@@ -801,9 +805,8 @@ def test_apply_detection_failure_retains_file_and_zeroes_review(
     first = run_plugins_apply(PluginsApplyOptions(root=tmp_path))
     assert first.success, first.message
 
-    # Seed a community-bearing communities.ipc so the stale state is real.
+    # Seed a community-bearing generation so the stale state is real.
     db = BathoBundle(tmp_path)
-    comm_path = db.artifact_dir / "communities.ipc"
     stale_rows = [{
         "community_id": 0,
         "name": "stale",
@@ -823,7 +826,11 @@ def test_apply_detection_failure_retains_file_and_zeroes_review(
         "label_input_hash": None,
         "label_model": None,
     }]
-    write_simple_ipc(stale_rows, COMMUNITIES_SCHEMA, comm_path)
+    db.commit_simple_table(
+        "communities", stale_rows, COMMUNITIES_SCHEMA, db.get_latest_run_id()
+    )
+    comm_path = db._manager.active_path("communities")
+    assert comm_path is not None
 
     # Change the rule set so the apply's community refresh actually fires
     # (strip of the old quarantine stamp changes the structure signature).
@@ -849,8 +856,10 @@ def test_apply_detection_failure_retains_file_and_zeroes_review(
     second = run_plugins_apply(PluginsApplyOptions(root=tmp_path))
     assert second.success, second.message
 
-    assert read_ipc_table(comm_path).to_pylist() == stale_rows, (
-        "detection failure must retain the old communities.ipc rows"
+    retained_path = db._manager.active_path("communities")
+    assert retained_path == comm_path
+    assert read_ipc_table(retained_path).to_pylist() == stale_rows, (
+        "detection failure must retain the old communities rows"
     )
     stats_path = tmp_path / ".batho" / "review" / "stats.json"
     stats = _json.loads(stats_path.read_text(encoding="utf-8"))

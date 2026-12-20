@@ -247,7 +247,6 @@ def run_communities_apply(
         compute_bundle_hash,
     )
     from batho.modules.storage.arrow_bundle.schemas import COMMUNITIES_SCHEMA
-    from batho.modules.storage.arrow_bundle.writer import write_simple_ipc
 
     # Spec-03 §9: `.batho/agent/{decisions,plugins}/` exists after any
     # apply — best-effort, never fails the run (mirrors the orchestrators).
@@ -442,10 +441,12 @@ def run_communities_apply(
             result["fragment_conflicts"] = []
         return result
 
-    final_path = db.artifact_dir / "communities.ipc"
-    tmp = db.artifact_dir / "communities.apply.tmp.ipc"
-    write_simple_ipc(new_rows, COMMUNITIES_SCHEMA, tmp)
-    tmp.replace(final_path)
+    db.commit_simple_table(
+        "communities",
+        new_rows,
+        COMMUNITIES_SCHEMA,
+        db.get_latest_run_id(),
+    )
 
     # Journal-after-durable-write: append only AFTER the artifact commit —
     # journaling decisions whose write/rename then failed would invert the

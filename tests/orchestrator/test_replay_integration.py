@@ -34,9 +34,9 @@ def _write_fixture(root: Path) -> None:
 
 
 def _community_rows(root: Path) -> list[dict]:
-    from batho.modules.storage.arrow_bundle.writer import read_ipc_table
+    from batho.mcp.community_summaries import load_communities
 
-    return read_ipc_table(root / ".batho" / "artifact" / "communities.ipc").to_pylist()
+    return load_communities(root / ".batho" / "artifact")
 
 
 def _live_leaves(rows: list[dict]) -> list[dict]:
@@ -60,8 +60,8 @@ def test_refinements_survive_full_rebuild_via_replay(tmp_path: Path):
         compute_member_digest,
     )
     from batho.modules.graph.community_replay import read_replay_report
+    from batho.modules.storage.arrow_bundle.bundle import BathoBundle
     from batho.modules.storage.arrow_bundle.schemas import COMMUNITIES_SCHEMA
-    from batho.modules.storage.arrow_bundle.writer import write_simple_ipc
 
     root = tmp_path / "repo"
     root.mkdir()
@@ -114,8 +114,10 @@ def test_refinements_survive_full_rebuild_via_replay(tmp_path: Path):
     assert not journal_path(root).exists()
 
     # Mimic `batho communities apply`: the applier is the only writer.
-    artifact = root / ".batho" / "artifact"
-    write_simple_ipc(new_rows, COMMUNITIES_SCHEMA, artifact / "communities.ipc")
+    db = BathoBundle(root)
+    db.commit_simple_table(
+        "communities", new_rows, COMMUNITIES_SCHEMA, db.get_latest_run_id()
+    )
     from batho.modules.agent_layer.journal import append_journal_entries
 
     assert append_journal_entries(root, stats["journal_records"]) == 2

@@ -766,7 +766,6 @@ def run_patch(options: PatchOptions) -> PatchResult:
                     try:
                         from batho.modules.dependency import build_workspace_manifest_rows
                         from batho.modules.storage.arrow_bundle.schemas import WORKSPACE_MANIFESTS_SCHEMA
-                        from batho.modules.storage.arrow_bundle.writer import write_simple_ipc
                         # Reuse the manifests DependencyIndexer just parsed —
                         # a second parse_manifests would redo the whole walk
                         # (same dedupe as build.py; getattr guard keeps the
@@ -776,11 +775,12 @@ def run_patch(options: PatchOptions) -> PatchResult:
                             deps=getattr(dep_indexer, "manifest_deps", None),
                         )
                         if ws_rows:
-                            ws_tmp = bundle_dir / "workspace_manifests.tmp.ipc"
-                            write_simple_ipc(ws_rows, WORKSPACE_MANIFESTS_SCHEMA, ws_tmp)
-                            ws_final = bundle_dir / "workspace_manifests.ipc"
-                            ws_tmp.replace(ws_final)
-                            db.register_simple_file("workspace_manifests", ws_final.name)
+                            db.commit_simple_table(
+                                "workspace_manifests",
+                                ws_rows,
+                                WORKSPACE_MANIFESTS_SCHEMA,
+                                run_uuid,
+                            )
                     except Exception as exc:
                         LOGGER.warning("workspace_manifests_emit_failed", error=str(exc))
 
@@ -1299,7 +1299,6 @@ def run_patch(options: PatchOptions) -> PatchResult:
             try:
                 from batho.modules.graph.community import detect_communities, communities_to_rows
                 from batho.modules.storage.arrow_bundle.schemas import COMMUNITIES_SCHEMA
-                from batho.modules.storage.arrow_bundle.writer import write_simple_ipc
                 from batho.modules.storage.arrow_bundle import resolve_bundle_dir
                 from batho.modules.graph.builder.codegraph import InMemoryGraph
                 from batho.core.schemas import EntityType, RelationshipType, build_relationship_id
@@ -1377,14 +1376,14 @@ def run_patch(options: PatchOptions) -> PatchResult:
                 # carry forward prior labels whose card input is unchanged
                 # (keyed on card_input_hash, not detection-order community_id)
                 # so a patch can't erase paid labels or the incremental
-                # re-label gate. Reads the PRE-rebuild file before replace().
-                final_comm_path = bundle_dir / "communities.ipc"
+                # re-label gate. Reads the PRE-rebuild active generation.
                 try:
                     from batho.modules.graph.community_labels import carry_forward_labels
                     from batho.modules.storage.arrow_bundle.writer import read_ipc_table
+                    prev_comm_path = db._manager.active_path("communities")
                     _prev_rows = (
-                        read_ipc_table(final_comm_path).to_pylist()
-                        if final_comm_path.exists() else []
+                        read_ipc_table(prev_comm_path).to_pylist()
+                        if prev_comm_path is not None else []
                     )
                     _max_card = int(
                         community_cfg.get("max_card_tokens", 200)
@@ -1404,10 +1403,9 @@ def run_patch(options: PatchOptions) -> PatchResult:
                 except Exception as exc:
                     LOGGER.warning("refinement_replay_wiring_failed", error=str(exc))
 
-                comm_path = bundle_dir / "communities.tmp.ipc"
-                write_simple_ipc(comm_rows, COMMUNITIES_SCHEMA, comm_path)
-                comm_path.replace(final_comm_path)
-                db.register_simple_file("communities", final_comm_path.name)
+                db.commit_simple_table(
+                    "communities", comm_rows, COMMUNITIES_SCHEMA, run_uuid
+                )
                 comm_duration_ms = (time.monotonic() - t_comm_0) * 1000
                 LOGGER.info(
                     "community_detection_rebuilt",
@@ -1416,19 +1414,15 @@ def run_patch(options: PatchOptions) -> PatchResult:
                 )
             except Exception as exc:
                 LOGGER.warning("community_detection_rebuild_failed", error=str(exc))
-                # Keep the old file (label carry-forward on transient
+                # Keep the old generation (label carry-forward on transient
                 # failure) but name the staleness — the review bundle must
                 # not present those rows as fresh.
-                from batho.modules.storage.arrow_bundle import (
-                    resolve_bundle_dir as _resolve_bundle_dir,
-                )
-                communities_stale = (
-                    _resolve_bundle_dir(root) / "communities.ipc"
-                ).exists()
+                stale_comm_path = db._manager.active_path("communities")
+                communities_stale = stale_comm_path is not None
                 if communities_stale:
                     LOGGER.warning(
                         "communities_ipc_stale",
-                        path=str(_resolve_bundle_dir(root) / "communities.ipc"),
+                        path=str(stale_comm_path),
                         reason="community_detection_rebuild_failed",
                     )
         else:
@@ -1437,7 +1431,7 @@ def run_patch(options: PatchOptions) -> PatchResult:
             # zero-community state.
             from batho.modules.storage.arrow_bundle import resolve_bundle_dir
 
-            _clear_communities_ipc(resolve_bundle_dir(root), db)
+            _clear_communities_ipc(resolve_bundle_dir(root), db, run_uuid)
 
         artifact_blobs_cfg = cfg.get("artifact_blobs", {})
 

@@ -457,7 +457,7 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
     if options.dry_run:
         if (
             community_structure_changed
-            and (db.artifact_dir / "communities.ipc").exists()
+            and db._manager.active_path("communities") is not None
         ):
             result.warnings.append(
                 "community detection inputs would change; communities.ipc would "
@@ -518,17 +518,16 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
                 )
                 from batho.modules.storage.arrow_bundle.writer import (
                     read_ipc_table,
-                    write_simple_ipc,
                 )
 
-                final_comm_path = db.artifact_dir / "communities.ipc"
+                active_comm_path = db._manager.active_path("communities")
                 should_refresh = (
-                    community_structure_changed or not final_comm_path.exists()
+                    community_structure_changed or active_comm_path is None
                 )
                 if not should_refresh:
                     LOGGER.info("plugins_apply_communities_preserved")
                 else:
-                    if community_structure_changed and final_comm_path.exists():
+                    if community_structure_changed and active_comm_path is not None:
                         warning = (
                             "community detection inputs changed; communities.ipc was "
                             "rebuilt and the refinement journal was replayed "
@@ -541,9 +540,9 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
                     communities = detect_communities(graph, community_cfg)
                     comm_rows = communities_to_rows(communities)
                     prev_rows = (
-                        read_ipc_table(final_comm_path).to_pylist()
-                        if final_comm_path.exists()
-                        and final_comm_path.stat().st_size >= 8
+                        read_ipc_table(active_comm_path).to_pylist()
+                        if active_comm_path is not None
+                        and active_comm_path.stat().st_size >= 8
                         else []
                     )
                     max_card = int(
@@ -563,10 +562,12 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
                         replay_from_journal(comm_rows, db.artifact_dir, community_cfg, graph)
                     except Exception as exc:
                         LOGGER.warning("refinement_replay_wiring_failed", error=str(exc))
-                    tmp = db.artifact_dir / "communities.apply.tmp.ipc"
-                    write_simple_ipc(comm_rows, COMMUNITIES_SCHEMA, tmp)
-                    tmp.replace(final_comm_path)
-                    db.register_simple_file("communities", final_comm_path.name)
+                    db.commit_simple_table(
+                        "communities",
+                        comm_rows,
+                        COMMUNITIES_SCHEMA,
+                        new_run_uuid,
+                    )
                     LOGGER.info(
                         "plugins_apply_communities_refreshed",
                         communities=len(comm_rows),
@@ -578,16 +579,15 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
                 LOGGER.warning(
                     "plugins_apply_community_refresh_failed", error=str(exc)
                 )
-                # Keep the old file (label carry-forward on transient
+                # Keep the old generation (label carry-forward on transient
                 # failure) but name the staleness — the review bundle must
                 # not present those rows as fresh.
-                communities_stale = (
-                    db.artifact_dir / "communities.ipc"
-                ).exists()
+                stale_comm_path = db._manager.active_path("communities")
+                communities_stale = stale_comm_path is not None
                 if communities_stale:
                     LOGGER.warning(
                         "communities_ipc_stale",
-                        path=str(db.artifact_dir / "communities.ipc"),
+                        path=str(stale_comm_path),
                         reason="plugins_apply_community_refresh_failed",
                     )
         else:
@@ -596,7 +596,7 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
             # zero-community state (same contract as build/patch).
             from batho.orchestrator.build import _clear_communities_ipc
 
-            _clear_communities_ipc(db.artifact_dir, db)
+            _clear_communities_ipc(db.artifact_dir, db, new_run_uuid)
 
         from batho.modules.enrich import (
             collect_enrich_artifacts,

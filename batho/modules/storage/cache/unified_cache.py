@@ -355,5 +355,10 @@ class BathoCache:
             if self._ast_cache is not None:
                 self._ast_cache._manifest_index = None
                 self._ast_cache = None
+        if self._db is not None:
+            try:
+                self._db.flush_file_tracking()
+            except Exception as exc:
+                self.logger.warning("cache_close_flush_failed", error=str(exc))
         # Note: Do NOT close self._db here - it's shared via _DB_CACHE in engine.py
         # and may be used by other components (e.g., patch operations after build)

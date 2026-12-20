@@ -311,10 +311,11 @@ async def test_workspace_manifests_data_query(registered_app):
         "source_file": "pyproject.toml", "manifest_dir": ".",
         "language": "python", "content_hash": "deadbeef",
     }]
-    out = bundle_dir / "workspace_manifests.ipc"
+    out = bundle_dir / "workspace_manifests.tmp.ipc"
     write_simple_ipc(rows, WORKSPACE_MANIFESTS_SCHEMA, out)
-    BathoBundleManager(bundle_dir).register_simple_file(
-        "workspace_manifests", out.name)
+    BathoBundleManager(bundle_dir).update_simple_table(
+        "workspace_manifests", out, "r1"
+    )
 
     res = await app.call_tool("read_artifact_table", {
         "repo": "sample", "table": "workspace_manifests", "limit": 5,

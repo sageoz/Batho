@@ -115,11 +115,10 @@ def _w(root: Path, rel: str, content: str) -> None:
 
 
 def _community_rows(root: Path) -> list[dict]:
+    from batho.mcp.community_summaries import load_communities
     from batho.modules.storage.arrow_bundle.bundle import resolve_bundle_dir
-    from batho.modules.storage.arrow_bundle.writer import read_ipc_table
 
-    p = resolve_bundle_dir(root) / "communities.ipc"
-    return read_ipc_table(p).to_pylist() if p.exists() else []
+    return load_communities(resolve_bundle_dir(root))
 
 
 def _write_quarantine_plugin(root: Path) -> None:
@@ -351,7 +350,6 @@ def test_patch_preserves_agent_community_labels(tmp_path: Path, monkeypatch):
         BathoBundle, resolve_bundle_dir,
     )
     from batho.modules.storage.arrow_bundle.schemas import COMMUNITIES_SCHEMA
-    from batho.modules.storage.arrow_bundle.writer import write_simple_ipc
     from batho.mcp.community_summaries import load_communities
     from batho.orchestrator.plugins_apply import _load_graph_from_artifact
 
@@ -396,8 +394,7 @@ def test_patch_preserves_agent_community_labels(tmp_path: Path, monkeypatch):
         row["label_input_hash"] = card_input_hash(card)
         stamped += 1
     assert stamped >= 1
-    comm_path = resolve_bundle_dir(tmp_path) / "communities.ipc"
-    write_simple_ipc(rows, COMMUNITIES_SCHEMA, comm_path)
+    db.commit_simple_table("communities", rows, COMMUNITIES_SCHEMA, run_uuid)
 
     # patch: new unrelated file in a subdirectory — its entities cannot
     # file/dir-attach into the root community, so the labeled community's

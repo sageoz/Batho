@@ -416,21 +416,14 @@ class TestCommunitiesStat:
         via the manifest path — the previous `reader.get_communities()` call
         was dead code (the method doesn't exist) and always yielded 0."""
         from batho.modules.enrich.gap_report import build_gap_report
-        from batho.modules.storage.arrow_bundle.bundle import (
-            resolve_bundle_dir,
-        )
         from batho.modules.storage.arrow_bundle.schemas import (
             COMMUNITIES_SCHEMA,
         )
-        from batho.modules.storage.arrow_bundle.writer import (
-            write_simple_ipc,
-        )
 
         _seed_multi_artifact(tmp_path)
-        bundle_dir = resolve_bundle_dir(tmp_path)
-        bundle_dir.mkdir(parents=True, exist_ok=True)
-        comm_path = bundle_dir / "communities.ipc"
-        write_simple_ipc(
+        db = BathoBundle(tmp_path)
+        db.commit_simple_table(
+            "communities",
             [
                 {
                     "community_id": 1,
@@ -448,12 +441,9 @@ class TestCommunitiesStat:
                 },
             ],
             COMMUNITIES_SCHEMA,
-            comm_path,
+            db.get_latest_run_id(),
         )
-        db = BathoBundle(tmp_path)
-        db.register_simple_file("communities", "communities.ipc")
 
-        db = BathoBundle(tmp_path)
         report = build_gap_report(db, root=tmp_path)
         assert report["communities"]["count"] == 2
         assert report["communities"]["singletons"] == 1
@@ -466,20 +456,11 @@ class TestCommunitiesStat:
         """Spec C1: top-5 non-absorbed LEAF communities — interior rows
         double-count descendants and must not appear even when larger."""
         from batho.modules.enrich.gap_report import build_gap_report
-        from batho.modules.storage.arrow_bundle.bundle import (
-            resolve_bundle_dir,
-        )
         from batho.modules.storage.arrow_bundle.schemas import (
             COMMUNITIES_SCHEMA,
         )
-        from batho.modules.storage.arrow_bundle.writer import (
-            write_simple_ipc,
-        )
 
         _seed_multi_artifact(tmp_path)
-        bundle_dir = resolve_bundle_dir(tmp_path)
-        bundle_dir.mkdir(parents=True, exist_ok=True)
-        comm_path = bundle_dir / "communities.ipc"
 
         def row(cid, name, count, parent=None, level=0, absorbed=None):
             return {
@@ -493,7 +474,9 @@ class TestCommunitiesStat:
                 "absorbed_into": absorbed,
             }
 
-        write_simple_ipc(
+        db = BathoBundle(tmp_path)
+        db.commit_simple_table(
+            "communities",
             [
                 row(0, "huge-interior", 500),
                 row(1, "leaf-a", 100, parent=0, level=1),
@@ -502,12 +485,9 @@ class TestCommunitiesStat:
                 row(4, "absorbed-leaf", 999, absorbed=3),
             ],
             COMMUNITIES_SCHEMA,
-            comm_path,
+            db.get_latest_run_id(),
         )
-        db = BathoBundle(tmp_path)
-        db.register_simple_file("communities", "communities.ipc")
 
-        db = BathoBundle(tmp_path)
         report = build_gap_report(db, root=tmp_path)
         top = report["communities"]["top"]
         labels = [c["label"] for c in top]
@@ -689,16 +669,13 @@ class TestInactiveVerdict:
 
 
 def _seed_communities(tmp_path, rows: list[dict]):
-    from batho.modules.storage.arrow_bundle.bundle import resolve_bundle_dir
     from batho.modules.storage.arrow_bundle.schemas import COMMUNITIES_SCHEMA
-    from batho.modules.storage.arrow_bundle.writer import write_simple_ipc
 
-    bundle_dir = resolve_bundle_dir(tmp_path)
-    bundle_dir.mkdir(parents=True, exist_ok=True)
-    write_simple_ipc(rows, COMMUNITIES_SCHEMA, bundle_dir / "communities.ipc")
     db = BathoBundle(tmp_path)
-    db.register_simple_file("communities", "communities.ipc")
-    return BathoBundle(tmp_path)
+    db.commit_simple_table(
+        "communities", rows, COMMUNITIES_SCHEMA, db.get_latest_run_id()
+    )
+    return db
 
 
 class TestOverviewRender:

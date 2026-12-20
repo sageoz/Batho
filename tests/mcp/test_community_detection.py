@@ -89,10 +89,12 @@ def test_communities_to_rows():
 
 
 def test_communities_ipc_written(built_artifact: Path):
+    from batho.modules.storage.arrow_bundle.manager import BathoBundleManager
+
     artifact_dir = built_artifact / ".batho" / "artifact"
-    communities_path = artifact_dir / "communities.ipc"
-    # communities.ipc may not exist if networkx is not installed
-    if communities_path.exists():
+    communities_path = BathoBundleManager(artifact_dir).active_path("communities")
+    # communities table may not exist if networkx is not installed
+    if communities_path is not None:
         import pyarrow as pa
         import pyarrow.ipc as ipc
         with pa.memory_map(str(communities_path), "r") as mmap:

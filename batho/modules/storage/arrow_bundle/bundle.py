@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import re
 import threading
+import uuid
 import weakref
 from datetime import datetime, timezone
 from pathlib import Path
@@ -64,8 +65,8 @@ def resolve_bundle_dir(root: Path | str) -> Path:
     root_path = Path(root).resolve()
     from batho.utils.path_sanitizer import PathSecurityError
     try:
-        from batho.core.config.loader import _get_config_cached_for_root
-        cfg = _get_config_cached_for_root(root_path)
+        from batho.core.config import get_config_for_root
+        cfg = get_config_for_root(root_path)
         artifact_dir = cfg.get("paths", {}).get("artifact_dir")
         if artifact_dir:
             p = Path(artifact_dir)
@@ -108,8 +109,14 @@ class BathoBundle:
         self._repo_root = Path(repo_root).resolve()
         self._artifact_dir = resolve_bundle_dir(self._repo_root)
         self._artifact_dir.mkdir(parents=True, exist_ok=True)
-        self._manager = BathoBundleManager(self._artifact_dir)
-        self._reader = BathoBundleReader(self._artifact_dir)
+        self._manager = BathoBundleManager(
+            self._artifact_dir,
+            lock_path=self._repo_root / ".batho" / "batho.lock",
+        )
+        self._reader = BathoBundleReader(
+            self._artifact_dir,
+            manager=self._manager,
+        )
         self._lock = threading.RLock()
         self._closed = False
 
@@ -1009,7 +1016,20 @@ class BathoBundle:
                     "updated_at": now,
                     "encoding": r.get("encoding", "utf-8"),
                 })
+            if not self._writers:
+                self._flush_file_tracking(self._cache_flush_run_uuid())
         return len(records)
+
+    def flush_file_tracking(self) -> None:
+        """Persist any buffered file-tracking rows (no-op when empty)."""
+        with self._lock:
+            if not self._file_tracking_rows:
+                return
+            self._flush_file_tracking(self._cache_flush_run_uuid())
+
+    def _cache_flush_run_uuid(self) -> str:
+        latest = self._reader.get_latest_run_id()
+        return latest if latest else "cache_flush"
 
     def get_file_tracking(self, file_path: str) -> dict[str, Any] | None:
         return self._reader.get_file_tracking(str(file_path).replace("\\", "/"))
@@ -1408,9 +1428,40 @@ class BathoBundle:
             cleaned += swept
         return cleaned
 
-    def register_simple_file(self, logical_name: str, filename: str) -> None:
-        """Register a non-versioned file (e.g. communities.ipc) in the manifest."""
-        self._manager.register_simple_file(logical_name, filename)
+    def update_simple_table(
+        self,
+        logical_name: str,
+        path: Path,
+        run_uuid: str | None = None,
+    ) -> int:
+        """Commit a side table as a new versioned generation."""
+        with self._lock:
+            resolved_run_uuid = (
+                run_uuid or self._reader.get_latest_run_id() or "table_update"
+            )
+            generation = self._manager.update_simple_table(
+                logical_name, path, resolved_run_uuid
+            )
+            self._reader.invalidate(logical_name)
+            return generation
+
+    def commit_simple_table(
+        self,
+        logical_name: str,
+        rows: list[dict[str, Any]],
+        schema: Any,
+        run_uuid: str | None = None,
+    ) -> int:
+        """Write rows to a unique tmp IPC and commit them as a versioned generation."""
+        from .writer import write_simple_ipc
+
+        tmp = self._artifact_dir / f"{logical_name}.{uuid.uuid4().hex[:10]}.tmp.ipc"
+        try:
+            write_simple_ipc(rows, schema, tmp)
+            return self.update_simple_table(logical_name, tmp, run_uuid)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
 
     def vacuum(self) -> None:
         self.garbage_collect()
@@ -1453,6 +1504,10 @@ class BathoBundle:
     # ------------------------------------------------------------------
 
     def close(self) -> None:
+        try:
+            self.flush_file_tracking()
+        except Exception as exc:
+            LOGGER.warning("bundle_close_flush_failed", error=str(exc))
         with _BUNDLE_CACHE_LOCK:
             self._closed = True
             key = str(self._repo_root)

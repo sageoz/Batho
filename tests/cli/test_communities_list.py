@@ -53,14 +53,15 @@ def _row(
 
 
 def _write_communities_ipc(repo_root: Path, rows: list[dict]) -> None:
+    import io
+    from contextlib import redirect_stderr, redirect_stdout
+
     from batho.modules.storage.arrow_bundle.bundle import BathoBundle
     from batho.modules.storage.arrow_bundle.schemas import COMMUNITIES_SCHEMA
-    from batho.modules.storage.arrow_bundle.writer import write_simple_ipc
 
     db = BathoBundle(repo_root)
-    write_simple_ipc(
-        rows, COMMUNITIES_SCHEMA, db.artifact_dir / "communities.ipc"
-    )
+    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        db.commit_simple_table("communities", rows, COMMUNITIES_SCHEMA, "r1")
 
 
 def _run_cli(args: list[str]) -> int:

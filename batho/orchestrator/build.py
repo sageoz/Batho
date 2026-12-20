@@ -187,25 +187,24 @@ def _ensure_agent_layout_best_effort(root: Path) -> None:
         LOGGER.warning("agent_layout_init_failed", error=str(exc))
 
 
-def _clear_communities_ipc(bundle_dir: Path, db: Any) -> None:
-    """Community detection disabled — truncate communities.ipc to an empty
-    table via tmp+rename so downstream consumers observe the true
-    zero-community state instead of rows from an earlier detection-enabled
-    run. Best-effort: a clear failure logs and leaves the old file in
-    place."""
-    final_path = bundle_dir / "communities.ipc"
-    if not final_path.exists():
+def _clear_communities_ipc(
+    bundle_dir: Path,
+    db: Any,
+    run_uuid: str = "",
+) -> None:
+    """Community detection disabled — commit an empty communities generation
+    so downstream consumers observe the true zero-community state instead of
+    rows from an earlier detection-enabled run. Best-effort: a clear failure
+    logs and leaves the prior generation active."""
+    active_path = db._manager.active_path("communities")
+    if active_path is None:
         return
     try:
         from batho.modules.storage.arrow_bundle.schemas import COMMUNITIES_SCHEMA
-        from batho.modules.storage.arrow_bundle.writer import write_simple_ipc
 
-        tmp_path = bundle_dir / "communities.disabled.tmp.ipc"
-        write_simple_ipc([], COMMUNITIES_SCHEMA, tmp_path)
-        tmp_path.replace(final_path)
-        db.register_simple_file("communities", final_path.name)
+        db.commit_simple_table("communities", [], COMMUNITIES_SCHEMA, run_uuid)
         LOGGER.info(
-            "communities_cleared_detection_disabled", path=str(final_path)
+            "communities_cleared_detection_disabled", path=str(active_path)
         )
     except Exception as exc:
         LOGGER.warning("communities_clear_failed", error=str(exc))
@@ -539,18 +538,18 @@ def run_build(options: BuildOptions) -> BuildResult:
                     try:
                         from batho.modules.dependency import build_workspace_manifest_rows
                         from batho.modules.storage.arrow_bundle.schemas import WORKSPACE_MANIFESTS_SCHEMA
-                        from batho.modules.storage.arrow_bundle.writer import write_simple_ipc
                         # Reuse the specs DependencyIndexer just parsed
                         # instead of re-walking/re-parsing every manifest.
                         ws_rows = build_workspace_manifest_rows(
                             root, deps=dep_indexer.manifest_deps
                         )
                         if ws_rows:
-                            ws_tmp = bundle_dir / "workspace_manifests.tmp.ipc"
-                            write_simple_ipc(ws_rows, WORKSPACE_MANIFESTS_SCHEMA, ws_tmp)
-                            ws_final = bundle_dir / "workspace_manifests.ipc"
-                            ws_tmp.replace(ws_final)
-                            db.register_simple_file("workspace_manifests", ws_final.name)
+                            db.commit_simple_table(
+                                "workspace_manifests",
+                                ws_rows,
+                                WORKSPACE_MANIFESTS_SCHEMA,
+                                run_uuid,
+                            )
                     except Exception as exc:
                         LOGGER.warning("workspace_manifests_emit_failed", error=str(exc))
 
@@ -658,7 +657,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                         try:
                             from batho.modules.graph.community import detect_communities, communities_to_rows
                             from batho.modules.storage.arrow_bundle.schemas import COMMUNITIES_SCHEMA
-                            from batho.modules.storage.arrow_bundle.writer import write_simple_ipc
+                            from batho.modules.storage.arrow_bundle.writer import read_ipc_table
                             t_comm_0 = time.monotonic()
                             communities = detect_communities(graph, community_cfg)
                             comm_rows = communities_to_rows(communities)
@@ -667,13 +666,12 @@ def run_build(options: BuildOptions) -> BuildResult:
                             # forward prior labels whose card input is
                             # unchanged (keyed on card_input_hash) so a rebuild
                             # can't erase paid labels or the incremental gate.
-                            final_comm_path = bundle_dir / "communities.ipc"
                             try:
                                 from batho.modules.graph.community_labels import carry_forward_labels
-                                from batho.modules.storage.arrow_bundle.writer import read_ipc_table
+                                prev_comm_path = db._manager.active_path("communities")
                                 _prev_rows = (
-                                    read_ipc_table(final_comm_path).to_pylist()
-                                    if final_comm_path.exists() else []
+                                    read_ipc_table(prev_comm_path).to_pylist()
+                                    if prev_comm_path is not None else []
                                 )
                                 _max_card = int(
                                     community_cfg.get("max_card_tokens", 200)
@@ -695,10 +693,9 @@ def run_build(options: BuildOptions) -> BuildResult:
                             except Exception as exc:
                                 LOGGER.warning("refinement_replay_wiring_failed", error=str(exc))
 
-                            comm_path = bundle_dir / "communities.tmp.ipc"
-                            write_simple_ipc(comm_rows, COMMUNITIES_SCHEMA, comm_path)
-                            comm_path.replace(final_comm_path)
-                            db.register_simple_file("communities", final_comm_path.name)
+                            db.commit_simple_table(
+                                "communities", comm_rows, COMMUNITIES_SCHEMA, run_uuid
+                            )
                             comm_duration_ms = (time.monotonic() - t_comm_0) * 1000
                             LOGGER.info(
                                 "community_detection_complete",
@@ -707,17 +704,16 @@ def run_build(options: BuildOptions) -> BuildResult:
                             )
                         except Exception as exc:
                             LOGGER.warning("community_detection_failed", error=str(exc))
-                            # Keep the old file — it is valuable for label
+                            # Keep the old generation — it is valuable for label
                             # carry-forward on transient failure — but name
                             # the staleness: the review bundle must not
                             # present those rows as fresh.
-                            communities_stale = (
-                                bundle_dir / "communities.ipc"
-                            ).exists()
+                            stale_comm_path = db._manager.active_path("communities")
+                            communities_stale = stale_comm_path is not None
                             if communities_stale:
                                 LOGGER.warning(
                                     "communities_ipc_stale",
-                                    path=str(bundle_dir / "communities.ipc"),
+                                    path=str(stale_comm_path),
                                     reason="community_detection_failed",
                                 )
                         ph_graph.close()
@@ -725,7 +721,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                         # Detection disabled: clear rows from an earlier
                         # detection-enabled run so downstream observes the
                         # true zero-community state.
-                        _clear_communities_ipc(bundle_dir, db)
+                        _clear_communities_ipc(bundle_dir, db, run_uuid)
 
                     # Bidirectional rules pass removed to avoid main-thread loading latency
                     bidi_stats = None

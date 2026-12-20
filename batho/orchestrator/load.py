@@ -94,7 +94,10 @@ def run_load(options: LoadOptions) -> LoadResult:
         shutil.rmtree(bundle_dir, ignore_errors=True)
 
     bundle_dir.mkdir(parents=True, exist_ok=True)
-    manager = BathoBundleManager(bundle_dir)
+    manager = BathoBundleManager(
+        bundle_dir,
+        lock_path=root / ".batho" / "batho.lock",
+    )
     bsg_current_dir = root / ".batho" / "bsg" / "current"
 
     try:
@@ -115,6 +118,7 @@ def run_load(options: LoadOptions) -> LoadResult:
             if missing:
                 raise RuntimeError(f"Artifact directory is incomplete; missing files: {missing[:5]}")
             shutil.copytree(source_dir, bundle_dir, dirs_exist_ok=True)
+            manifest = manager.normalize_active_tables()
         else:
             manifest = manager.unpack_artifact(
                 artifact_path,

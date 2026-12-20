@@ -28,9 +28,16 @@ LOGGER = get_logger(__name__, component="arrow_bundle_reader")
 class BathoBundleReader:
     """Memory-mapped, zero-copy reader for consolidated Arrow Bundle file artifacts."""
 
-    def __init__(self, artifact_dir: Path) -> None:
+    def __init__(
+        self,
+        artifact_dir: Path,
+        manager: BathoBundleManager | None = None,
+    ) -> None:
         self.artifact_dir = artifact_dir.resolve()
-        self._manager = BathoBundleManager(self.artifact_dir)
+        if manager is not None:
+            self._manager = manager
+        else:
+            self._manager = BathoBundleManager(self.artifact_dir)
         self._tables: dict[str, pa.Table] = {}
         self._indices: dict[str, dict[int, slice]] = {}
         self._cached_paths: dict[str, Path | None] = {}
@@ -40,7 +47,9 @@ class BathoBundleReader:
         """Lazily memory-map the active IPC file for a logical table."""
         with self._lock:
             active_path = self._manager.active_path(logical_name)
-            
+
+            # Every mutable table is generation-stamped: a new generation
+            # changes the active path, so path equality is exact coherence.
             if logical_name in self._tables and self._cached_paths.get(logical_name) == active_path:
                 return self._tables[logical_name]
 
