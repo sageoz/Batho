@@ -64,7 +64,6 @@ def _call_worker(path: Path, tmp_path: Path) -> Any:
         str(tmp_path / "artifact"),
         30,
         500,
-        {"enabled": True},
         cache_variant="variant",
         index_id=None,
         include_gaps=False,

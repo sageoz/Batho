@@ -38,17 +38,6 @@ class TestStdlibSymbolTableExpansion:
             total = sum(len(v) for v in mods.values())
             assert total > 0, f"Language '{lang}' has no symbols"
 
-    def test_is_stdlib_module(self):
-        table = StdlibSymbolTable()
-        assert table.is_stdlib_module("python", "os")
-        assert table.is_stdlib_module("go", "fmt")
-        assert table.is_stdlib_module("rust", "std::io")
-        assert table.is_stdlib_module("java", "java.lang")
-        assert table.is_stdlib_module("cpp", "vector")
-        assert table.is_stdlib_module("c", "stdio")
-        assert not table.is_stdlib_module("python", "nonexistent_module")
-        assert not table.is_stdlib_module("nonexistent_lang", "os")
-
     def test_get_symbols(self):
         table = StdlibSymbolTable()
         syms = table.get_symbols("python", "os")
@@ -75,7 +64,6 @@ class TestIndexerAllLanguages:
             indexer = DependencyIndexer(Path(tmp), scope, cfg)
             indexer._index_stdlib()
 
-        assert indexer.stats.stdlib_modules_indexed > 0
         assert indexer.stats.symbols_indexed > 0
         assert scope.global_symbol_count > 0
 

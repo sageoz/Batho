@@ -20,7 +20,6 @@ def _run_small_worker(tmp_path: Path) -> Any:
         "",
         30,
         500,
-        {"enabled": False},
         cache_variant=None,
         index_id="run-1",
         include_gaps=False,

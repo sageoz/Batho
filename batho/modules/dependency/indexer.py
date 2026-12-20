@@ -1,10 +1,12 @@
+"""batho/modules/dependency/indexer.py — Dependency indexing pipeline."""
+
 from __future__ import annotations
-import os
-import time
+
 import hashlib
+import os
 import structlog
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
@@ -197,9 +199,6 @@ class DependencyIndexStats:
     deps_no_symbols: int = 0
     deps_no_ecosystem: int = 0
     symbols_indexed: int = 0
-    stdlib_modules_indexed: int = 0
-    duration_ms: float = 0.0
-    errors: List[str] = field(default_factory=list)
 
 class DependencyIndexer:
     """
@@ -212,10 +211,13 @@ class DependencyIndexer:
         scope_manager: ScopeManager,
         cfg: Dict[str, Any],
         cache_dir: str | None = None,
+        *,
+        workspace_config: dict[str, Any] | None = None,
     ) -> None:
         self.root = Path(root)
         self.scope_manager = scope_manager
         self.cfg = cfg
+        self.workspace_config = workspace_config
         self.stats = DependencyIndexStats()
         # Parsed manifest dep specs from run() — lets the workspace_manifests
         # emit reuse them instead of re-walking and re-parsing the tree.
@@ -223,7 +225,7 @@ class DependencyIndexer:
         self._key_owners: Dict[str, tuple[str, bool]] = {}
 
         # Initialize components
-        self.parser = ManifestParser()
+        self.parser = ManifestParser(workspace_config=workspace_config)
         self.stdlib = StdlibSymbolTable()
         self.popular_db = PopularPackagesDB(
             db_path=Path(cfg.get("introspection", {}).get("popular_packages_db_path"))
@@ -238,29 +240,27 @@ class DependencyIndexer:
         self.cache = ResolutionCache(cache_path)
 
     def run(self) -> DependencyIndexStats:
-        t0 = time.monotonic()
-        
         try:
             # Detect and cache project metadata
-            ManifestParser.detect_project_metadata(self.root, self.cache)
-            
+            ManifestParser.detect_project_metadata(
+                self.root, self.cache, config=self.workspace_config
+            )
+
             # 1. Parse manifests
             manifests = self.parser.parse_manifests(self.root)
             self.manifest_deps = manifests
             self.stats.manifests_found = len(set(d.source_file for d in manifests))
             self.stats.deps_declared = len(manifests)
-            
+
             # 2. Index Standard Libraries
             self._index_stdlib(manifests, file_languages=self._file_language_census())
-            
+
             # 3. Index Third-party Dependencies (parallelized)
             self._index_dependencies_parallel(manifests)
-                
-        except Exception as e:
-            logger.exception("Dependency indexing failed")
-            self.stats.errors.append(f"{type(e).__name__}: {e}")
-            
-        self.stats.duration_ms = (time.monotonic() - t0) * 1000
+
+        except Exception:
+            logger.exception("dependency_indexing_failed")
+
         return self.stats
 
     def _file_language_census(self) -> Set[str]:
@@ -337,7 +337,6 @@ class DependencyIndexer:
             modules = self.stdlib.get_all_modules(lang)
             for mod_name in sorted(modules):
                 symbols = modules[mod_name]
-                self.stats.stdlib_modules_indexed += 1
 
                 # Register module once per language
                 module_key = f"{lang}:{mod_name}"
@@ -662,18 +661,6 @@ class DependencyIndexer:
         env_cache[key] = env
         return env
 
-    def _find_venv(self) -> Path | None:
-        """Find virtual environment path."""
-        venv_paths = [
-            self.root / ".venv",
-            self.root / "venv",
-            self.root / "env",
-        ]
-        for venv_path in venv_paths:
-            if venv_path.exists():
-                return venv_path
-        return None
-
     def _introspect_dep(self, dep: DependencySpec, env_path: Path | None) -> Dict[str, List[str]]:
         """Introspect a single dependency via its language route (dep-17).
 
@@ -814,7 +801,11 @@ def build_dependency_index(
 
 
 def build_workspace_manifest_rows(
-    root: Path, deps: List[DependencySpec] | None = None
+    root: Path,
+    deps: List[DependencySpec] | None = None,
+    *,
+    cache: Any | None = None,
+    config: dict[str, Any] | None = None,
 ) -> List[Dict[str, Any]]:
     """Build rows for the ``workspace_manifests`` artifact table.
 
@@ -847,10 +838,10 @@ def build_workspace_manifest_rows(
     rows: List[Dict[str, Any]] = []
 
     primary_taken = False
-    for _depth, _rank, _key, path in ManifestParser._metadata_candidates(root):
-        meta = ManifestParser._parse_metadata_for(path)
-        if not meta:
-            continue
+    manifests = ManifestParser.detect_workspace_manifests(
+        root, cache=cache, config=config
+    )
+    for path, meta in manifests:
         rows.append({
             "scope": "workspace",
             "manager": meta.manager.value,
@@ -864,7 +855,11 @@ def build_workspace_manifest_rows(
         })
         primary_taken = True
 
-    for dep in (deps if deps is not None else ManifestParser().parse_manifests(root)):
+    for dep in (
+        deps
+        if deps is not None
+        else ManifestParser(workspace_config=config).parse_manifests(root)
+    ):
         src = Path(dep.source_file) if dep.source_file else None
         rows.append({
             "scope": "dependency",

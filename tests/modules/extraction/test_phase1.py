@@ -16,7 +16,7 @@ from batho.core.schemas import (
     RelationshipType
 )
 from batho.modules.dependency.manifest_parser import ManifestParser
-from batho.modules.extraction.submodules.parser_factory.factory import get_extractor
+from batho.modules.extraction.submodules.parser_factory.registry import get_extractor_for_language
 
 
 def detect_package_from_config(root_path):
@@ -282,7 +282,7 @@ def test_enclosing_range_python():
         - Enclosing byte ranges are accurate for classes and methods.
         - Docstrings are extracted as documentation entities linked via CONTAINS.
     """
-    extractor = get_extractor("python")
+    extractor = get_extractor_for_language("python")
     assert extractor is not None
     
     content = b"""
@@ -337,7 +337,7 @@ def test_read_write_states_python():
         - Variable assignments are flagged with WriteAccess.
         - Variable reads are flagged with ReadAccess.
     """
-    extractor = get_extractor("python")
+    extractor = get_extractor_for_language("python")
     assert extractor is not None
     
     content = b"""
@@ -381,7 +381,7 @@ def test_read_write_states_javascript():
         - Variable declarations/reassignments are flagged with WriteAccess.
         - Variable reads are flagged with ReadAccess.
     """
-    extractor = get_extractor("javascript")
+    extractor = get_extractor_for_language("javascript")
     assert extractor is not None
     
     content = b"""

@@ -1,5 +1,5 @@
 """
-context/languages/detector.py — Multi-strategy language detection.
+batho/modules/extraction/submodules/parser_factory/detector.py — Multi-strategy language detection.
 
 Provides intelligent language detection beyond simple file extension matching:
 1. Extension-based detection (primary)
@@ -20,13 +20,15 @@ from typing import Any
 
 from batho.utils.logging import get_logger
 
-from .registry import _EXT_TO_LANG, get_extractor_for_language, is_language_available
+from .registry import ext_to_lang, get_extractor_for_language, is_language_available
 
 # ---------------------------------------------------------------------------
 # Module logger
 # ---------------------------------------------------------------------------
 
-_logger = get_logger(__name__)
+_logger = get_logger(__name__, component="parser_factory")
+
+_EXT_TO_LANG = ext_to_lang()
 
 # ---------------------------------------------------------------------------
 # Detection result
@@ -95,6 +97,12 @@ def _detect_via_plugin(filepath: Path) -> DetectionResult | None:
     return None
 
 
+_OBJC_HEADER_MARKER_RE = re.compile(
+    rb"@(?:interface|protocol|implementation|property|end)\b|^\s*#import\b",
+    re.MULTILINE,
+)
+
+
 def detect_by_extension(filepath: Path, content: bytes) -> DetectionResult | None:
     """
     Detect language by file extension.
@@ -111,6 +119,12 @@ def detect_by_extension(filepath: Path, content: bytes) -> DetectionResult | Non
     ext = filepath.suffix.lower()
     if ext in _EXT_TO_LANG:
         language = _EXT_TO_LANG[ext]
+        if (
+            ext == ".h"
+            and content
+            and _OBJC_HEADER_MARKER_RE.search(content[:4096])
+        ):
+            language = "objectivec"
         _logger.debug(
             "detection_by_extension",
             ext=ext,
@@ -205,12 +219,10 @@ def detect_by_special_filename(
 _SHEBANG_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # Python
     (re.compile(rb"^#!.*\bpython[0-9.]*\b"), "python"),
-    (re.compile(rb"^#!.*\bpython3\b"), "python"),
     # Ruby
     (re.compile(rb"^#!.*\bruby\b"), "ruby"),
     # Perl
-    (re.compile(rb"^#!.*\bperl\b"), "perl"),
-    (re.compile(rb"^#!.*\bperl5\b"), "perl"),
+    (re.compile(rb"^#!.*\bperl[0-9.]*\b"), "perl"),
     # Bash/Shell
     (re.compile(rb"^#!.*\b/bash\b"), "bash"),
     (re.compile(rb"^#!.*\b/sh\b"), "bash"),
@@ -449,6 +461,20 @@ class LanguageDetector:
             DetectionResult with confidence >= min_confidence, or None if
             no language could be detected with sufficient confidence.
         """
+        # Content-aware ".h" disambiguation runs before pack/extension
+        # strategies so Objective-C headers are not misread as C.
+        if (
+            filepath.suffix.lower() == ".h"
+            and content
+            and _OBJC_HEADER_MARKER_RE.search(content[:4096])
+        ):
+            return DetectionResult(
+                language="objectivec",
+                confidence=1.0,
+                method="extension",
+                details="Matched extension: .h",
+            )
+
         # T12: plugin language pack decides first when a host is active
         # (ON_FILE_DETECTED hook, pack data); None → engine strategy chain
         # (packs extend, never replace, the engine registry — spec §5).

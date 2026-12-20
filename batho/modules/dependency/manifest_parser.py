@@ -1,12 +1,16 @@
+"""batho/modules/dependency/manifest_parser.py — Unified manifest discovery and parsing."""
+
 from __future__ import annotations
+
 import hashlib
 import json
-import structlog
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Callable
+from typing import Any, Callable, List
+
+import structlog
 
 from batho.core.schemas import PackageManager, PackageMetadata
 
@@ -31,17 +35,12 @@ except ImportError:
 REQUIREMENT_PATTERN = re.compile(r'^([a-zA-Z0-9_\-\[\]]+)(.*)$')
 TOML_NAME_PATTERN = re.compile(r'name\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
 TOML_VERSION_PATTERN = re.compile(r'version\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
-GO_MOD_MODULE_PATTERN = re.compile(r'^module\s+(.+)$')
-GO_MOD_VERSION_PATTERN = re.compile(r'^go\s+(.+)$')
 GRADLE_NAME_PATTERN = re.compile(r'rootProject\.name\s*=\s*["\']([^"\']+)["\']')
 GRADLE_VERSION_PATTERN = re.compile(r'(?:^|\n)\s*version\s*=\s*["\']([^"\']+)["\']')
 BUILD_GRADLE_DEP_PATTERN = re.compile(r'(?:implementation|api|compile|runtimeOnly)\s*\(?\s*[\'"]([^\'"]+)[\'"]')
 BUILD_GRADLE_TEST_DEP_PATTERN = re.compile(r'(?:testImplementation|testRuntimeOnly|testCompile)\s*\(?\s*[\'"]([^\'"]+)[\'"]')
 GO_MOD_REQUIRE_BLOCK_PATTERN = re.compile(r'require\s*\((.*?)\)', re.DOTALL)
 GO_MOD_SINGLE_REQUIRE_PATTERN = re.compile(r'require\s+([^\s]+)\s+([^\s]+)')
-
-_TEST_GROUP_NAMES = frozenset({"test", "tests", "testing", "integration-test", "integration-tests"})
-
 
 _TEST_GROUP_NAMES = frozenset({"test", "tests", "testing", "integration-test", "integration-tests"})
 
@@ -201,12 +200,15 @@ class ManifestParser:
     Returns list[DependencySpec] which contains declared dependencies.
     """
 
+    def __init__(self, workspace_config: dict[str, Any] | None = None) -> None:
+        self._workspace_config_override = workspace_config
+
     # Directories to skip when searching for nested manifest files.
     _SKIP_DIRS = frozenset({
         ".git", ".hg", ".svn", ".batho", "__pycache__", "node_modules",
         "target", "vendor", ".venv", "venv", ".tox", "dist", "build",
         ".eggs", ".mypy_cache", ".pytest_cache", ".ruff_cache",
-        "site-packages", "Cargo.lock", ".idea", ".vscode",
+        "site-packages", ".idea", ".vscode",
     })
 
     # Maximum depth for recursive manifest search (root = depth 0).
@@ -223,11 +225,19 @@ class ManifestParser:
     )
 
     @classmethod
-    def _find_manifests(cls, root: Path, pattern: str) -> list[Path]:
+    def find_manifests(
+        cls,
+        root: Path,
+        pattern: str,
+        *,
+        config: dict[str, Any] | None = None,
+    ) -> list[Path]:
         """Find manifest files matching *pattern* in root and nested subdirectories.
 
         Checks the root first (most common case), then searches recursively
-        up to _MAX_SEARCH_DEPTH levels deep, skipping irrelevant directories.
+        up to _MAX_SEARCH_DEPTH levels deep, skipping irrelevant directories,
+        and applies the optional ``workspace.manifest_dirs`` allow/deny filter
+        from *config* (or the global config fallback when *config* is absent).
         """
         root = Path(root)
         found: list[Path] = []
@@ -264,11 +274,17 @@ class ManifestParser:
                 found.append(path)
                 seen.add(path)
 
-        # T6: optional workspace.manifest_dirs allow/deny filter
-        allowed = [p for p in found if cls._manifest_allowed(root, p)]
+        allowed = [
+            p for p in found if cls._manifest_allowed(root, p, config=config)
+        ]
         return sorted(allowed, key=_manifest_key)
 
-    def parse_manifests(self, root: Path) -> List[DependencySpec]:
+    def parse_manifests(
+        self,
+        root: Path,
+        *,
+        config: dict[str, Any] | None = None,
+    ) -> List[DependencySpec]:
         """Parse all detected manifests in the root directory tree.
 
         Searches the root directory first, then recursively up to 3 levels
@@ -277,95 +293,98 @@ class ManifestParser:
         """
         all_deps = []
         root = Path(root)
+        effective_config = (
+            config if config is not None else self._workspace_config_override
+        )
 
         # 1. Pip/Poetry/Setuptools (Python)
         for req_file in sorted(root.glob("requirements*.txt"), key=lambda p: p.name):
             all_deps.extend(self._parse_requirements_txt(req_file))
 
-        for pyproject in self._find_manifests(root, "pyproject.toml"):
+        for pyproject in self.find_manifests(root, "pyproject.toml", config=effective_config):
             all_deps.extend(self._parse_pyproject_toml(pyproject))
 
-        for setup_cfg in self._find_manifests(root, "setup.cfg"):
+        for setup_cfg in self.find_manifests(root, "setup.cfg", config=effective_config):
             all_deps.extend(self._parse_setup_cfg(setup_cfg))
 
         # 2. NPM (JavaScript)
-        for pkg_json in self._find_manifests(root, "package.json"):
+        for pkg_json in self.find_manifests(root, "package.json", config=effective_config):
             all_deps.extend(self._parse_package_json(pkg_json))
 
         # 3. Cargo (Rust)
-        for cargo_toml in self._find_manifests(root, "Cargo.toml"):
+        for cargo_toml in self.find_manifests(root, "Cargo.toml", config=effective_config):
             all_deps.extend(self._parse_cargo_toml(cargo_toml))
 
         # 4. Go (Go)
-        for go_mod in self._find_manifests(root, "go.mod"):
+        for go_mod in self.find_manifests(root, "go.mod", config=effective_config):
             all_deps.extend(self._parse_go_mod(go_mod))
 
         # 5. Maven (Java)
-        for pom_xml in self._find_manifests(root, "pom.xml"):
+        for pom_xml in self.find_manifests(root, "pom.xml", config=effective_config):
             all_deps.extend(self._parse_pom_xml(pom_xml))
 
         # 6. Gradle (Java)
-        for gradle_file in self._find_manifests(root, "build.gradle"):
+        for gradle_file in self.find_manifests(root, "build.gradle", config=effective_config):
             all_deps.extend(self._parse_build_gradle(gradle_file))
-        for gradle_file in self._find_manifests(root, "build.gradle.kts"):
+        for gradle_file in self.find_manifests(root, "build.gradle.kts", config=effective_config):
             all_deps.extend(self._parse_build_gradle(gradle_file))
 
         # 7. PHP / Composer (G2a)
-        for composer in self._find_manifests(root, "composer.json"):
+        for composer in self.find_manifests(root, "composer.json", config=effective_config):
             all_deps.extend(self._parse_composer_json(composer))
 
         # 8. Dart / pub (G2a)
-        for pubspec in self._find_manifests(root, "pubspec.yaml"):
+        for pubspec in self.find_manifests(root, "pubspec.yaml", config=effective_config):
             all_deps.extend(self._parse_pubspec_yaml(pubspec))
 
         # 9. Julia (G2a) — Project.toml guarded by uuid key
-        for project_toml in self._find_manifests(root, "Project.toml"):
+        for project_toml in self.find_manifests(root, "Project.toml", config=effective_config):
             all_deps.extend(self._parse_julia_project(project_toml))
 
         # 10. R (G2a)
-        for desc in self._find_manifests(root, "DESCRIPTION"):
+        for desc in self.find_manifests(root, "DESCRIPTION", config=effective_config):
             all_deps.extend(self._parse_r_description(desc))
 
         # 11. C# / NuGet (G2a)
-        for csproj in self._find_manifests(root, "*.csproj"):
+        for csproj in self.find_manifests(root, "*.csproj", config=effective_config):
             all_deps.extend(self._parse_csproj(csproj))
 
         # 12. Ruby / gems (G2b)
-        for gemfile in self._find_manifests(root, "Gemfile"):
+        for gemfile in self.find_manifests(root, "Gemfile", config=effective_config):
             all_deps.extend(self._parse_gemfile(gemfile))
-        for gemspec in self._find_manifests(root, "*.gemspec"):
+        for gemspec in self.find_manifests(root, "*.gemspec", config=effective_config):
             all_deps.extend(self._parse_gemspec(gemspec))
 
         # 13. Swift / SwiftPM (G2b)
-        for pkg_swift in self._find_manifests(root, "Package.swift"):
+        for pkg_swift in self.find_manifests(root, "Package.swift", config=effective_config):
             all_deps.extend(self._parse_package_swift(pkg_swift))
 
         # 14. Haskell / Cabal (G2b)
-        for cabal in self._find_manifests(root, "*.cabal"):
+        for cabal in self.find_manifests(root, "*.cabal", config=effective_config):
             all_deps.extend(self._parse_cabal(cabal))
 
         # 15. Zig (G2b)
-        for zig_zon in self._find_manifests(root, "build.zig.zon"):
+        for zig_zon in self.find_manifests(root, "build.zig.zon", config=effective_config):
             all_deps.extend(self._parse_zig_zon(zig_zon))
 
         # 16. Erlang / rebar3 (G2b)
-        for rebar in self._find_manifests(root, "rebar.config"):
+        for rebar in self.find_manifests(root, "rebar.config", config=effective_config):
             all_deps.extend(self._parse_rebar_config(rebar))
 
         # 17. OCaml / opam (G2b)
-        for opam in self._find_manifests(root, "*.opam"):
+        for opam in self.find_manifests(root, "*.opam", config=effective_config):
             all_deps.extend(self._parse_opam(opam))
 
         # 18. Lua / LuaRocks (G2b)
-        for rockspec in self._find_manifests(root, "*.rockspec"):
+        for rockspec in self.find_manifests(root, "*.rockspec", config=effective_config):
             all_deps.extend(self._parse_rockspec(rockspec))
 
         # 19. Perl / CPAN (G2b)
-        for cpanfile in self._find_manifests(root, "cpanfile"):
+        for cpanfile in self.find_manifests(root, "cpanfile", config=effective_config):
             all_deps.extend(self._parse_cpanfile(cpanfile))
 
         # 20. Agda (G3)
-        for agda_lib in self._find_manifests(root, "*.agda-lib"):
+        for agda_lib in self.find_manifests(root, "*.agda-lib", config=effective_config):
             all_deps.extend(self._parse_agda_lib(agda_lib))
 
         return all_deps
@@ -416,7 +435,9 @@ class ManifestParser:
         return result
 
     @classmethod
-    def _metadata_candidates(cls, root: Path) -> list[tuple[int, int, str, Path]]:
+    def _metadata_candidates(
+        cls, root: Path, *, config: dict[str, Any] | None = None
+    ) -> list[tuple[int, int, str, Path]]:
         """All manifests that can carry project metadata, sorted depth-major.
 
         Ordering key is ``(depth, manifest-type rank, path)``: manifests closer
@@ -428,7 +449,7 @@ class ManifestParser:
         root = Path(root)
         candidates: list[tuple[int, int, str, Path]] = []
         for rank, pattern in enumerate(cls._METADATA_MANIFEST_ORDER):
-            for path in cls._find_manifests(root, pattern):
+            for path in cls.find_manifests(root, pattern, config=config):
                 depth = len(path.relative_to(root).parts) - 1
                 candidates.append((depth, rank, str(path), path))
         candidates.sort()
@@ -564,9 +585,11 @@ class ManifestParser:
         return None
 
     @classmethod
-    def _config_package_override(cls) -> PackageMetadata | None:
+    def _config_package_override(
+        cls, config: dict[str, Any] | None = None
+    ) -> PackageMetadata | None:
         """Optional ``project.package`` identity override from batho.yaml (T6)."""
-        override = cls._workspace_config().get("package")
+        override = cls._effective_workspace_config(config).get("package")
         if not isinstance(override, dict) or not override.get("name"):
             return None
         try:
@@ -580,14 +603,16 @@ class ManifestParser:
         )
 
     @classmethod
-    def _manifest_allowed(cls, root: Path, path: Path) -> bool:
+    def _manifest_allowed(
+        cls, root: Path, path: Path, *, config: dict[str, Any] | None = None
+    ) -> bool:
         """Apply the optional ``workspace.manifest_dirs`` allow/deny filter (T6).
 
         Config shapes: ``manifest_dirs: [docs-site, examples]`` (allowlist),
         or ``manifest_dirs: {allow: […], deny: […], }``. Prefixes are
         repo-relative dir paths; ``deny`` wins over ``allow``.
         """
-        rules = cls._workspace_config().get("manifest_dirs")
+        rules = cls._effective_workspace_config(config).get("manifest_dirs")
         if not rules:
             return True
         if isinstance(rules, dict):
@@ -617,28 +642,57 @@ class ManifestParser:
         return True
 
     @staticmethod
-    def _workspace_config() -> dict:
+    def _normalize_workspace_config(config: Any) -> dict[str, Any]:
+        if config is None:
+            return {}
+        if hasattr(config, "model_dump"):
+            config = config.model_dump()
+        if not isinstance(config, dict):
+            return {}
+        if "workspace" in config or "project" in config:
+            workspace = (
+                config.get("workspace")
+                if isinstance(config.get("workspace"), dict)
+                else {}
+            )
+            project = (
+                config.get("project")
+                if isinstance(config.get("project"), dict)
+                else {}
+            )
+            merged = dict(workspace)
+            if isinstance(project.get("package"), dict):
+                merged["package"] = project["package"]
+            return merged
+        return dict(config)
+
+    @classmethod
+    def _effective_workspace_config(
+        cls, config: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        if config is not None:
+            return cls._normalize_workspace_config(config)
+        return cls._workspace_config()
+
+    @classmethod
+    def _workspace_config(cls) -> dict[str, Any]:
         """The merged ``workspace``/``project`` config subtree, or ``{}``."""
         try:
             from batho.core.config import get_config_cached
             cfg = get_config_cached()
-        except Exception:
+        except Exception as exc:
+            logger.debug("workspace_config_read_failed", error=str(exc))
             return {}
-        if cfg is None:
-            return {}
-        if hasattr(cfg, "model_dump"):
-            cfg = cfg.model_dump()
-        if not isinstance(cfg, dict):
-            return {}
-        workspace = cfg.get("workspace") if isinstance(cfg.get("workspace"), dict) else {}
-        project = cfg.get("project") if isinstance(cfg.get("project"), dict) else {}
-        merged = dict(workspace)
-        if isinstance(project.get("package"), dict):
-            merged["package"] = project["package"]
-        return merged
+        return cls._normalize_workspace_config(cfg)
 
     @classmethod
-    def detect_project_metadata(cls, root: Path, cache=None) -> PackageMetadata | None:
+    def detect_project_metadata(
+        cls,
+        root: Path,
+        cache=None,
+        *,
+        config: dict[str, Any] | None = None,
+    ) -> PackageMetadata | None:
         """Detect the project's own package metadata from manifest files.
 
         Depth-major ordering: the shallowest manifest that parses wins, so a
@@ -649,10 +703,10 @@ class ManifestParser:
         An explicit ``project.package`` config override (T6) is consulted
         first and bypasses detection entirely.
         """
-        override = cls._config_package_override()
+        override = cls._config_package_override(config)
         if override:
             return override
-        for _depth, _rank, _key, path in cls._metadata_candidates(root):
+        for _depth, _rank, _key, path in cls._metadata_candidates(root, config=config):
             result = cls._with_cache(
                 cache, path, lambda p=path: cls._parse_metadata_for(p))
             if result:
@@ -660,8 +714,38 @@ class ManifestParser:
         return None
 
     @classmethod
+    def detect_workspace_manifests(
+        cls,
+        root: Path,
+        cache=None,
+        *,
+        config: dict[str, Any] | None = None,
+    ) -> list[tuple[Path, PackageMetadata]]:
+        """Return ``[(manifest_path, metadata), …]`` in depth-major order.
+
+        Shares the metadata walk and cache wrapper with
+        :meth:`detect_workspace_packages` and
+        :meth:`detect_project_metadata`; a supplied *cache* avoids re-parsing
+        manifests already validated by a prior walk.
+        """
+        root = Path(root)
+        manifests: list[tuple[Path, PackageMetadata]] = []
+        for _depth, _rank, _key, path in cls._metadata_candidates(
+            root, config=config
+        ):
+            meta = cls._with_cache(
+                cache, path, lambda p=path: cls._parse_metadata_for(p))
+            if meta:
+                manifests.append((path, meta))
+        return manifests
+
+    @classmethod
     def detect_workspace_packages(
-        cls, root: Path, cache=None
+        cls,
+        root: Path,
+        cache=None,
+        *,
+        config: dict[str, Any] | None = None,
     ) -> dict[str, list[PackageMetadata]]:
         """Map ``{manifest_dir → [PackageMetadata, …]}`` for the whole workspace.
 
@@ -672,14 +756,12 @@ class ManifestParser:
         An explicit ``project.package`` config override (T6) replaces the
         root manifest dir's identity (``"."``); nested subprojects still map.
         """
-        override = cls._config_package_override()
+        override = cls._config_package_override(config)
         root = Path(root)
         packages: dict[str, list[PackageMetadata]] = {}
-        for _depth, _rank, _key, path in cls._metadata_candidates(root):
-            meta = cls._with_cache(
-                cache, path, lambda p=path: cls._parse_metadata_for(p))
-            if not meta:
-                continue
+        for path, meta in cls.detect_workspace_manifests(
+            root, cache=cache, config=config
+        ):
             try:
                 rel_dir = path.parent.relative_to(root).as_posix()
             except ValueError:
@@ -708,8 +790,12 @@ class ManifestParser:
         if tomllib is not None:
             try:
                 data = tomllib.loads(content)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(
+                    "manifest_toml_parse_failed",
+                    path=str(path),
+                    error=str(exc),
+                )
 
         name = version = None
         if data:
@@ -747,8 +833,12 @@ class ManifestParser:
         if tomllib is not None:
             try:
                 data = tomllib.loads(content)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(
+                    "manifest_toml_parse_failed",
+                    path=str(path),
+                    error=str(exc),
+                )
 
         name = version = None
         if data:
@@ -1144,8 +1234,6 @@ class ManifestParser:
     # Kotlin/Scala via their compiler plugins; the build file *contents*
     # carry the signal (SCIP attributes language per source file, but the
     # manifest's declared language drives stdlib registration + dep IDs).
-    _KOTLIN_PLUGIN_PATTERN = re.compile(
-        r"org\.jetbrains\.kotlin|kotlin\s*\(\s*[\"']jvm[\"']\s*\)|\bid\s*[\"']?kotlin\b")
     _SCALA_PLUGIN_PATTERN = re.compile(
         r"plugins?\s*\{[^}]*\bid\s*[\"']scala['\"]|apply\s+plugin:\s*['\"]scala['\"]")
 

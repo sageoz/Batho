@@ -1,5 +1,7 @@
+"""batho/modules/dependency/stdlib_tables.py — Curated standard-library symbol tables."""
+
 from __future__ import annotations
-from typing import Dict, List
+
 
 class StdlibSymbolTable:
     """
@@ -19,7 +21,7 @@ class StdlibSymbolTable:
     """
 
     # Seeding with common symbols for each language
-    _TABLES: Dict[str, Dict[str, List[str]]] = {
+    _TABLES: dict[str, dict[str, list[str]]] = {
         "python": {
             "json": ["dumps", "loads", "JSONEncoder", "JSONDecoder", "dump", "load", "JSONDecodeError", "detect_encoding"],
             "os": ["path", "environ", "getenv", "system", "mkdir", "makedirs", "remove", "removedirs", "rename", "replace", "walk", "getcwd", "listdir", "scandir", "DirEntry", "PathLike", "stat", "lstat", "chmod", "chown", "symlink", "link", "rmdir", "chdir", "putenv", "unsetenv", "access", "getpid", "getppid", "getuid", "getgid", "kill", "fork", "urandom", "fsync", "open", "read", "write", "close", "cpu_count", "sched_getaffinity", "get_terminal_size", "sep", "curdir", "pardir", "name", "devnull", "pathsep", "linesep", "F_OK", "R_OK", "W_OK", "X_OK", "O_RDONLY", "O_WRONLY", "O_RDWR", "O_CREAT", "O_EXCL", "O_TRUNC", "O_APPEND"],
@@ -1639,19 +1641,11 @@ class StdlibSymbolTable:
         },
     }
 
-    def get_symbols(self, language: str, module: str) -> List[str]:
+    def get_symbols(self, language: str, module: str) -> list[str]:
         """Return the symbol list for a language's module, or empty list."""
         table = self._TABLES.get(language.lower(), {})
         return table.get(module, [])
 
-    def get_all_modules(self, language: str) -> Dict[str, List[str]]:
+    def get_all_modules(self, language: str) -> dict[str, list[str]]:
         """Get all registered modules and their symbols for a language."""
         return self._TABLES.get(language.lower(), {})
-
-    def is_stdlib_module(self, language: str, module_name: str) -> bool:
-        """Check if a module name is a standard library module for the language."""
-        return module_name in self._TABLES.get(language.lower(), {})
-
-    def get_languages(self) -> List[str]:
-        """Return all supported language keys."""
-        return list(self._TABLES.keys())

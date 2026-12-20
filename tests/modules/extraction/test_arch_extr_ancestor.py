@@ -6,14 +6,14 @@ import time
 from pathlib import Path
 
 from batho.core.schemas import EntityType, RelationshipType
-from batho.modules.extraction.submodules.parser_factory.factory import get_extractor
+from batho.modules.extraction.submodules.parser_factory.registry import get_extractor_for_language
 
 _FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "extraction" / "python"
 
 
 def _parse_ancestors():
     source = (_FIXTURES / "ancestors.py").read_bytes()
-    return get_extractor("python").parse_file("ancestors.py", source)
+    return get_extractor_for_language("python").parse_file("ancestors.py", source)
 
 
 def test_arch_extr_001_no_docstring_or_bases_bleed() -> None:
@@ -53,7 +53,7 @@ def _synthetic_source(count: int) -> bytes:
 
 
 def test_arch_extr_002_nearest_ancestor_linear_scaling() -> None:
-    extractor = get_extractor("python")
+    extractor = get_extractor_for_language("python")
     extractor.parse_file("warmup.py", _synthetic_source(50))
 
     def best_time(count: int) -> float:
@@ -80,7 +80,7 @@ def test_arch_extr_002_nested_same_kind_docstrings_stay_with_owner() -> None:
         b"        return 1\n"
         b"    return inner\n"
     )
-    entities, _ = get_extractor("python").parse_file("nested.py", source)
+    entities, _ = get_extractor_for_language("python").parse_file("nested.py", source)
     funcs = {
         e.name.rsplit(".", 1)[-1]: e
         for e in entities

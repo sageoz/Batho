@@ -1,5 +1,5 @@
 """
-backend/context/pipeline.py — Multiprocessing pipeline for parallel file processing.
+batho/modules/extraction/pipeline.py — Multiprocessing pipeline for parallel file processing.
 
 Replaces ThreadPoolExecutor with multiprocessing.Pool to bypass Python's GIL
 for CPU-bound tree-sitter parsing operations.
@@ -14,7 +14,6 @@ Features:
 from __future__ import annotations
 
 import atexit
-import gc
 import os
 from collections import defaultdict, deque
 from pathlib import Path
@@ -94,7 +93,8 @@ def _lang_to_manager(lang: str) -> str | None:
         from batho_plugin.runtime import get_active_plugin_host
 
         host = get_active_plugin_host()
-    except Exception:
+    except Exception as exc:
+        logger.debug("plugin_runtime_unavailable", error=str(exc))
         host = None
     if host is not None:
         try:
@@ -219,7 +219,6 @@ def _serialize_extraction_result(
     filepath: str,
     content_hash: str,
     zstd_compressor: Any,
-    file_security_audit: dict[str, Any] | None = None,
 ) -> tuple[bytes, bytes, bytes, bytes, list[dict], dict[str, Any]]:
     """Serialize extraction results into compressed blobs for storage and graph materialization.
 
@@ -572,18 +571,6 @@ def _initialize_worker(
     import gc
     gc.set_threshold(50000, 50, 50)
 
-    # Spawned workers do not inherit the parent's active-root ContextVar —
-    # without this, get_active_root() inside extraction code falls back to
-    # the *process cwd* and entity ids get minted with mangled absolute
-    # paths whenever the build root differs from the launching cwd (e.g.
-    # MCP batho_build on a repo other than the server's cwd).
-    if root_path:
-        try:
-            from batho.core.config import set_active_root
-            set_active_root(Path(root_path))
-        except Exception:
-            pass
-
     # T02: Propagate parsing config (extract_parameters, extract_type_parameters, etc.)
     # to worker processes so the registry's extractor instances honor config flags.
     if parsing_config is not None:
@@ -593,10 +580,8 @@ def _initialize_worker(
     if not _WORKER_LOGGING_INITIALIZED:
         try:
             configure_logging(log_config or {})
-        except Exception:
-            # Logging configuration must never crash the worker; fall back
-            # to the import-time structlog defaults configured in logging.py.
-            pass
+        except Exception as exc:
+            logger.warning("worker_logging_config_failed", error=str(exc))
         _WORKER_LOGGING_INITIALIZED = True
 
     if not _WORKER_CACHE_CLOSE_REGISTERED:
@@ -720,7 +705,6 @@ def process_file_single_pass_worker(
     cache_path: str | None,
     ttl_days: int,
     max_file_size_kb: int,
-    bsg_cache_cfg: dict[str, Any],
     cache_variant: str | None = None,
     index_id: str | None = None,
     include_gaps: bool = False,
@@ -742,7 +726,6 @@ def process_file_single_pass_worker(
 
     try:
         from batho.utils.hash import compute_bytes_hash
-        import msgpack
         import zstandard as zstd
         from batho.core.schemas import PackageMetadata
 
@@ -811,7 +794,6 @@ def process_file_single_pass_worker(
                     filepath,
                     content_hash,
                     zstd_compressor,
-                    file_security_audit={},
                 )
 
                 local_hits["rules_loaded"] = len(_WORKER_RULES_CACHE) if _WORKER_RULES_CACHE else 0
@@ -867,11 +849,10 @@ def process_file_single_pass_worker(
         if _WORKER_PLUGIN_HOST is not None:
             try:
                 from batho_plugin import PluginContext, Stage
-                from pathlib import Path as _P
 
                 _ctx = PluginContext(
                     file_path=filepath,
-                    root_path=_P(_WORKER_ROOT_PATH or "."),
+                    root_path=Path(_WORKER_ROOT_PATH or "."),
                     language=getattr(file_extractor, "_language_name", None),
                     source_bytes=content,
                     entities=list(entities),
@@ -946,7 +927,6 @@ def process_file_single_pass_worker(
             filepath,
             content_hash,
             zstd_compressor,
-            file_security_audit=file_security_audit,
         )
         local_hits["rules_loaded"] = len(_WORKER_RULES_CACHE) if _WORKER_RULES_CACHE else 0
         local_hits["rule_perf"] = file_rule_perf
@@ -1260,7 +1240,6 @@ def extract_and_emit_parallel(
                 cache_path,
                 ttl_days,
                 eff_kb,
-                bsg_cache_cfg,
                 cache_variant=cache_variant,
                 index_id=index_id,
                 include_gaps=include_gaps,
@@ -1332,7 +1311,6 @@ def extract_and_emit_parallel(
                 cache_path,
                 ttl_days,
                 eff_kb,
-                bsg_cache_cfg,
                 cache_variant,
                 index_id,
                 include_gaps,

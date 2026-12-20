@@ -8,7 +8,7 @@ import pytest
 
 from batho.core.schemas import EntityType
 from batho.modules.extraction.fallback_parser import FallbackParser
-from batho.modules.extraction.submodules.parser_factory.factory import get_extractor
+from batho.modules.extraction.submodules.parser_factory.registry import get_extractor_for_language
 
 
 # Valid Python 3 identifiers covering CJK, RTL, Cyrillic, Greek, Korean,
@@ -46,7 +46,7 @@ class TestTreeSitterExtractorUnicode:
 
     @pytest.fixture(scope="class")
     def extractor(self):
-        return get_extractor("python")
+        return get_extractor_for_language("python")
 
     def test_all_unicode_identifiers_extracted(self, tmp_path: Path, extractor) -> None:
         source = build_unicode_fixture_source().encode("utf-8")

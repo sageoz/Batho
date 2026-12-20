@@ -1,11 +1,14 @@
+"""batho/modules/extraction/scope_manager.py — Hierarchical scope and symbol resolution store."""
+
 from __future__ import annotations
 
 import re
 import threading
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Set, Iterator
+from typing import Any
 
 from batho.core.config import get_active_root
 from batho.modules.extraction.package_roots import derived_module_variants
@@ -28,7 +31,7 @@ _LANG_SIBLINGS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _namespaced_keys(name: str, lang_hint: str) -> List[str]:
+def _namespaced_keys(name: str, lang_hint: str) -> list[str]:
     """Namespaced lookup candidates for ``name`` under ``lang_hint``.
 
     Yields ``"{lang}:{name}"`` then sibling-language variants. The flat
@@ -40,7 +43,7 @@ def _namespaced_keys(name: str, lang_hint: str) -> List[str]:
     return keys
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class SymbolInfo:
     """Information about a symbol in scope."""
     symbol_id: str
@@ -138,22 +141,22 @@ class ScopeManager:
 
         # Partitioned locks and data stores
         self._global_lock = threading.RLock()
-        self._locks: Dict[str, ReadWriteLock] = {}
+        self._locks: dict[str, ReadWriteLock] = {}
 
         # Maps partition_key -> (name -> SymbolInfo). Values are unique
         # symbols or deterministic ambiguity sentinels; all colliding
         # candidates live in the parallel *_candidates maps below.
-        self._partitioned_global: Dict[str, Dict[str, SymbolInfo]] = {}
-        self._partitioned_local: Dict[str, Dict[str, Dict[str, SymbolInfo]]] = {}
-        self._global_candidates: Dict[str, Dict[str, Dict[str, SymbolInfo]]] = {}
-        self._local_candidates: Dict[
-            str, Dict[str, Dict[str, Dict[str, SymbolInfo]]]
+        self._partitioned_global: dict[str, dict[str, SymbolInfo]] = {}
+        self._partitioned_local: dict[str, dict[str, dict[str, SymbolInfo]]] = {}
+        self._global_candidates: dict[str, dict[str, dict[str, SymbolInfo]]] = {}
+        self._local_candidates: dict[
+            str, dict[str, dict[str, dict[str, SymbolInfo]]]
         ] = {}
 
         # Sentinel cache for failed lookups (Eclipse JDT TheNotFoundType pattern).
         # Avoids repeated O(n) lookups for names known to be unresolvable.
         # Must be cleared via clear_failed_lookups() after registering new symbols.
-        self._failed_lookups: Set[str] = set()
+        self._failed_lookups: set[str] = set()
         self._failed_lock = threading.Lock()
 
         # Lazily-built module-suffix index (T11 package-alias resolution).
@@ -165,11 +168,11 @@ class ScopeManager:
         # never overwrite (or pre-empt) a stdlib flat key — e.g. `black`
         # re-exports `Enum`, and without this guard `enum.Enum` resolves to
         # black's copy. Stdlib registrations always win.
-        self._stdlib_flat_keys: Set[str] = set()
+        self._stdlib_flat_keys: set[str] = set()
         self._stdlib_lock = threading.Lock()
 
     @property
-    def _scope_stack(self) -> List[str]:
+    def _scope_stack(self) -> list[str]:
         if not hasattr(self._local_data, "stack"):
             self._local_data.stack = []
         return self._local_data.stack
@@ -198,7 +201,7 @@ class ScopeManager:
             return self._locks[partition]
 
     @staticmethod
-    def _candidate_view(candidates: Dict[str, SymbolInfo]) -> SymbolInfo:
+    def _candidate_view(candidates: dict[str, SymbolInfo]) -> SymbolInfo:
         """Effective SymbolInfo view, or a deterministic ambiguity sentinel.
 
         Project (non-external) candidates outrank same-named externals, and
@@ -245,7 +248,7 @@ class ScopeManager:
             
         return scope_path
 
-    def pop_scope(self) -> Optional[str]:
+    def pop_scope(self) -> str | None:
         """Exit current scope and return its path."""
         stack = self._scope_stack
         if not stack:
@@ -346,8 +349,13 @@ class ScopeManager:
                 candidate = fp if fp.is_absolute() else root / fp
                 rel_path = candidate.relative_to(root)
                 module_parts = list(rel_path.with_suffix("").parts)
-            except ValueError:
-                pass
+            except ValueError as exc:
+                logger.debug(
+                    "scope_module_path_resolution_failed",
+                    filepath=filepath,
+                    root=str(root),
+                    error=str(exc),
+                )
         if not module_parts and not fp.is_absolute():
             # filepath is already repo-relative; its parts ARE the module path.
             # Degenerate paths ('', '.') have no name — with_suffix raises
@@ -355,8 +363,12 @@ class ScopeManager:
             # rows ride on the '.' pseudo-file, so this must not crash.
             try:
                 module_parts = list(fp.with_suffix("").parts)
-            except ValueError:
-                pass
+            except ValueError as exc:
+                logger.debug(
+                    "scope_relative_path_parse_failed",
+                    filepath=filepath,
+                    error=str(exc),
+                )
         if not module_parts:
             stem = fp.stem if fp.name else ""
             if stem and stem != "__init__":
@@ -525,7 +537,7 @@ class ScopeManager:
             cands[symbol_id] = symbol_info
             self._partitioned_global[partition][name] = self._candidate_view(cands)
 
-    def iter_global_symbols(self, prefix: str = "") -> Iterator[Tuple[str, SymbolInfo]]:
+    def iter_global_symbols(self, prefix: str = "") -> Iterator[tuple[str, SymbolInfo]]:
         """Iterate registered global symbols whose name starts with prefix.
 
         Used for package re-export aliasing (``from .mod import *`` in
@@ -550,7 +562,7 @@ class ScopeManager:
                 if not prefix or name.startswith(prefix):
                     yield name, info
 
-    def _local_symbol_candidates(self, scope: str, name: str) -> List[SymbolInfo]:
+    def _local_symbol_candidates(self, scope: str, name: str) -> list[SymbolInfo]:
         partition = self._get_partition_key(scope)
         lock = self._get_partition_lock(partition)
         with lock.read_lock():
@@ -561,7 +573,7 @@ class ScopeManager:
             )
             return sorted(cands.values(), key=lambda i: (i.symbol_id, i.symbol_type))
 
-    def _global_symbol_candidates(self, name: str) -> List[SymbolInfo]:
+    def _global_symbol_candidates(self, name: str) -> list[SymbolInfo]:
         partition = self._get_partition_key(name)
         lock = self._get_partition_lock(partition)
         with lock.read_lock():
@@ -570,7 +582,7 @@ class ScopeManager:
 
     def resolve_symbol_candidates(
         self, name: str, lang_hint: str | None = None
-    ) -> List[SymbolInfo]:
+    ) -> list[SymbolInfo]:
         """Return every concrete candidate for ``name`` in deterministic order.
 
         Collisions are preserved (never last-write-wins): project (non-
@@ -603,7 +615,7 @@ class ScopeManager:
             return verified or flat
         return []
 
-    def resolve_symbol(self, name: str, lang_hint: str | None = None) -> Optional[SymbolInfo]:
+    def resolve_symbol(self, name: str, lang_hint: str | None = None) -> SymbolInfo | None:
         """
         Resolve symbol by searching from the current scope stack outward,
         then check the exact global partition matching the name.
@@ -633,7 +645,7 @@ class ScopeManager:
             ambiguous_candidates=ids,
         )
 
-    def _resolve_global(self, name: str) -> Optional[SymbolInfo]:
+    def _resolve_global(self, name: str) -> SymbolInfo | None:
         """Exact global-partition lookup for ``name`` (ambiguity-aware)."""
         candidates = self._global_symbol_candidates(name)
         if not candidates:
@@ -642,10 +654,8 @@ class ScopeManager:
             {c.symbol_id: c for c in candidates}
         )
 
-    # Historical alias — flat lookup used by unhinted callers
-    _resolve_global_flat = _resolve_global
 
-    def resolve_symbol_strict(self, name: str, lang_hint: str | None = None) -> Optional[SymbolInfo]:
+    def resolve_symbol_strict(self, name: str, lang_hint: str | None = None) -> SymbolInfo | None:
         """
         Resolve symbol with exact match only, with sentinel caching.
 
@@ -685,7 +695,7 @@ class ScopeManager:
 
     def resolve_symbol_dotpath(
         self, name: str, lang_hint: str | None = None
-    ) -> Optional[SymbolInfo]:
+    ) -> SymbolInfo | None:
         """
         Resolve a dotted symbol by progressively checking:
         1. Exact match (existing resolve_symbol)
@@ -841,8 +851,8 @@ class ScopeManager:
             for part, symbols_map in data.items():
                 lock = self._get_partition_lock(part)
                 with lock.write_lock():
-                    loaded: Dict[str, SymbolInfo] = {}
-                    loaded_cands: Dict[str, Dict[str, SymbolInfo]] = {}
+                    loaded: dict[str, SymbolInfo] = {}
+                    loaded_cands: dict[str, dict[str, SymbolInfo]] = {}
                     for name, info in symbols_map.items():
                         sym_info = SymbolInfo(
                             symbol_id=info["symbol_id"],
@@ -894,8 +904,8 @@ class ScopeManager:
                 src_global = dict(source._partitioned_global.get(part, {}))
             dst_lock = self._get_partition_lock(part)
             with dst_lock.write_lock():
-                loaded: Dict[str, SymbolInfo] = {}
-                loaded_cands: Dict[str, Dict[str, SymbolInfo]] = {}
+                loaded: dict[str, SymbolInfo] = {}
+                loaded_cands: dict[str, dict[str, SymbolInfo]] = {}
                 for name, info in src_global.items():
                     if info.is_ambiguous:
                         loaded[name] = SymbolInfo(

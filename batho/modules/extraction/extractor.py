@@ -1,5 +1,5 @@
 """
-backend/context/extractor.py — Production ASTExtractor base class.
+batho/modules/extraction/extractor.py — Production ASTExtractor base class.
 
 Hardened from the prototype with:
 - Per-file exception isolation (one bad file won't abort the whole scan)
@@ -73,7 +73,7 @@ def _file_to_descriptors(filepath: str) -> list[tuple[str, DescriptorSuffix]]:
     try:
         path_obj = path_obj.relative_to(get_active_root())
     except (ValueError, ConfigRootNotSetError):
-        pass
+        path_obj = Path(filepath)
     posix_path = path_obj.with_suffix("").as_posix()
     parts = [p for p in posix_path.split("/") if p]
     return [(_sanitize_identifier(part), DescriptorSuffix.NAMESPACE) for part in parts]
@@ -987,7 +987,7 @@ class ASTExtractor(abc.ABC):
                 error=str(exc),
             )
             
-            from batho.modules.extraction.fallback_parser import FallbackParser
+            from batho.modules.extraction import FallbackParser
             fallback_parser = FallbackParser()
             fallback_result = fallback_parser.parse_file(Path(filepath), content)
             _stamp_fallback_language(fallback_result.entities, self._language_name)
@@ -1037,7 +1037,7 @@ class ASTExtractor(abc.ABC):
                 filepath=filepath,
                 error=str(exc),
             )
-            from batho.modules.extraction.fallback_parser import FallbackParser
+            from batho.modules.extraction import FallbackParser
             fallback_parser = FallbackParser()
             fallback_result = fallback_parser.parse_file(Path(filepath), content)
             _stamp_fallback_language(fallback_result.entities, self._language_name)

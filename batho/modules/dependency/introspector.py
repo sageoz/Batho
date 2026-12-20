@@ -1,16 +1,16 @@
+"""batho/modules/dependency/introspector.py — Third-party package symbol introspection."""
+
 from __future__ import annotations
-import functools
-import inspect
-import importlib
-import importlib.util
-import structlog
+
+import json
 import os
 import re
 import subprocess
 import sys
-import json
 from pathlib import Path
-from typing import Dict, List, Literal, Optional, Any
+from typing import Dict, List, Literal
+
+import structlog
 
 from batho.utils.path_sanitizer import PathSecurityError, safe_join
 

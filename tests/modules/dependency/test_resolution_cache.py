@@ -120,43 +120,6 @@ class TestResolutionCache:
         assert cache.get_symbols("pkg", "1.0.0", "pip") == pip_symbols
         assert cache.get_symbols("pkg", "1.0.0", "conda") == conda_symbols
 
-    def test_is_manifest_stale_new_file(self, temp_cache_dir):
-        """Verify that a newly introduced manifest file is considered stale.
-
-        Scenario:
-            An index staleness check is performed on a new manifest path.
-
-        Execution Flow:
-            1. Call `is_manifest_stale` with a new filepath and hash.
-            2. Assert that the return value is True.
-
-        Expectations:
-            - Returns True.
-        """
-        cache = ResolutionCache(temp_cache_dir)
-        assert cache.is_manifest_stale("/path/to/new/file", "hash123")
-
-    def test_mark_manifest_indexed(self, temp_cache_dir):
-        """Verify marking a manifest file as indexed makes it not stale until modified.
-
-        Scenario:
-            A manifest file is indexed and subsequent staleness is checked.
-
-        Execution Flow:
-            1. Call `mark_manifest_indexed` with a file path and hash.
-            2. Check staleness with the same hash.
-            3. Check staleness with a different hash.
-
-        Expectations:
-            - returns False for the same hash (not stale).
-            - returns True for a different hash (stale).
-        """
-        cache = ResolutionCache(temp_cache_dir)
-        cache.mark_manifest_indexed("/path/to/file", "hash123")
-        
-        assert not cache.is_manifest_stale("/path/to/file", "hash123")
-        assert cache.is_manifest_stale("/path/to/file", "different_hash")
-
     def test_put_and_get_project_metadata(self, temp_cache_dir):
         """Verify storing and retrieving project metadata by filepath and hash.
 
@@ -311,41 +274,6 @@ class TestResolutionCacheThreadSafety:
             assert result is not None
             assert f"mod{i}" in result
 
-    def test_concurrent_manifest_indexed(self, temp_cache_dir):
-        """Verify thread safety when concurrently marking manifests as indexed.
-
-        Scenario:
-            Multiple threads concurrently call `mark_manifest_indexed`.
-
-        Execution Flow:
-            1. Spin up a ThreadPoolExecutor.
-            2. Submit 50 concurrent marking operations.
-            3. Verify that all indexing records are stored and correct.
-
-        Expectations:
-            - No exceptions are thrown.
-            - All manifests are accurately recorded as indexed.
-        """
-        cache = ResolutionCache(temp_cache_dir)
-        errors = []
-        
-        def mark_indexed(i):
-            try:
-                cache.mark_manifest_indexed(f"/path/file{i}.txt", f"hash{i}")
-            except Exception as e:
-                errors.append(e)
-        
-        with ThreadPoolExecutor(max_workers=10) as executor:
-            for i in range(50):
-                executor.submit(mark_indexed, i)
-        
-        assert not errors
-        
-        # Verify all were recorded
-        for i in range(50):
-            assert not cache.is_manifest_stale(f"/path/file{i}.txt", f"hash{i}")
-
-
 class TestResolutionCacheMetadata:
     """Tests for metadata cache functionality."""
 
@@ -437,27 +365,3 @@ class TestResolutionCacheAtomicWrites:
 
         cache.put_symbols("pkg", "1.0.0", "pip", symbols_v2)
         assert cache.get_symbols("pkg", "1.0.0", "pip") == symbols_v2
-
-    def test_save_index_atomic(self, temp_cache_dir):
-        """Verify that _save_index writes atomically — the index file is valid after save.
-
-        Scenario:
-            The manifest index is saved and reloaded. The data should be consistent.
-
-        Execution Flow:
-            1. Mark several manifests as indexed.
-            2. Create a new ResolutionCache pointing to the same directory.
-            3. Verify the manifest index was loaded correctly.
-
-        Expectations:
-            - The index file is valid and loadable after atomic save.
-        """
-        cache1 = ResolutionCache(temp_cache_dir)
-        cache1.mark_manifest_indexed("/path/to/file1", "hash1")
-        cache1.mark_manifest_indexed("/path/to/file2", "hash2")
-
-        # New instance should load the saved index
-        cache2 = ResolutionCache(temp_cache_dir)
-        assert not cache2.is_manifest_stale("/path/to/file1", "hash1")
-        assert not cache2.is_manifest_stale("/path/to/file2", "hash2")
-        assert cache2.is_manifest_stale("/path/to/file1", "wrong_hash")

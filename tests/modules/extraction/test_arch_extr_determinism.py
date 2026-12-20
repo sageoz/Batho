@@ -5,7 +5,8 @@ from __future__ import annotations
 import time
 
 from batho.core.schemas import EntityType
-from batho.modules.extraction.submodules.parser_factory.factory import create_extractor, PYTHON_QUERY
+from batho.modules.extraction.submodules.parser_factory._queries import PYTHON_QUERY
+from batho.modules.extraction.submodules.parser_factory.factory import create_extractor
 
 _SOURCE = (
     b"def f():\n"

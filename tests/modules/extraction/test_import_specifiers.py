@@ -96,11 +96,11 @@ def test_assigned_inner_only_for_known_di_wrappers():
     wrappers (``Depends(f)``, ``Provide(f)``, ``inject(f)``) may do so now —
     otherwise ``x = list(User)`` types ``x`` as ``User`` downstream and
     fabricates ``x.foo()`` edges."""
-    from batho.modules.extraction.submodules.parser_factory.factory import (
-        get_extractor,
+    from batho.modules.extraction.submodules.parser_factory.registry import (
+        get_extractor_for_language,
     )
 
-    extractor = get_extractor("python")
+    extractor = get_extractor_for_language("python")
     source = (
         b"def f():\n"
         b"    x = sorted(users)\n"
@@ -150,8 +150,8 @@ def test_dep_symbols_register_dot_aliases():
 def test_receiver_aliases_multi_import_statements():
     """Every `x as y` clause is paired with its own target — a terminal
     statement regex previously mapped only the last alias to the first target."""
-    from batho.modules.extraction.submodules.parser_factory.factory import (
-        get_extractor,
+    from batho.modules.extraction.submodules.parser_factory.registry import (
+        get_extractor_for_language,
     )
 
     source = (
@@ -163,7 +163,7 @@ def test_receiver_aliases_multi_import_statements():
         b"    np.z()\n"
         b"    pd.q()\n"
     )
-    entities, _ = get_extractor("python").parse_file("x.py", source)
+    entities, _ = get_extractor_for_language("python").parse_file("x.py", source)
     aliased = [
         (e.metadata or {}).get("receiver_aliases")
         for e in entities

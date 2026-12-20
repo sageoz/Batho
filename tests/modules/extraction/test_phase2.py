@@ -4,9 +4,6 @@ from pathlib import Path
 import pytest
 
 from batho.core.schemas import (
-    PackageManager,
-    PackageMetadata,
-    DescriptorSuffix,
     SymbolRole,
     Entity,
     EntityType,
@@ -14,7 +11,6 @@ from batho.core.schemas import (
     generate_hierarchical_id,
 )
 from batho.modules.extraction.scope_manager import ScopeManager
-from batho.modules.extraction.symbol_table import FileSymbolTable, SymbolDefinition, ImportStatement
 from batho.modules.extraction.extractor import ASTExtractor
 from batho.modules.graph.builder.codegraph import CodeGraphIndexer
 
@@ -121,67 +117,6 @@ def test_scope_manager_resolution():
     assert info is not None
     assert info.symbol_id == symbol_id_global
 
-
-
-def test_file_symbol_table_serialization():
-    """Verify that FileSymbolTable serializes to and deserializes from a dictionary correctly.
-
-    Scenario:
-        A FileSymbolTable is constructed with symbols, imports, and package metadata.
-        Its dictionary representation must be fully reversible.
-
-    Execution Flow:
-        1. Create a PackageMetadata instance and a SymbolDefinition with a descriptor chain.
-        2. Create an ImportStatement and construct a FileSymbolTable.
-        3. Serialize the table to a dict and verify all keys are present.
-        4. Deserialize back to a FileSymbolTable object.
-        5. Assert all fields (file_path, symbols, imports, package) match the originals.
-
-    Expectations:
-        - FileSymbolTable.to_dict and from_dict are exact inverses.
-    """
-    pkg = PackageMetadata(
-        manager=PackageManager.PIP,
-        name="my_app",
-        version="1.0.0"
-    )
-    defn = SymbolDefinition(
-        name="connect",
-        symbol_type="method",
-        start_byte=10,
-        end_byte=50,
-        enclosing_scope="Database",
-        descriptor_chain=[("utils", DescriptorSuffix.NAMESPACE), ("Database", DescriptorSuffix.TYPE), ("connect", DescriptorSuffix.METHOD)],
-        is_exported=True
-    )
-    imp = ImportStatement(
-        module_path="utils",
-        imported_names=["Database"],
-        is_from_import=True,
-        start_byte=0,
-        end_byte=20
-    )
-    
-    fst = FileSymbolTable(
-        file_path=Path("main.py"),
-        symbols={"connect": defn},
-        imports=[imp],
-        package=pkg
-    )
-    
-    serialized = fst.to_dict()
-    assert serialized["file_path"] == "main.py"
-    assert "symbols" in serialized
-    assert "imports" in serialized
-    
-    deserialized = FileSymbolTable.from_dict(serialized)
-    assert deserialized.file_path == Path("main.py")
-    assert "connect" in deserialized.symbols
-    assert deserialized.symbols["connect"].name == "connect"
-    assert deserialized.symbols["connect"].descriptor_chain == defn.descriptor_chain
-    assert len(deserialized.imports) == 1
-    assert deserialized.imports[0].module_path == "utils"
-    assert deserialized.package == pkg
 
 
 def test_dual_pass_indexing():

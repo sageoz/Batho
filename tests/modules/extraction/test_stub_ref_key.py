@@ -20,7 +20,7 @@ import pytest
 
 from batho.core.schemas import EntityType
 from batho.modules.extraction.extractor import _stub_ref_key
-from batho.modules.extraction.submodules.parser_factory.factory import get_extractor
+from batho.modules.extraction.submodules.parser_factory.registry import get_extractor_for_language
 
 
 class TestStubRefKey:
@@ -93,7 +93,7 @@ class TestStubIdSingleSeparatorInvariant:
     def test_stub_ids_have_single_scope_separator(
         self, tmp_path: Path, language: str, filename: str, source: bytes
     ) -> None:
-        extractor = get_extractor(language)
+        extractor = get_extractor_for_language(language)
         file_path = tmp_path / filename
         file_path.write_bytes(source)
 
@@ -111,7 +111,7 @@ class TestStubIdSingleSeparatorInvariant:
     def test_rust_stub_name_preserves_source_spelling(
         self, tmp_path: Path
     ) -> None:
-        extractor = get_extractor("rust")
+        extractor = get_extractor_for_language("rust")
         file_path = tmp_path / "main.rs"
         file_path.write_bytes(RUST_SCOPED_USE)
 
@@ -140,7 +140,7 @@ class TestStubIdPerCallSite:
     def test_same_ref_two_call_sites_two_stubs(
         self, tmp_path: Path
     ) -> None:
-        extractor = get_extractor("python")
+        extractor = get_extractor_for_language("python")
         file_path = tmp_path / "main.py"
         file_path.write_bytes(PY_TWO_CALL_SITES)
 

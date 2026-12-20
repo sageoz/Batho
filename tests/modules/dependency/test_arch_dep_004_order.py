@@ -41,7 +41,7 @@ def test_arch_dep_004_find_manifests_sorted_independent_of_rglob_order(
             return iter(entries)
 
         monkeypatch.setattr(Path, "rglob", _fake_rglob)
-        found = ManifestParser._find_manifests(tmp_path, "pyproject.toml")
+        found = ManifestParser.find_manifests(tmp_path, "pyproject.toml")
         orders[label] = [p.relative_to(tmp_path).as_posix() for p in found]
 
     assert orders["forward"] == orders["reversed"]

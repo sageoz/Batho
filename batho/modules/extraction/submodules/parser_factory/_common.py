@@ -1,5 +1,5 @@
 """
-context/languages/_common.py — Shared query patterns and base classes for language extractors.
+batho/modules/extraction/submodules/parser_factory/_common.py — Shared query patterns and base classes for language extractors.
 
 This module provides:
 1. Common tree-sitter query fragments that can be reused across languages

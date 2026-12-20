@@ -1,4 +1,4 @@
-"""Disk-persistent AST cache for extracted entities and relationships.
+"""batho/modules/extraction/ast_cache.py — Disk-persistent AST cache for entities and relationships.
 
 Flat-file msgpack cache with atomic writes and self-describing entries.
 Keyed by (filepath, content_hash, cache_variant). Stored in .batho/cache/ast/.
@@ -33,11 +33,10 @@ except ImportError:
 
 import contextlib
 
-import structlog
-
 from batho.core.schemas import Entity, Relationship
+from batho.utils.logging import get_logger
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__, component="ast_cache")
 
 
 class AstCache:
@@ -87,10 +86,7 @@ class AstCache:
             with self._lock:
                 # Force reload of the manifest from disk
                 self._manifest_index = None
-                try:
-                    yield
-                finally:
-                    pass
+                yield
         finally:
             if lock_file is not None:
                 try:
@@ -99,8 +95,12 @@ class AstCache:
                     elif msvcrt:
                         lock_file.seek(0)
                         msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-                except Exception:
-                    pass
+                except Exception as unlock_exc:
+                    logger.debug(
+                        "ast_cache_lock_unlock_failed",
+                        lock_file=str(self._lock_file_path),
+                        error=str(unlock_exc),
+                    )
                 lock_file.close()
 
     def _ensure_dirs(self) -> None:
@@ -138,8 +138,12 @@ class AstCache:
                 except Exception:
                     try:
                         os.unlink(tmp_path)
-                    except OSError:
-                        pass
+                    except OSError as unlink_exc:
+                        logger.debug(
+                            "ast_cache_tmp_unlink_failed",
+                            tmp_path=str(tmp_path),
+                            error=str(unlink_exc),
+                        )
                     raise
             except Exception as e:
                 logger.debug("ast_cache_manifest_save_failed", error=str(e))
@@ -178,8 +182,12 @@ class AstCache:
                             if existing_hash != cache_hash:
                                 try:
                                     cache_file.unlink()
-                                except OSError:
-                                    pass
+                                except OSError as unlink_exc:
+                                    logger.debug(
+                                        "ast_cache_stale_unlink_failed",
+                                        cache_file=str(cache_file),
+                                        error=str(unlink_exc),
+                                    )
                 
                 if cache_hash not in updated_hashes:
                     updated_hashes.append(cache_hash)
@@ -285,8 +293,6 @@ class AstCache:
             "expires_at": expires_at,
         }
 
-        # Atomic write: write to temp file, then replace
-        import tempfile
         tmp_path = None
         try:
             fd, tmp_path_str = tempfile.mkstemp(dir=self.ast_dir, prefix=f"{cache_hash}.tmp.", suffix=".tmp")
@@ -304,8 +310,12 @@ class AstCache:
                 try:
                     if tmp_path.exists():
                         tmp_path.unlink()
-                except OSError:
-                    pass
+                except OSError as unlink_exc:
+                    logger.debug(
+                        "ast_cache_tmp_unlink_failed",
+                        tmp_path=str(tmp_path),
+                        error=str(unlink_exc),
+                    )
 
     def is_stale(self, file_path: str, current_hash: str) -> bool:
         """Check if cached AST for a file is stale (content changed).
@@ -400,8 +410,12 @@ class AstCache:
                         if cache_file.exists():
                             cache_file.unlink()
                             deleted_count += 1
-                    except OSError:
-                        pass
+                    except OSError as unlink_exc:
+                        logger.debug(
+                            "ast_cache_prefix_unlink_failed",
+                            cache_file=str(cache_file),
+                            error=str(unlink_exc),
+                        )
             if keys_to_delete:
                 self._save_manifest_for_gc()
             return deleted_count
@@ -426,8 +440,12 @@ class AstCache:
                     if cutoff is None or stat.st_mtime < cutoff:
                         f.unlink()
                         deleted_count += 1
-                except OSError:
-                    pass
+                except OSError as exc:
+                    logger.debug(
+                        "ast_cache_clear_unlink_failed",
+                        cache_file=str(f),
+                        error=str(exc),
+                    )
 
             if cutoff is None:
                 manifest.clear()

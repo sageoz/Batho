@@ -228,10 +228,10 @@ def test_marker_tables_cover_supported_languages():
         _LINE_COMMENT_PREFIXES,
     )
     from batho.modules.extraction.submodules.parser_factory.registry import (
-        _EXT_TO_LANG,
+        ext_to_lang,
     )
 
-    supported_langs = set(_EXT_TO_LANG.values())
+    supported_langs = set(ext_to_lang().values())
     covered = set(_LINE_COMMENT_PREFIXES) | set(_BLOCK_COMMENT_PAIRS)
     # Languages without C-style/line comment syntax or handled elsewhere.
     markerless = {

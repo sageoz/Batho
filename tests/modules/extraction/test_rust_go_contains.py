@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from batho.core.schemas import EntityType, RelationshipType
-from batho.modules.extraction.submodules.parser_factory.factory import get_extractor
+from batho.modules.extraction.submodules.parser_factory.registry import get_extractor_for_language
 
 
 RUST_STRUCT_WITH_IMPL = b"""\
@@ -112,7 +112,7 @@ class TestRustContainsSynthesis:
 
     @pytest.fixture(scope="class")
     def extractor(self):
-        return get_extractor("rust")
+        return get_extractor_for_language("rust")
 
     def test_struct_impl_methods_get_contains(
         self, tmp_path: Path, extractor
@@ -216,7 +216,7 @@ class TestGoContainsSynthesis:
 
     @pytest.fixture(scope="class")
     def extractor(self):
-        return get_extractor("go")
+        return get_extractor_for_language("go")
 
     def test_struct_methods_get_contains(
         self, tmp_path: Path, extractor

@@ -27,9 +27,8 @@ class TestDependencyIndexStats:
             2. Assert that all counts/statistics default to 0 or empty structures.
 
         Expectations:
-            - manifests_found, deps_declared, deps_cached, deps_introspected, symbols_indexed, and stdlib_modules_indexed are 0.
-            - duration_ms is 0.0.
-            - errors is an empty list.
+            - manifests_found, deps_declared, deps_cached, deps_introspected,
+              symbols_indexed, and deps_no_symbols are 0.
         """
         stats = DependencyIndexStats()
         assert stats.manifests_found == 0
@@ -37,9 +36,7 @@ class TestDependencyIndexStats:
         assert stats.deps_cached == 0
         assert stats.deps_introspected == 0
         assert stats.symbols_indexed == 0
-        assert stats.stdlib_modules_indexed == 0
-        assert stats.duration_ms == 0.0
-        assert stats.errors == []
+        assert stats.deps_no_symbols == 0
 
     def test_with_values(self):
         """Verify the custom values set in DependencyIndexStats initialization.
@@ -60,18 +57,14 @@ class TestDependencyIndexStats:
             deps_cached=3,
             deps_introspected=2,
             symbols_indexed=100,
-            stdlib_modules_indexed=20,
-            duration_ms=150.5,
-            errors=["test error"]
+            deps_no_symbols=7,
         )
         assert stats.manifests_found == 5
         assert stats.deps_declared == 10
         assert stats.deps_cached == 3
         assert stats.deps_introspected == 2
         assert stats.symbols_indexed == 100
-        assert stats.stdlib_modules_indexed == 20
-        assert stats.duration_ms == 150.5
-        assert stats.errors == ["test error"]
+        assert stats.deps_no_symbols == 7
 
 
 class TestDependencyIndexer:
@@ -147,13 +140,12 @@ class TestDependencyIndexer:
             3. Verify the returned stats show zero manifests.
 
         Expectations:
-            - manifests_found is 0.
-            - duration_ms is greater than 0.
+            - manifests_found is 0 and deps_declared is 0.
         """
         indexer = DependencyIndexer(temp_dir, mock_scope_manager, mock_config)
         stats = indexer.run()
         assert stats.manifests_found == 0
-        assert stats.duration_ms > 0
+        assert stats.deps_declared == 0
 
     def test_index_stdlib_python(self, temp_dir, mock_scope_manager, mock_config):
         """Verify indexing of Python standard library modules.
@@ -210,31 +202,6 @@ class TestDependencyIndexer:
         by_name = {c.kwargs["name"]: c.kwargs["symbol_id"]
                    for c in mock_scope_manager.add_external_symbol.call_args_list}
         assert by_name["requests"] == by_name["python:requests"]
-
-    def test_find_venv_priority(self, temp_dir, mock_scope_manager, mock_config):
-        """Verify virtual environment detection prioritizes .venv over venv.
-
-        Scenario:
-            A project directory contains a virtual environment folder (.venv or venv).
-
-        Execution Flow:
-            1. Create a `.venv` directory and run _find_venv() to assert it is selected.
-            2. Remove `.venv`, create `venv`, and run _find_venv() to assert it is selected.
-
-        Expectations:
-            - `.venv` is returned when present.
-            - `venv` is returned when `.venv` is absent.
-        """
-        indexer = DependencyIndexer(temp_dir, mock_scope_manager, mock_config)
-        
-        # Create .venv
-        (temp_dir / ".venv").mkdir()
-        assert indexer._find_venv() == temp_dir / ".venv"
-        
-        # Remove .venv, create venv
-        (temp_dir / ".venv").rmdir()
-        (temp_dir / "venv").mkdir()
-        assert indexer._find_venv() == temp_dir / "venv"
 
     def test_unique_deps_filtering(self, temp_dir, mock_scope_manager, mock_config):
         """Verify that duplicate dependency specifications are filtered.

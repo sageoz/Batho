@@ -1,4 +1,4 @@
-"""Derive import namespaces from repository evidence — never from layout conventions.
+"""batho/modules/extraction/package_roots.py — Derive import namespaces from repository evidence only.
 
 A source file's *import path* (what `from a.b import c` sees) may differ from
 its *file path* (where it sits in the tree). This module computes the import
@@ -142,8 +142,12 @@ def _scan_manifest_dirs(root: Path) -> list[Path]:
                     and child.name not in _MANIFEST_SKIP_DIRS
                 ):
                     dirs.append(child)
-        except OSError:
-            pass
+        except OSError as exc:
+            LOGGER.debug(
+                "package_roots_dir_scan_failed",
+                root=str(root),
+                error=str(exc),
+            )
     return dirs
 
 
@@ -359,8 +363,8 @@ def configured_roots() -> list[tuple[str, ...]]:
         for item in raw:
             if isinstance(item, str) and item.strip():
                 roots.append(tuple(item.replace("\\", "/").replace(".", "/").strip("/").split("/")))
-    except Exception:
-        pass
+    except Exception as exc:
+        LOGGER.debug("package_roots_config_read_failed", error=str(exc))
     return roots
 
 

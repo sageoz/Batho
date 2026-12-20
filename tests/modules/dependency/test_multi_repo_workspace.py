@@ -557,7 +557,7 @@ class TestConfigOverrides:
             mp.ManifestParser, "_workspace_config",
             classmethod(lambda cls: {"manifest_dirs": {"deny": ["docs-site"]}}),
         )
-        found = mp.ManifestParser._find_manifests(tmp_path, "package.json")
+        found = mp.ManifestParser.find_manifests(tmp_path, "package.json")
         assert found == []
         # root manifest unaffected by the deny rule
         assert mp.ManifestParser.detect_project_metadata(tmp_path).name == "root"
@@ -571,4 +571,4 @@ class TestConfigOverrides:
             classmethod(lambda cls: {"manifest_dirs": ["sub"]}),
         )
         # allowlist excludes both root and docs-site manifests
-        assert mp.ManifestParser._find_manifests(tmp_path, "package.json") == []
+        assert mp.ManifestParser.find_manifests(tmp_path, "package.json") == []

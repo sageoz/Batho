@@ -343,25 +343,26 @@ class TestReclassificationConsistency:
 
 
 # ---------------------------------------------------------------------------
-# a7b9c1d3: factory.get_extractor honors parsing config
+# a7b9c1d3: registry.get_extractor_for_language honors parsing config
 # ---------------------------------------------------------------------------
 
 
-class TestFactoryGetExtractorConfig:
-    """a7b9c1d3: factory.get_extractor applies registry parsing config."""
+class TestRegistryGetExtractorConfig:
+    """a7b9c1d3: registry extractor lookup applies the global parsing config."""
 
-    def test_factory_get_extractor_honors_config(self):
-        from batho.modules.extraction.submodules.parser_factory import factory
-        from batho.modules.extraction.submodules.parser_factory.registry import set_parsing_config
+    def test_registry_get_extractor_honors_config(self):
+        from batho.modules.extraction.submodules.parser_factory.registry import (
+            get_extractor_for_language,
+            set_parsing_config,
+        )
 
-        factory._extractor_cache.clear()
         set_parsing_config({"extract_parameters": True})
-        ext = factory.get_extractor("python")
-        assert ext is not None
-        assert ext._parsing_config.get("extract_parameters") is True
-        # Reset
-        set_parsing_config({})
-        factory._extractor_cache.clear()
+        try:
+            ext = get_extractor_for_language("python")
+            assert ext is not None
+            assert ext._parsing_config.get("extract_parameters") is True
+        finally:
+            set_parsing_config({})
 
 
 # ---------------------------------------------------------------------------
