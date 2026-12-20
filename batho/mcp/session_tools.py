@@ -10,7 +10,6 @@ per-app connection-binding helper (task-50 adds the per-request middleware).
 
 from __future__ import annotations
 
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +31,7 @@ from batho.mcp.sessions import (
     SessionStoreError,
     get_session_context,
     normalize_connection_context,
+    parse_ts_epoch,
     set_session_context,
 )
 from batho.mcp.registry import RepoRegistry
@@ -308,22 +308,10 @@ def _session_error_result(exc: SessionError) -> ToolResult:
     return err(
         exc.message,
         error_type=error_type,
-        retryable=False,
+        retryable=bool(getattr(exc, "retryable", False)),
         hint=exc.hint,
         details=exc.details or None,
     )
-
-
-def _parse_ts_epoch(value: str | None) -> float:
-    if not value:
-        return 0.0
-    text = str(value).strip()
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        return datetime.fromisoformat(text).timestamp()
-    except (ValueError, TypeError):
-        return 0.0
 
 
 def _repo_artifact_info(
@@ -396,8 +384,8 @@ def _ladder_entries(
         most_recent_name = min(
             with_artifact,
             key=lambda e: (
-                -_parse_ts_epoch(e.last_built_at),
-                -_parse_ts_epoch(e.last_synced),
+                -parse_ts_epoch(e.last_built_at),
+                -parse_ts_epoch(e.last_synced),
                 e.name,
             ),
         ).name
@@ -624,7 +612,11 @@ def build_session_resource_payload(
 
     Mirrors ``batho_session_status(view="current", include_stats=False)`` for
     normal sessions. Disabled/unavailable/no-current states return structured
-    status JSON instead of raising.
+    status JSON instead of raising. When auto-resume is allowed and no binding
+    exists, the latest active session is selected as a read-only candidate:
+    the resource does not bind the connection, mark it initialized, or record
+    an ``auto_resumed`` event; repeated reads deterministically re-select the
+    same candidate until a tool call binds explicitly.
     """
     cfg = sessions_config
     if cfg is None and service is not None:
@@ -670,8 +662,9 @@ def build_session_resource_payload(
         and _resource_auto_resume_allowed(ctx, cfg)
     ):
         workspace: Path | None
-        if service.root is not None:
-            workspace = Path(service.root)
+        service_root = getattr(service, "root", None)
+        if service_root is not None:
+            workspace = Path(service_root)
         elif default_root:
             workspace = Path(default_root).expanduser().resolve()
         else:
@@ -882,6 +875,8 @@ def register_session_tools(
             idempotency_key: Optional idempotency key for 'start' (<=128 chars).
             reason: Optional audit reason for 'end' (<=200 chars).
         """
+        if isinstance(action, str):
+            action = action.strip().lower()
         if action not in VALID_ACTIONS:
             return err(
                 f"Unknown action '{action}'. Valid actions: {list(VALID_ACTIONS)}.",

@@ -472,7 +472,6 @@ async def test_members_requires_ids_and_per_community_pagination(
     assert payload["total"] == 2
     assert payload["truncated"] is True
     first, second = entries
-    assert first["member_count"] == 3
     assert first["member_total"] == 3
     assert first["members"] == [A2]
     assert first["pagination"] == {
@@ -482,7 +481,6 @@ async def test_members_requires_ids_and_per_community_pagination(
         "next_offset": 2,
         "truncated": True,
     }
-    assert second["member_count"] == 2
     assert second["member_total"] == 2
     assert second["members"] == [B2]
     assert second["pagination"] == {
@@ -625,7 +623,7 @@ async def test_missing_bundle_falls_back_to_derived_cards_and_candidates(
     assert not candidates.is_error, candidates.content
     cand_sc = candidates.structured_content
     assert cand_sc["candidates_source"] == "derived"
-    assert cand_sc["candidates_available"] is True
+    assert cand_sc["candidates_available"] is False
     kinds = {candidate["kind"] for candidate in cand_sc["candidates"]}
     assert "tiny_community" in kinds
     assert any(

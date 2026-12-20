@@ -35,7 +35,7 @@ LOGGER = get_logger(__name__, component="mcp_sessions")
 CLIENT_ERROR = "client_error"
 EXTERNAL_ERROR = "external_error"
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_LIST_SESSIONS = 100
 MAX_EVENTS_RETURNED = 100
 MAX_IDEMPOTENCY_KEY_CHARS = 128
@@ -82,7 +82,7 @@ _EVENT_PAYLOAD_KEYS: dict[str, frozenset[str]] = {
     "auto_resumed": frozenset(),
 }
 
-_SCHEMA_V1_STATEMENTS: tuple[str, ...] = (
+_SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
     CREATE TABLE IF NOT EXISTS sessions (
       session_id TEXT PRIMARY KEY,
@@ -147,19 +147,15 @@ _SCHEMA_V1_STATEMENTS: tuple[str, ...] = (
     CREATE INDEX IF NOT EXISTS idx_session_events_sid_ts
       ON session_events(session_id, ts)
     """,
-    """
-    CREATE TABLE IF NOT EXISTS session_bindings (
-      principal_id TEXT NOT NULL,
-      transport TEXT NOT NULL,
-      transport_session_id TEXT NOT NULL,
-      session_id TEXT NOT NULL,
-      bound_at TEXT NOT NULL,
-      PRIMARY KEY (principal_id, transport, transport_session_id),
-      FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
-    )
-    """,
     f"PRAGMA user_version = {SCHEMA_VERSION}",
 )
+
+_MIGRATIONS: dict[int, tuple[str, ...]] = {
+    1: (
+        "DROP TABLE IF EXISTS session_bindings",
+        f"PRAGMA user_version = {SCHEMA_VERSION}",
+    ),
+}
 
 _session_ctx: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
     "batho_mcp_session_context", default=None
@@ -174,6 +170,7 @@ class SessionError(Exception):
     """Base error for session operations; maps onto MCP error envelopes."""
 
     error_type = CLIENT_ERROR
+    retryable: bool = False
 
     def __init__(
         self,
@@ -182,6 +179,7 @@ class SessionError(Exception):
         hint: str | None = None,
         details: dict[str, Any] | None = None,
         error_type: str | None = None,
+        retryable: bool | None = None,
     ) -> None:
         super().__init__(message)
         self.message = message
@@ -189,6 +187,8 @@ class SessionError(Exception):
         self.details = details or {}
         if error_type is not None:
             self.error_type = error_type
+        if retryable is not None:
+            self.retryable = bool(retryable)
 
 
 class SessionValidationError(SessionError):
@@ -215,6 +215,7 @@ class SessionStoreError(SessionError):
     """Store unavailable/unwritable; session subsystem degraded."""
 
     error_type = EXTERNAL_ERROR
+    retryable = True
 
 
 class ToolStat(BaseModel):
@@ -244,32 +245,6 @@ class SessionEvent(BaseModel):
     ts: str
     event: str
     payload: dict[str, Any] = Field(default_factory=dict)
-
-
-class SessionState(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    session_id: str
-    principal_id: str
-    workspace_root: str | None = None
-    label: str | None = None
-    explicit: bool = False
-    state: Literal["active", "closed", "expired"]
-    active_repo: str | None = None
-    active_repo_pinned_at: str | None = None
-    observed_artifact_generation: int | None = None
-    observed_resolved_via: str | None = None
-    context: dict[str, Any] = Field(default_factory=dict)
-    client_info: dict[str, Any] | None = None
-    created_at: str
-    updated_at: str
-    last_seen_at: str
-    expires_at: str
-    closed_at: str | None = None
-    close_reason: str | None = None
-    revision: int = 1
-    idempotency_key: str | None = None
-    tool_call_count: int = 0
 
 
 class SessionSnapshot(BaseModel):
@@ -333,7 +308,7 @@ class SweepResult(BaseModel):
 
 @dataclass(frozen=True)
 class _TxOutcome:
-    result: Any = None
+    result: SessionResult | SessionSnapshot | SweepResult | None = None
     error: SessionError | None = None
     expired_ids: tuple[str, ...] = ()
     pruned_ids: tuple[str, ...] = ()
@@ -372,7 +347,7 @@ def _parse_ts(value: str | None) -> datetime:
         return datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
-def _ts_epoch(value: str | None) -> float:
+def parse_ts_epoch(value: str | None) -> float:
     return _parse_ts(value).timestamp()
 
 
@@ -760,6 +735,7 @@ def resolve_store_path(
 
 
 def _make_private_dir(directory: Path) -> None:
+    """Create missing store directories 0700 without touching existing modes."""
     missing: list[Path] = []
     cursor = directory
     while not cursor.exists():
@@ -771,21 +747,24 @@ def _make_private_dir(directory: Path) -> None:
         item.mkdir(mode=0o700, exist_ok=True)
         try:
             os.chmod(item, 0o700)
-        except OSError:
-            pass
-    if directory.exists() and directory.is_dir():
-        try:
-            os.chmod(directory, 0o700)
-        except OSError:
-            pass
+        except OSError as exc:
+            LOGGER.warning(
+                "session_store_dir_chmod_failed",
+                directory=str(item),
+                error=str(exc),
+            )
 
 
 def _chmod_private_file(path: Path) -> None:
     if path.exists():
         try:
             os.chmod(path, 0o600)
-        except OSError:
-            pass
+        except OSError as exc:
+            LOGGER.warning(
+                "session_store_file_chmod_failed",
+                path=str(path),
+                error=str(exc),
+            )
 
 
 def _is_busy_error(exc: BaseException) -> bool:
@@ -793,7 +772,7 @@ def _is_busy_error(exc: BaseException) -> bool:
     return "locked" in text or "busy" in text
 
 
-def _row_to_state(row: sqlite3.Row) -> SessionState:
+def _row_snapshot_fields(row: sqlite3.Row) -> dict[str, Any]:
     context: dict[str, Any] = {}
     try:
         parsed_context = json.loads(row["context_json"] or "{}")
@@ -809,29 +788,28 @@ def _row_to_state(row: sqlite3.Row) -> SessionState:
                 client_info = parsed_info
         except (TypeError, ValueError):
             client_info = None
-    return SessionState(
-        session_id=row["session_id"],
-        principal_id=row["principal_id"],
-        workspace_root=row["workspace_root"],
-        label=row["label"],
-        explicit=bool(row["explicit"]),
-        state=row["state"],
-        active_repo=row["active_repo"],
-        active_repo_pinned_at=row["active_repo_pinned_at"],
-        observed_artifact_generation=row["observed_artifact_generation"],
-        observed_resolved_via=row["observed_resolved_via"],
-        context=context,
-        client_info=client_info,
-        created_at=row["created_at"],
-        updated_at=row["updated_at"],
-        last_seen_at=row["last_seen_at"],
-        expires_at=row["expires_at"],
-        closed_at=row["closed_at"],
-        close_reason=row["close_reason"],
-        revision=int(row["revision"]),
-        idempotency_key=row["idempotency_key"],
-        tool_call_count=int(row["tool_call_count"]),
-    )
+    return {
+        "session_id": row["session_id"],
+        "state": row["state"],
+        "explicit": bool(row["explicit"]),
+        "label": row["label"],
+        "workspace_root": row["workspace_root"],
+        "active_repo": row["active_repo"],
+        "active_repo_pinned_at": row["active_repo_pinned_at"],
+        "observed_artifact_generation": row["observed_artifact_generation"],
+        "observed_resolved_via": row["observed_resolved_via"],
+        "context": context,
+        "client_info": client_info,
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "last_seen_at": row["last_seen_at"],
+        "expires_at": row["expires_at"],
+        "closed_at": row["closed_at"],
+        "close_reason": row["close_reason"],
+        "revision": int(row["revision"]),
+        "idempotency_key": row["idempotency_key"],
+        "tool_call_count": int(row["tool_call_count"]),
+    }
 
 
 class SessionStore:
@@ -977,15 +955,40 @@ class SessionStore:
             if version == 0:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
-                    for statement in _SCHEMA_V1_STATEMENTS:
+                    for statement in _SCHEMA_STATEMENTS:
                         conn.execute(statement)
                     conn.execute("COMMIT")
                 except BaseException:
                     try:
                         conn.execute("ROLLBACK")
-                    except sqlite3.Error:
-                        pass
+                    except sqlite3.Error as rollback_exc:
+                        LOGGER.warning(
+                            "session_store_rollback_failed",
+                            error=str(rollback_exc),
+                        )
                     raise
+                version = SCHEMA_VERSION
+            elif version == 1:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    for statement in _MIGRATIONS[1]:
+                        conn.execute(statement)
+                    conn.execute("COMMIT")
+                except BaseException:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except sqlite3.Error as rollback_exc:
+                        LOGGER.warning(
+                            "session_store_rollback_failed",
+                            error=str(rollback_exc),
+                        )
+                    raise
+                LOGGER.info(
+                    "session_store_migrated",
+                    from_version=1,
+                    to_version=SCHEMA_VERSION,
+                    store_path=str(self.store_path),
+                )
                 version = SCHEMA_VERSION
             self.schema_version = version
             self._disabled_reason = None
@@ -1032,6 +1035,21 @@ class SessionStore:
         except SessionError:
             raise
         except (sqlite3.Error, OSError) as exc:
+            LOGGER.warning(
+                "session_store_read_failed",
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
+            raise SessionStoreError(
+                f"session store read failed: {exc}",
+                hint="Session subsystem unavailable; existing tools continue to work.",
+            ) from exc
+        except Exception as exc:
+            LOGGER.warning(
+                "session_store_read_failed",
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
             raise SessionStoreError(
                 f"session store read failed: {exc}",
                 hint="Session subsystem unavailable; existing tools continue to work.",
@@ -1075,12 +1093,28 @@ class SessionStore:
                     hint=hint,
                 ) from exc
             except (sqlite3.Error, OSError) as exc:
+                LOGGER.warning(
+                    "session_store_write_failed",
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                )
+                raise SessionStoreError(
+                    f"session store write failed: {exc}",
+                    hint="Session subsystem unavailable; existing tools continue to work.",
+                ) from exc
+            except Exception as exc:
+                LOGGER.warning(
+                    "session_store_write_failed",
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                )
                 raise SessionStoreError(
                     f"session store write failed: {exc}",
                     hint="Session subsystem unavailable; existing tools continue to work.",
                 ) from exc
         raise SessionStoreError(
-            f"session store write failed: {last_exc or 'busy'}"
+            f"session store write failed: {last_exc or 'busy'}",
+            hint="Session store busy; retry shortly. Existing tools continue to work.",
         )
 
 
@@ -1185,14 +1219,14 @@ class SessionService:
                 elapsed = (now - self._last_maintenance_at).total_seconds()
                 if elapsed < MAINTENANCE_INTERVAL_SECONDS:
                     return
-        try:
-            self.sweep(now)
-        except SessionError as exc:
-            LOGGER.warning(
-                "session_maintenance_failed",
-                error_type=exc.error_type,
-                reason=exc.message,
-            )
+            try:
+                self.sweep(now)
+            except SessionError as exc:
+                LOGGER.warning(
+                    "session_maintenance_failed",
+                    error_type=exc.error_type,
+                    reason=exc.message,
+                )
 
     def _log_expired(self, expired_ids: tuple[str, ...]) -> None:
         for session_id in expired_ids:
@@ -1285,53 +1319,23 @@ class SessionService:
             )
             if cursor.rowcount == 0:
                 continue
-            conn.execute("DELETE FROM session_bindings WHERE session_id = ?", (sid,))
             self._insert_event(conn, sid, now_iso, "expired", {})
             expired.append(sid)
         return tuple(expired)
 
-    def _enforce_quota_tx(
+    def _active_session_count_tx(
         self,
         conn: sqlite3.Connection,
         principal_id: str,
-        now_iso: str,
-    ) -> tuple[tuple[str, ...], int]:
-        limit = int(self.config.max_active_sessions)
-        count = int(
+    ) -> int:
+        """Count only active sessions; retained closed/expired history is not quota."""
+        return int(
             conn.execute(
-                "SELECT COUNT(*) AS c FROM sessions WHERE principal_id = ?",
+                "SELECT COUNT(*) AS c FROM sessions "
+                "WHERE principal_id = ? AND state = 'active'",
                 (principal_id,),
             ).fetchone()["c"]
         )
-        if count < limit:
-            return (), 0
-        pruned: list[str] = []
-        pruned_events = 0
-        for state in ("expired", "closed"):
-            if count < limit:
-                break
-            rows = conn.execute(
-                "SELECT session_id FROM sessions "
-                "WHERE principal_id = ? AND state = ? "
-                "ORDER BY COALESCE(closed_at, last_seen_at) ASC, "
-                "created_at ASC, session_id ASC",
-                (principal_id, state),
-            ).fetchall()
-            for row in rows:
-                if count < limit:
-                    break
-                sid = row["session_id"]
-                events_count = int(
-                    conn.execute(
-                        "SELECT COUNT(*) AS c FROM session_events WHERE session_id = ?",
-                        (sid,),
-                    ).fetchone()["c"]
-                )
-                conn.execute("DELETE FROM sessions WHERE session_id = ?", (sid,))
-                pruned.append(sid)
-                pruned_events += events_count
-                count -= 1
-        return tuple(pruned), pruned_events
 
     def _build_stats(
         self,
@@ -1384,12 +1388,12 @@ class SessionService:
         include_events: int = 0,
         include_context: bool = True,
     ) -> SessionSnapshot:
-        state = _row_to_state(row)
-        effective_state = state.state
-        if state.state == "active" and state.expires_at <= now_iso:
+        fields = _row_snapshot_fields(row)
+        effective_state = fields["state"]
+        if fields["state"] == "active" and fields["expires_at"] <= now_iso:
             effective_state = "expired"
         stats = self._build_stats(
-            conn, state.session_id, state.tool_call_count, include_stats
+            conn, fields["session_id"], fields["tool_call_count"], include_stats
         )
         events: tuple[SessionEvent, ...] = ()
         if include_events and include_events > 0:
@@ -1398,7 +1402,7 @@ class SessionService:
                 "SELECT event_id, session_id, ts, event, payload_json "
                 "FROM session_events WHERE session_id = ? "
                 "ORDER BY event_id DESC LIMIT ?",
-                (state.session_id, limit),
+                (fields["session_id"], limit),
             ).fetchall()
             parsed_events: list[SessionEvent] = []
             for event_row in reversed(event_rows):
@@ -1419,27 +1423,13 @@ class SessionService:
                     )
                 )
             events = tuple(parsed_events)
+        snapshot_fields = dict(fields)
+        snapshot_fields["state"] = effective_state
+        snapshot_fields["context"] = (
+            fields["context"] if include_context else {}
+        )
         return SessionSnapshot(
-            session_id=state.session_id,
-            state=effective_state,
-            explicit=state.explicit,
-            label=state.label,
-            workspace_root=state.workspace_root,
-            active_repo=state.active_repo,
-            active_repo_pinned_at=state.active_repo_pinned_at,
-            observed_artifact_generation=state.observed_artifact_generation,
-            observed_resolved_via=state.observed_resolved_via,
-            context=state.context if include_context else {},
-            client_info=state.client_info,
-            created_at=state.created_at,
-            updated_at=state.updated_at,
-            last_seen_at=state.last_seen_at,
-            expires_at=state.expires_at,
-            closed_at=state.closed_at,
-            close_reason=state.close_reason,
-            revision=state.revision,
-            idempotency_key=state.idempotency_key,
-            tool_call_count=state.tool_call_count,
+            **snapshot_fields,
             stats=stats,
             events=events,
         )
@@ -1489,6 +1479,12 @@ class SessionService:
         repo: str | None = None,
         now: datetime | None = None,
     ) -> SessionResult:
+        """Start an active session.
+
+        The ``max_active_sessions`` quota counts only state='active' sessions
+        for the principal; retained closed/expired history is never evicted to
+        make room (retention pruning belongs to the periodic sweep).
+        """
         store = self._require_store()
         if not isinstance(principal_id, str) or not principal_id.strip():
             raise SessionValidationError("principal_id must be a non-empty string")
@@ -1542,24 +1538,20 @@ class SessionService:
             expired = self._expire_due_tx(
                 conn, now_iso, principal_id=principal_id
             )
-            pruned, pruned_events = self._enforce_quota_tx(
-                conn, principal_id, now_iso
-            )
-            count = int(
-                conn.execute(
-                    "SELECT COUNT(*) AS c FROM sessions WHERE principal_id = ?",
-                    (principal_id,),
-                ).fetchone()["c"]
-            )
-            if count >= int(self.config.max_active_sessions):
+            active_count = self._active_session_count_tx(conn, principal_id)
+            if active_count >= int(self.config.max_active_sessions):
+                LOGGER.info(
+                    "session_quota_reached",
+                    principal_id=principal_id,
+                    active_sessions=active_count,
+                    limit=int(self.config.max_active_sessions),
+                )
                 return _TxOutcome(
                     error=SessionLimitError(
                         "maximum active sessions reached for this principal",
                         hint='End stale sessions with batho_session action="end" and retry.',
                     ),
                     expired_ids=expired,
-                    pruned_ids=pruned,
-                    pruned_events=pruned_events,
                 )
             session_id = generate_session_id()
             conn.execute(
@@ -1606,8 +1598,6 @@ class SessionService:
             return _TxOutcome(
                 result=SessionResult(snapshot=snapshot, idempotent_replay=False),
                 expired_ids=expired,
-                pruned_ids=pruned,
-                pruned_events=pruned_events,
             )
 
         outcome = store.write(tx)
@@ -1880,9 +1870,6 @@ class SessionService:
                 "WHERE session_id = ? AND state = 'active'",
                 (now_iso, close_reason, now_iso, now_iso, target_id),
             )
-            conn.execute(
-                "DELETE FROM session_bindings WHERE session_id = ?", (target_id,)
-            )
             self._insert_event(conn, target_id, now_iso, "closed", {})
             updated = self._fetch_row_by_id(conn, target_id)
             snapshot = self._build_snapshot(
@@ -1997,8 +1984,8 @@ class SessionService:
                 )
                 summaries.append(
                     (
-                        -_ts_epoch(row["last_seen_at"]),
-                        -_ts_epoch(row["created_at"]),
+                        -parse_ts_epoch(row["last_seen_at"]),
+                        -parse_ts_epoch(row["created_at"]),
                         row["session_id"],
                         summary,
                     )
@@ -2041,13 +2028,11 @@ class SessionService:
             rows = conn.execute(sql, params).fetchall()
             candidates: list[tuple[float, int, float, str, sqlite3.Row]] = []
             for row in rows:
-                if row["state"] != "active" or row["expires_at"] <= now_iso:
-                    continue
                 candidates.append(
                     (
-                        -_ts_epoch(row["last_seen_at"]),
+                        -parse_ts_epoch(row["last_seen_at"]),
                         -int(bool(row["explicit"])),
-                        -_ts_epoch(row["created_at"]),
+                        -parse_ts_epoch(row["created_at"]),
                         row["session_id"],
                         row,
                     )
@@ -2281,28 +2266,24 @@ class SessionService:
                         f"session is {row['state']}", state=row["state"]
                     )
                 )
-            if not self.config.track_stats:
-                snapshot = self._build_snapshot(
-                    conn, row, now_iso, include_stats=True
+            if self.config.track_stats:
+                conn.execute(
+                    "INSERT INTO session_tool_stats "
+                    "(session_id, tool_name, count, error_count, total_duration_ms, last_called_at) "
+                    "VALUES (?, ?, 1, ?, ?, ?) "
+                    "ON CONFLICT(session_id, tool_name) DO UPDATE SET "
+                    "count = count + 1, "
+                    "error_count = error_count + excluded.error_count, "
+                    "total_duration_ms = total_duration_ms + excluded.total_duration_ms, "
+                    "last_called_at = excluded.last_called_at",
+                    (
+                        session_id,
+                        tool_name,
+                        1 if is_error else 0,
+                        clean_duration,
+                        now_iso,
+                    ),
                 )
-                return _TxOutcome(result=snapshot)
-            conn.execute(
-                "INSERT INTO session_tool_stats "
-                "(session_id, tool_name, count, error_count, total_duration_ms, last_called_at) "
-                "VALUES (?, ?, 1, ?, ?, ?) "
-                "ON CONFLICT(session_id, tool_name) DO UPDATE SET "
-                "count = count + 1, "
-                "error_count = error_count + excluded.error_count, "
-                "total_duration_ms = total_duration_ms + excluded.total_duration_ms, "
-                "last_called_at = excluded.last_called_at",
-                (
-                    session_id,
-                    tool_name,
-                    1 if is_error else 0,
-                    clean_duration,
-                    now_iso,
-                ),
-            )
             last_seen_dt = _parse_ts(row["last_seen_at"])
             slide = (
                 now_dt - last_seen_dt
@@ -2328,32 +2309,52 @@ class SessionService:
                 if clean_via is not None
                 else row["observed_resolved_via"]
             )
-            conn.execute(
-                "UPDATE sessions SET updated_at = ?, last_seen_at = ?, "
-                "expires_at = ?, tool_call_count = tool_call_count + 1, "
-                "revision = revision + 1, observed_artifact_generation = ?, "
-                "observed_resolved_via = ? WHERE session_id = ?",
-                (
-                    now_iso,
-                    new_last_seen,
-                    new_expires,
-                    new_generation,
-                    new_via,
+            observed_changed = (
+                new_generation != row["observed_artifact_generation"]
+                or new_via != row["observed_resolved_via"]
+            )
+            if self.config.track_stats:
+                conn.execute(
+                    "UPDATE sessions SET updated_at = ?, last_seen_at = ?, "
+                    "expires_at = ?, tool_call_count = tool_call_count + 1, "
+                    "revision = revision + 1, observed_artifact_generation = ?, "
+                    "observed_resolved_via = ? WHERE session_id = ?",
+                    (
+                        now_iso,
+                        new_last_seen,
+                        new_expires,
+                        new_generation,
+                        new_via,
+                        session_id,
+                    ),
+                )
+                self._insert_event(
+                    conn,
                     session_id,
-                ),
-            )
-            self._insert_event(
-                conn,
-                session_id,
-                now_iso,
-                "tool_called",
-                {
-                    "tool": tool_name,
-                    "duration_ms": clean_duration,
-                    "is_error": bool(is_error),
-                    "args_hash": clean_hash,
-                },
-            )
+                    now_iso,
+                    "tool_called",
+                    {
+                        "tool": tool_name,
+                        "duration_ms": clean_duration,
+                        "is_error": bool(is_error),
+                        "args_hash": clean_hash,
+                    },
+                )
+            elif slide or observed_changed:
+                conn.execute(
+                    "UPDATE sessions SET updated_at = ?, last_seen_at = ?, "
+                    "expires_at = ?, revision = revision + 1, "
+                    "observed_artifact_generation = ?, "
+                    "observed_resolved_via = ? WHERE session_id = ?",
+                    (
+                        now_iso,
+                        new_last_seen,
+                        new_expires,
+                        new_generation,
+                        new_via,
+                        session_id,
+                    ),
+                )
             updated = self._fetch_row_by_id(conn, session_id)
             snapshot = self._build_snapshot(
                 conn, updated, now_iso, include_stats=True

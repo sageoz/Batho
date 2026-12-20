@@ -30,7 +30,6 @@ from batho.mcp.status import (
     read_table_or_none,
     table_rows,
     artifact_identity,
-    metadata_coverage,
     reconcile_counts,
 )
 from batho.mcp.errors import CLIENT_ERROR, err
@@ -290,8 +289,7 @@ def _enrich_artifacts_available(reader: Any) -> bool:
 def _quality_warnings(
     *,
     counts: dict[str, Any],
-    reader: Any,
-    root: str | None,
+    coverage: dict[str, Any] | None,
     agent_present: bool,
     rels_table: Any,
     reconcile: dict[str, Any],
@@ -353,15 +351,12 @@ def _quality_warnings(
                     stubs,
                 )
 
-    if agent_present:
-        coverage = metadata_coverage(reader, root=root)
+    if agent_present and coverage:
         rows_total = safe_int(coverage.get("rows_total"), 0)
         if rows_total > 0:
-            pcts = coverage.get("coverage_pct") or {}
-            gaps = coverage.get("gaps") or {}
-            domain_pct = float(pcts.get("bsg.domain", 0.0) or 0.0)
+            domain_pct = float(coverage.get("domain_pct", 0.0) or 0.0)
             if domain_pct < 100.0:
-                missing = safe_int(gaps.get("missing_domain"), 0)
+                missing = safe_int(coverage.get("missing_domain"), 0)
                 _add(
                     "metadata_gap_domain",
                     (
@@ -370,9 +365,9 @@ def _quality_warnings(
                     ),
                     missing,
                 )
-            category_pct = float(pcts.get("bsg.category", 0.0) or 0.0)
+            category_pct = float(coverage.get("category_pct", 0.0) or 0.0)
             if category_pct < 100.0:
-                missing = safe_int(gaps.get("missing_category"), 0)
+                missing = safe_int(coverage.get("missing_category"), 0)
                 _add(
                     "metadata_gap_category",
                     (
@@ -578,11 +573,16 @@ def register(app: FastMCP, ctx: Any) -> None:
         category_counts: dict[str, int] = {}
         domain_counts: dict[str, int] = {}
         covered_domain_entities = 0
+        covered_category_entities = 0
+        metadata_coverage_counts: dict[str, Any] | None = None
 
         if agent_present:
             rows = table_rows(agent_table)
             unresolved_stubs = 0
             quarantined = 0
+            rows_scanned = 0
+            domain_key_count = 0
+            category_key_count = 0
             for row in rows:
                 entity_type = str(row.get("entity_type") or "")
                 if entity_type:
@@ -591,21 +591,45 @@ def register(app: FastMCP, ctx: Any) -> None:
                 if entity_id.startswith("unresolved:"):
                     unresolved_stubs += 1
                 meta = parse_metadata(row.get("metadata_json"))
-                if metadata_is_quarantined(meta):
+                is_quarantined = metadata_is_quarantined(meta)
+                if is_quarantined:
                     quarantined += 1
+                else:
+                    rows_scanned += 1
+                    if "bsg.domain" in meta:
+                        domain_key_count += 1
+                    if "bsg.category" in meta:
+                        category_key_count += 1
                 for language in _entity_languages(meta):
                     language_counts[language] = language_counts.get(language, 0) + 1
                 for category in _metadata_values(meta, "bsg.category"):
                     category_counts[category] = category_counts.get(category, 0) + 1
-                domain_values = _metadata_values(meta, "bsg.domain")
-                if domain_values:
+                if meta.get("bsg.category"):
+                    covered_category_entities += 1
+                if meta.get("bsg.domain"):
                     covered_domain_entities += 1
-                    for domain in domain_values:
-                        domain_counts[domain] = domain_counts.get(domain, 0) + 1
+                for domain in _metadata_values(meta, "bsg.domain"):
+                    domain_counts[domain] = domain_counts.get(domain, 0) + 1
             total_entities = int(counts["entities"] or 0)
             counts["unresolved_stub_entities"] = unresolved_stubs
             counts["quarantined_entities"] = quarantined
             counts["non_stub_entities"] = total_entities - unresolved_stubs
+            metadata_coverage_counts = {
+                "rows_total": total_entities,
+                "rows_scanned": rows_scanned,
+                "missing_domain": total_entities - covered_domain_entities,
+                "missing_category": total_entities - covered_category_entities,
+                "domain_pct": (
+                    round(domain_key_count / rows_scanned * 100, 1)
+                    if rows_scanned
+                    else 0.0
+                ),
+                "category_pct": (
+                    round(category_key_count / rows_scanned * 100, 1)
+                    if rows_scanned
+                    else 0.0
+                ),
+            }
 
         entity_types = _sorted_breakdown(entity_type_counts, "type")
         languages = _sorted_breakdown(language_counts, "language")
@@ -633,8 +657,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         enrich_available = _enrich_artifacts_available(reader)
         quality_warnings = _quality_warnings(
             counts=counts,
-            reader=reader,
-            root=root,
+            coverage=metadata_coverage_counts,
             agent_present=agent_present,
             rels_table=rels_table,
             reconcile=reconcile,

@@ -305,18 +305,19 @@ async def test_list_valued_keys_flatten_top_values_and_distinct(synthetic_env):
     assert usn["coverage_pct"] == 75.0
     assert usn["distinct_count"] == 3
     assert usn["top_values"] == [
-        {"value": "A", "count": 2},
-        {"value": "B", "count": 2},
-        {"value": "C", "count": 1},
+        {"value": ["A", "B"], "count": 1},
+        {"value": ["A"], "count": 1},
+        {"value": ["B", "C"], "count": 1},
     ]
 
     rules = catalog["bsg.rules"]
     assert rules["value_type"] == "list"
     assert rules["count"] == 3
-    assert rules["distinct_count"] == 2
+    assert rules["distinct_count"] == 3
     assert rules["top_values"] == [
-        {"value": "R1", "count": 3},
-        {"value": "R2", "count": 2},
+        {"value": ["R1", "R1", "R2"], "count": 1},
+        {"value": ["R1"], "count": 1},
+        {"value": ["R2"], "count": 1},
     ]
 
     res = await app.call_tool(
@@ -475,7 +476,17 @@ async def test_single_group_by_pagination_and_samples(synthetic_env):
         "truncated": True,
     }
     assert sc["meta"]["group_by"] == "type"
-    assert len(sc["key_catalog"]) == 7
+    assert [e["key"] for e in sc["key_catalog"]] == [
+        "bsg.category",
+        "bsg.domain",
+    ]
+    assert sc["meta"]["catalog_pagination"] == {
+        "limit": 2,
+        "offset": 0,
+        "total": 7,
+        "next_offset": 2,
+        "truncated": True,
+    }
 
     page2 = await _catalog(
         app, group_by="type", limit=2, offset=2, samples=1
@@ -491,6 +502,12 @@ async def test_single_group_by_pagination_and_samples(synthetic_env):
         "next_offset": None,
         "truncated": False,
     }
+    assert [e["key"] for e in page2["key_catalog"]] == [
+        "bsg.language",
+        "bsg.rules",
+    ]
+    assert page2["meta"]["catalog_pagination"]["offset"] == 2
+    assert page2["meta"]["catalog_pagination"]["next_offset"] == 4
     assert page2["groups"][0]["samples"][0]["entity_id"] == "e2"
 
 
@@ -567,7 +584,14 @@ async def test_multi_group_by_sections_have_own_pagination_and_samples(
     assert [s["group_by"] for s in sc["meta"]["sections"]] == ["type", "dir"]
     for meta_section, section in zip(sc["meta"]["sections"], sc["sections"], strict=True):
         assert meta_section["pagination"] == section["pagination"]
-    assert len(sc["key_catalog"]) == 7
+    assert [e["key"] for e in sc["key_catalog"]] == ["bsg.category"]
+    assert sc["meta"]["catalog_pagination"] == {
+        "limit": 1,
+        "offset": 0,
+        "total": 7,
+        "next_offset": 1,
+        "truncated": True,
+    }
     assert "groups" not in sc
 
 

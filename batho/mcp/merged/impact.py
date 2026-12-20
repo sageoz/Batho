@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import difflib
 import re
-from collections import Counter, deque
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +17,6 @@ from mcp.types import TextContent, ToolAnnotations
 from batho.core.schemas import DEPRECATED_RELATIONSHIP_TYPES, INVERSE_TO_FORWARD
 from batho.mcp._support import (
     PAGINATION_SCHEMA,
-    TRACE_EDGE_PRIORITY,
     TRACE_TRAVERSABLE_RELATIONS,
     artifact_preflight_error,
     candidate_dict,
@@ -335,6 +334,16 @@ def _resolve_entity_scope(
     except Exception:
         matched = []
     if matched:
+        matched.sort(
+            key=lambda row: (
+                file_paths.get(row.get("file_id", -1), ""),
+                row.get("start_line") is None,
+                row.get("start_line")
+                if row.get("start_line") is not None
+                else 0,
+                str(row.get("entity_id") or ""),
+            )
+        )
         return matched[0], None
     try:
         exact = agent_table.filter(
@@ -435,19 +444,52 @@ def _load_communities(reader: Any) -> list[dict[str, Any]] | None:
 
 
 
-def _materialize_edges(
+def _empty_indexed_rel_table() -> pa.Table:
+    return pa.table(
+        {
+            "source_id": pa.array([], type=pa.string()),
+            "target_id": pa.array([], type=pa.string()),
+            "relation_type": pa.array([], type=pa.string()),
+            "_row_idx": pa.array([], type=pa.int64()),
+        }
+    )
+
+
+def _prepare_rel_scan(
     rels_table: pa.Table,
     relation_filter: list[str] | None,
     role_mask: int | None,
     confidence_threshold: float | None,
-    resolver: EndpointResolver | None,
-) -> list[dict[str, str]]:
+) -> tuple[pa.Table, pa.Table]:
+    """Project rels once into a traversal table and a TESTED_BY endpoint table."""
+    empty_tested = pa.table(
+        {
+            "source_id": pa.array([], type=pa.string()),
+            "target_id": pa.array([], type=pa.string()),
+        }
+    )
     if rels_table.num_rows == 0:
-        return []
+        return _empty_indexed_rel_table(), empty_tested
     names = set(rels_table.schema.names)
     if not {"source_id", "target_id", "relation_type"} <= names:
-        return []
-    table = rels_table
+        return _empty_indexed_rel_table(), empty_tested
+    needed = ["source_id", "target_id", "relation_type"]
+    if role_mask is not None and "roles" in names:
+        needed.append("roles")
+    if confidence_threshold is not None and "confidence" in names:
+        needed.append("confidence")
+    base = rels_table.select(needed)
+    try:
+        tested = base.filter(
+            pc.equal(base.column("relation_type"), "TESTED_BY")
+        ).select(["source_id", "target_id"])
+    except Exception as exc:
+        LOGGER.debug(
+            "impact_tested_by_scan_failed",
+            error_type=type(exc).__name__,
+        )
+        tested = empty_tested
+    table = base
     rel_col = table.column("relation_type")
     if relation_filter is None:
         allowed = sorted(
@@ -460,7 +502,10 @@ def _materialize_edges(
         except Exception:
             table = table.slice(0, 0)
     else:
-        inverse_map = {forward.name: legacy for legacy, forward in INVERSE_TO_FORWARD.items()}
+        inverse_map = {
+            forward.name: legacy
+            for legacy, forward in INVERSE_TO_FORWARD.items()
+        }
         names_to_match = sorted(
             set(relation_filter)
             | {
@@ -475,7 +520,7 @@ def _materialize_edges(
             mask = part if mask is None else pc.or_(mask, part)
         table = table.filter(mask) if mask is not None else table.slice(0, 0)
     if table.num_rows == 0:
-        return []
+        return _empty_indexed_rel_table(), tested
     if role_mask is not None and "roles" in table.schema.names:
         roles_field = table.schema.field("roles")
         roles_col = pc.fill_null(
@@ -486,7 +531,7 @@ def _materialize_edges(
         )
         table = table.filter(pc.not_equal(bit, 0))
     if table.num_rows == 0:
-        return []
+        return _empty_indexed_rel_table(), tested
     if confidence_threshold is not None and "confidence" in table.schema.names:
         conf_field = table.schema.field("confidence")
         conf_col = pc.fill_null(
@@ -499,70 +544,245 @@ def _materialize_edges(
             )
         )
     if table.num_rows == 0:
-        return []
-    selected = [
-        col
-        for col in ("source_id", "target_id", "relation_type")
-        if col in table.schema.names
-    ]
-    rows = normalize_legacy_rel_rows(table.select(selected).to_pylist())
-    cache: dict[str, str] = {}
-    edges: list[dict[str, str]] = []
-    for row in rows:
-        sid = str(row.get("source_id") or "")
-        tid = str(row.get("target_id") or "")
-        if resolver is not None:
-            if is_unresolved(sid):
-                sid = redirect_endpoint(resolver, sid, cache)
-            if is_unresolved(tid):
-                tid = redirect_endpoint(resolver, tid, cache)
-        rt = str(row.get("relation_type") or "")
-        if not sid or not tid or not rt or sid == tid:
-            continue
-        edges.append(
-            {"source_id": sid, "target_id": tid, "relation_type": rt}
-        )
-    edges.sort(
-        key=lambda edge: (
-            edge["source_id"],
-            edge["target_id"],
-            edge["relation_type"],
-        )
+        return _empty_indexed_rel_table(), tested
+    selected = table.select(["source_id", "target_id", "relation_type"])
+    indexed = selected.append_column(
+        "_row_idx", pa.array(range(selected.num_rows), type=pa.int64())
     )
-    return edges
+    return indexed, tested
 
 
-def _has_tested_by_incident(
-    rels_table: pa.Table,
+def _tested_by_incident_from_table(
+    tested_table: pa.Table,
     seed_ids: set[str],
     resolver: EndpointResolver | None,
 ) -> bool:
-    if not seed_ids or rels_table.num_rows == 0:
+    if not seed_ids or tested_table.num_rows == 0:
         return False
-    names = set(rels_table.schema.names)
-    if not {"source_id", "target_id", "relation_type"} <= names:
+    names = set(tested_table.schema.names)
+    if not {"source_id", "target_id"} <= names:
         return False
+    src_col = tested_table.column("source_id")
+    tgt_col = tested_table.column("target_id")
+    seed_list = sorted(seed_ids)
     try:
-        tested = rels_table.filter(
-            pc.equal(rels_table.column("relation_type"), "TESTED_BY")
+        src_seeds = pa.array(seed_list, type=src_col.type)
+        tgt_seeds = pa.array(seed_list, type=tgt_col.type)
+        direct_mask = pc.or_(
+            pc.is_in(src_col, value_set=src_seeds),
+            pc.is_in(tgt_col, value_set=tgt_seeds),
         )
-    except Exception:
-        return False
-    if tested.num_rows == 0:
-        return False
-    rows = tested.select(["source_id", "target_id"]).to_pylist()
+        if pc.any(direct_mask).as_py():
+            return True
+        unresolved_mask = pc.or_(
+            pc.starts_with(src_col, "unresolved:"),
+            pc.starts_with(tgt_col, "unresolved:"),
+        )
+        unresolved_rows = tested_table.filter(unresolved_mask).select(
+            ["source_id", "target_id"]
+        ).to_pylist()
+    except Exception as exc:
+        LOGGER.debug(
+            "impact_tested_by_filter_failed",
+            error_type=type(exc).__name__,
+        )
+        unresolved_rows = tested_table.select(
+            ["source_id", "target_id"]
+        ).to_pylist()
     cache: dict[str, str] = {}
-    for row in rows:
+    for row in unresolved_rows:
         sid = str(row.get("source_id") or "")
         tid = str(row.get("target_id") or "")
         if sid in seed_ids or tid in seed_ids:
             return True
         if resolver is not None:
-            if is_unresolved(sid) and redirect_endpoint(resolver, sid, cache) in seed_ids:
+            if (
+                is_unresolved(sid)
+                and redirect_endpoint(resolver, sid, cache) in seed_ids
+            ):
                 return True
-            if is_unresolved(tid) and redirect_endpoint(resolver, tid, cache) in seed_ids:
+            if (
+                is_unresolved(tid)
+                and redirect_endpoint(resolver, tid, cache) in seed_ids
+            ):
                 return True
     return False
+
+
+def _unresolved_alias_map(
+    traversal_table: pa.Table,
+    resolver: EndpointResolver | None,
+    redirect_cache: dict[str, str],
+) -> dict[str, set[str]]:
+    aliases: dict[str, set[str]] = {}
+    if resolver is None or traversal_table.num_rows == 0:
+        return aliases
+    stubs: set[str] = set()
+    for column_name in ("source_id", "target_id"):
+        column = traversal_table.column(column_name)
+        try:
+            mask = pc.starts_with(column, "unresolved:")
+            filtered = pc.filter(column, mask)
+            if len(filtered):
+                for value in pc.unique(filtered).to_pylist():
+                    if value:
+                        stubs.add(str(value))
+        except Exception as exc:
+            LOGGER.debug(
+                "impact_unresolved_scan_failed",
+                column=column_name,
+                error_type=type(exc).__name__,
+            )
+    for stub in sorted(stubs):
+        resolved = redirect_endpoint(resolver, stub, redirect_cache)
+        if resolved and resolved != stub:
+            aliases.setdefault(resolved, set()).add(stub)
+    return aliases
+
+
+def _fetch_frontier_table(
+    traversal_table: pa.Table,
+    frontier: set[str],
+    aliases: dict[str, set[str]],
+) -> pa.Table:
+    if not frontier or traversal_table.num_rows == 0:
+        return traversal_table.slice(0, 0)
+    match_ids: set[str] = set(frontier)
+    for node_id in frontier:
+        extra = aliases.get(node_id)
+        if extra:
+            match_ids.update(extra)
+    if not match_ids:
+        return traversal_table.slice(0, 0)
+    src_col = traversal_table.column("source_id")
+    tgt_col = traversal_table.column("target_id")
+    try:
+        sorted_ids = sorted(match_ids)
+        src_set = pa.array(sorted_ids, type=src_col.type)
+        tgt_set = pa.array(sorted_ids, type=tgt_col.type)
+        mask = pc.or_(
+            pc.is_in(src_col, value_set=src_set),
+            pc.is_in(tgt_col, value_set=tgt_set),
+        )
+        return traversal_table.filter(mask)
+    except Exception as exc:
+        LOGGER.debug(
+            "impact_frontier_arrow_filter_failed",
+            error_type=type(exc).__name__,
+        )
+        try:
+            rows = [
+                row
+                for row in traversal_table.to_pylist()
+                if str(row.get("source_id") or "") in match_ids
+                or str(row.get("target_id") or "") in match_ids
+            ]
+            if not rows:
+                return traversal_table.slice(0, 0)
+            return pa.Table.from_pylist(rows, schema=traversal_table.schema)
+        except Exception as fallback_exc:
+            LOGGER.debug(
+                "impact_frontier_fallback_failed",
+                error_type=type(fallback_exc).__name__,
+            )
+            return traversal_table.slice(0, 0)
+
+
+def _edge_from_rel_row(
+    row: dict[str, Any],
+    resolver: EndpointResolver | None,
+    redirect_cache: dict[str, str],
+) -> tuple[int, dict[str, str]] | None:
+    idx = row.get("_row_idx")
+    try:
+        row_idx = int(idx)
+    except (TypeError, ValueError):
+        row_idx = -1
+    normalized_rows = normalize_legacy_rel_rows([row])
+    if not normalized_rows:
+        return None
+    norm = normalized_rows[0]
+    sid = str(norm.get("source_id") or "")
+    tid = str(norm.get("target_id") or "")
+    if resolver is not None:
+        if is_unresolved(sid):
+            sid = redirect_endpoint(resolver, sid, redirect_cache)
+        if is_unresolved(tid):
+            tid = redirect_endpoint(resolver, tid, redirect_cache)
+    rt = str(norm.get("relation_type") or "")
+    if not sid or not tid or not rt or sid == tid:
+        return None
+    return row_idx, {
+        "source_id": sid,
+        "target_id": tid,
+        "relation_type": rt,
+    }
+
+
+def _collect_frontier_edges(
+    traversal_table: pa.Table,
+    seed_ids: set[str],
+    *,
+    max_depth: int,
+    direction: str,
+    quarantined_ids: set[str],
+    resolver: EndpointResolver | None,
+    redirect_cache: dict[str, str],
+) -> tuple[list[dict[str, str]], dict[str, int], set[str]]:
+    aliases = _unresolved_alias_map(
+        traversal_table, resolver, redirect_cache
+    )
+    depth_map: dict[str, int] = {seed_id: 0 for seed_id in seed_ids}
+    visited = set(seed_ids)
+    frontier = set(seed_ids)
+    affected_ids: set[str] = set()
+    edge_by_idx: dict[int, dict[str, str]] = {}
+    frontier_depth = 0
+    while frontier and frontier_depth < max_depth:
+        candidates = _fetch_frontier_table(
+            traversal_table, frontier, aliases
+        )
+        new_edges: list[tuple[int, dict[str, str]]] = []
+        if candidates.num_rows:
+            for row in candidates.to_pylist():
+                parsed = _edge_from_rel_row(row, resolver, redirect_cache)
+                if parsed is None:
+                    continue
+                idx, edge = parsed
+                if idx in edge_by_idx:
+                    continue
+                edge_by_idx[idx] = edge
+                new_edges.append((idx, edge))
+        next_frontier: set[str] = set()
+        for _idx, edge in new_edges:
+            sid = edge["source_id"]
+            tid = edge["target_id"]
+            neighbors: list[str] = []
+            if direction in ("outgoing", "both") and sid in frontier:
+                neighbors.append(tid)
+            if direction in ("incoming", "both") and tid in frontier:
+                neighbors.append(sid)
+            for neighbor in neighbors:
+                if neighbor in visited:
+                    continue
+                if is_unresolved(neighbor) or neighbor in quarantined_ids:
+                    continue
+                visited.add(neighbor)
+                depth_map[neighbor] = frontier_depth + 1
+                affected_ids.add(neighbor)
+                if frontier_depth + 1 < max_depth:
+                    next_frontier.add(neighbor)
+        frontier = next_frontier
+        frontier_depth += 1
+    edges = sorted(
+        edge_by_idx.values(),
+        key=lambda edge: (
+            edge["source_id"],
+            edge["target_id"],
+            edge["relation_type"],
+        ),
+    )
+    return edges, depth_map, affected_ids
 
 
 def _metadata_values(meta: dict[str, Any], key: str) -> list[str]:
@@ -1129,47 +1349,19 @@ def register(app: FastMCP, ctx: Any) -> None:
                     error_type=type(exc).__name__,
                 )
                 resolver = None
-            edges = _materialize_edges(
-                rels_table, relation_filter, role_mask, min_conf, resolver
+            traversal_table, tested_table = _prepare_rel_scan(
+                rels_table, relation_filter, role_mask, min_conf
             )
-
-            adjacency: dict[str, list[tuple[str, str]]] = {}
-            for edge in edges:
-                sid = edge["source_id"]
-                tid = edge["target_id"]
-                rt = edge["relation_type"]
-                if direction in ("outgoing", "both"):
-                    adjacency.setdefault(sid, []).append((tid, rt))
-                if direction in ("incoming", "both"):
-                    adjacency.setdefault(tid, []).append((sid, rt))
-            for entries in adjacency.values():
-                entries.sort(
-                    key=lambda item: (
-                        TRACE_EDGE_PRIORITY.get(item[1], 99),
-                        item[0],
-                        item[1],
-                    )
-                )
-
-            depth_map: dict[str, int] = {seed_id: 0 for seed_id in seed_ids}
-            visited = set(seed_ids)
-            queue: deque[str] = deque(sorted(seed_ids))
-            affected_ids: set[str] = set()
-            while queue:
-                current = queue.popleft()
-                current_depth = depth_map[current]
-                if current_depth >= max_depth:
-                    continue
-                for neighbor, _rt in adjacency.get(current, []):
-                    if neighbor in visited:
-                        continue
-                    if is_unresolved(neighbor) or neighbor in quarantined_ids:
-                        continue
-                    visited.add(neighbor)
-                    depth_map[neighbor] = current_depth + 1
-                    affected_ids.add(neighbor)
-                    if current_depth + 1 < max_depth:
-                        queue.append(neighbor)
+            redirect_cache: dict[str, str] = {}
+            edges, depth_map, affected_ids = _collect_frontier_edges(
+                traversal_table,
+                seed_ids,
+                max_depth=max_depth,
+                direction=direction,
+                quarantined_ids=quarantined_ids,
+                resolver=resolver,
+                redirect_cache=redirect_cache,
+            )
 
             rows_by_id = _rows_for_ids(agent_table, affected_ids | seed_ids)
             missing = {
@@ -1252,6 +1444,12 @@ def register(app: FastMCP, ctx: Any) -> None:
                         and sid in affected_ids
                     ):
                         matched = True
+                if (
+                    not matched
+                    and sid in seed_ids
+                    and tid in seed_ids
+                ):
+                    matched = True
                 if matched:
                     affected_edges.append(edge)
 
@@ -1305,8 +1503,8 @@ def register(app: FastMCP, ctx: Any) -> None:
                 for eid in sorted(affected_ids)
                 if eid in rows_by_id
             ]
-            tested_by_incident = _has_tested_by_incident(
-                rels_table, seed_ids, resolver
+            tested_by_incident = _tested_by_incident_from_table(
+                tested_table, seed_ids, resolver
             )
             risk_hints = _build_risk_hints(
                 seed_rows=seed_rows_final,

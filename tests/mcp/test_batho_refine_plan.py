@@ -522,7 +522,8 @@ async def test_fitness_journal_and_community_worklist(isolated_repo: Path) -> No
     worklist = communities["community_worklist"]
     assert len(worklist["candidates"]) <= 2
     assert len(worklist["rows"]) <= 2
-    assert len(worklist["summary_rows"]) == len(worklist["rows"])
+    assert "summary_rows" not in worklist
+    assert "total" not in worklist
     assert worklist["rows"] == sorted(
         worklist["rows"],
         key=lambda row: (-row["entity_count"], row["community_id"]),

@@ -428,12 +428,22 @@ def _entity_records(
         return False, []
     try:
         file_by_id = file_paths_by_id(reader, root)
-    except Exception:
+    except Exception as exc:
+        LOGGER.debug(
+            "refine_plan_file_paths_unavailable",
+            error_type=type(exc).__name__,
+            error=str(exc),
+        )
         file_by_id = {}
     records: list[dict[str, Any]] = []
     try:
         rows = table_rows(table)
-    except Exception:
+    except Exception as exc:
+        LOGGER.debug(
+            "refine_plan_agent_rows_unavailable",
+            error_type=type(exc).__name__,
+            error=str(exc),
+        )
         return False, []
     for row in rows:
         if not isinstance(row, dict):
@@ -467,7 +477,12 @@ def _is_noise_rel(rel_path: str | None) -> bool:
         from batho.modules.enrich.gap_report import is_noise_path
 
         return bool(is_noise_path(str(rel_path)))
-    except Exception:
+    except Exception as exc:
+        LOGGER.debug(
+            "refine_plan_noise_path_check_failed",
+            error_type=type(exc).__name__,
+            error=str(exc),
+        )
         return False
 
 
@@ -842,10 +857,8 @@ def _community_worklist(
     return {
         "candidates": capped_candidates,
         "rows": capped_rows,
-        "summary_rows": capped_rows,
         "candidates_total": candidates_total,
         "rows_total": rows_total,
-        "total": candidates_total + rows_total,
         "limit": limit,
         "community_limit": limit,
         "truncated": candidates_total > limit or rows_total > limit,
@@ -860,7 +873,12 @@ def _derive_candidates(
 ) -> list[dict[str, Any]]:
     try:
         from batho.modules.graph.community_decisions import build_candidates
-    except Exception:
+    except Exception as exc:
+        LOGGER.warning(
+            "refine_plan_candidate_import_failed",
+            error_type=type(exc).__name__,
+            error=str(exc),
+        )
         return []
     min_entities = 3
     max_cluster = 50
@@ -877,8 +895,12 @@ def _derive_candidates(
             max_cluster = safe_int(
                 cfg.get("max_cluster_size", max_cluster), max_cluster
             )
-    except Exception:
-        pass
+    except Exception as exc:
+        LOGGER.debug(
+            "refine_plan_candidate_cfg_unavailable",
+            error_type=type(exc).__name__,
+            error=str(exc),
+        )
     try:
         return list(
             build_candidates(
@@ -888,7 +910,12 @@ def _derive_candidates(
                 max_cluster_size=max_cluster,
             )
         )
-    except Exception:
+    except Exception as exc:
+        LOGGER.warning(
+            "refine_plan_candidate_derivation_failed",
+            error_type=type(exc).__name__,
+            error=str(exc),
+        )
         return []
 
 
@@ -897,7 +924,12 @@ def _plugin_dir_display(root: Path) -> str:
         from batho.modules.agent_layer import plugins_dir
 
         return plugins_dir(root).relative_to(root.resolve()).as_posix()
-    except Exception:
+    except Exception as exc:
+        LOGGER.debug(
+            "refine_plan_plugin_dir_unavailable",
+            error_type=type(exc).__name__,
+            error=str(exc),
+        )
         return ""
 
 
@@ -1294,14 +1326,6 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
         published_events = [
             entry for entry in entries if entry.get("op") == APPLY_PUBLISHED_OP
         ]
-        journal_section = _journal_section(
-            attempts,
-            published_events,
-            budget_block={},
-            stall_streak=0,
-            stall_threshold=DEFAULT_STALL_THRESHOLD,
-            best=None,
-        )
         try:
             budget_minutes = float(
                 refinement_cfg.get("budget_minutes", DEFAULT_BUDGET_MINUTES)
@@ -1440,7 +1464,12 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
             }
         try:
             plugin_hashes = scan_plugin_hashes(root)
-        except Exception:
+        except Exception as exc:
+            LOGGER.warning(
+                "refine_plan_plugin_hashes_unavailable",
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
             plugin_hashes = {}
         plugin_hash = _canonical_plugin_hash(plugin_hashes)
 

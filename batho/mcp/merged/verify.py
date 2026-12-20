@@ -24,14 +24,13 @@ from batho.mcp._support import (
     normalize_file_path,
     resolve_repo_for_ctx,
     result_meta,
-    safe_table,
     tool_meta,
     tool_output_schema,
 )
 from batho.mcp.community_summaries import load_communities
 from batho.mcp.errors import CLIENT_ERROR, err
 from batho.mcp.graph_builder import build_node_dict
-from batho.mcp.status import table_rows
+from batho.mcp.status import read_table_or_none, table_rows
 from batho.mcp.search_ranking import score_hit
 from batho.utils.logging import get_logger
 
@@ -120,6 +119,7 @@ SCHEMA: dict[str, Any] = mark_schema(
                 "items": _COMMUNITY_RESULT_SCHEMA,
             },
             "errors": {"type": "array", "items": {"type": "string"}},
+            "details": {"type": "object"},
             "meta": REPO_META_SCHEMA,
         },
         "required": [
@@ -490,7 +490,12 @@ def _verify_entity(
             }
 
     if row is None:
-        assert name is not None
+        if name is None:
+            return {
+                "input_index": index,
+                "status": "not_found",
+                "nearest_matches": [],
+            }
         matches = list(rows_by_name.get(name, []))
         if file_scope is not None:
             matches = [
@@ -548,8 +553,23 @@ def _verify_entity(
 
 
 def _load_community_rows(reader: Any) -> list[dict[str, Any]]:
-    table = safe_table(reader, "communities")
-    rows = table_rows(table)
+    table, table_err = read_table_or_none(reader, "communities")
+    if table is None:
+        LOGGER.debug(
+            "verify_communities_table_unavailable",
+            reason=table_err,
+        )
+        rows: list[dict[str, Any]] = []
+    else:
+        try:
+            rows = table_rows(table)
+        except Exception as exc:
+            LOGGER.warning(
+                "verify_communities_rows_unavailable",
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
+            rows = []
     if not rows:
         try:
             rows = [
@@ -763,11 +783,18 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
                 for index, community_id in enumerate(normalized_community_ids)
             ]
             errors = [message]
+            stale_details = {
+                "code": "STALE_GENERATION",
+                "error_code": "STALE_GENERATION",
+                "artifact_generation": generation,
+                "requested_artifact_generation": int(expected_generation),
+            }
             structured = {
                 "artifact_generation": generation,
                 "entity_results": entity_results,
                 "community_results": community_results,
                 "errors": errors,
+                "details": stale_details,
                 "meta": meta,
             }
             markdown = _render_markdown(
@@ -783,7 +810,13 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
                 meta=result_meta(structured),
             )
 
-        agent_table = safe_table(reader, "agent_views")
+        agent_table, agent_err = read_table_or_none(reader, "agent_views")
+        if agent_table is None:
+            LOGGER.warning(
+                "verify_agent_table_unavailable",
+                reason=agent_err,
+            )
+            agent_table = pa.table({})
         try:
             file_paths = file_paths_map(reader)
         except Exception as exc:

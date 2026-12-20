@@ -359,12 +359,21 @@ def _is_fragment_document(doc: Any) -> bool:
 
 
 def _load_adjacency(reader: Any) -> dict[str, dict[str, float]] | None:
-    table, _err_reason = read_table_or_none(reader, "rels_views")
+    table, err_reason = read_table_or_none(reader, "rels_views")
     if table is None:
+        LOGGER.debug(
+            "refine_validate_rels_table_unavailable",
+            reason=err_reason,
+        )
         return None
     try:
         rows = table_rows(table)
-    except Exception:
+    except Exception as exc:
+        LOGGER.warning(
+            "refine_validate_rels_rows_unavailable",
+            error_type=type(exc).__name__,
+            error=str(exc),
+        )
         return None
     from batho.modules.graph.community import _CLUSTERING_RELATIONS
 
@@ -387,8 +396,8 @@ def _load_adjacency(reader: Any) -> dict[str, dict[str, float]] | None:
         target = row.get("target_id")
         if not source or not target or source == target:
             continue
-        adjacency.setdefault(source, {})[target] = 1.0
-        adjacency.setdefault(target, {})[source] = 1.0
+        adjacency.setdefault(source, {})[target] = confidence_value
+        adjacency.setdefault(target, {})[source] = confidence_value
     return adjacency
 
 
@@ -449,7 +458,7 @@ def _decisions_file_result(
         return merged_out
 
     validated = validate_decisions_document(
-        doc if not isinstance(doc, (list, int, float, bool)) and doc is not None else content,
+        doc,
         community_rows,
         source_name=path,
         adjacency=adjacency,
@@ -568,7 +577,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         Args:
             files: Non-empty list (max 50) of {path, kind: "plugin"|"community_decisions", content}. Each content is at most 1 MiB UTF-8; path is a unique relative identifier (<=512 chars, no NUL, absolute paths, or '..' segments) and never touches the filesystem.
             repo: Name of the registered repo. If None, resolves via the artifact-aware ladder: sticky default (set_default_repo) → sole repo with an artifact → most recently built repo with an artifact (deterministic). See batho_status.
-            artifact_generation: Optional artifact generation pin; mismatch returns STALE_GENERATION.
+            artifact_generation: Optional artifact generation pin; mismatch returns a client_error envelope with the STALE_GENERATION details block ({code, error_code, artifact_generation, requested_artifact_generation}) shared with batho_verify. Unlike verify's batch-per-entry success envelope, refine_validate fails the call as a structured client error.
             selectivity: Fixture-gate selectivity cap percent (>0 and <=100). Default 10.0.
             validate_fixtures: Run the inline fixture gate for plugins. False degrades plugin results to schema-only with degraded=true and fixture_result=null. Default True.
         """

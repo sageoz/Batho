@@ -315,8 +315,8 @@ async def test_sql_injection_attempts_via_label_and_session_id(
         "sessions",
         "session_tool_stats",
         "session_events",
-        "session_bindings",
     } <= tables
+    assert "session_bindings" not in tables
     ids = {s.session_id for s in service.list_sessions(PRINCIPAL)}
     assert ids == {sid, second_sid}
     assert service.snapshot(PRINCIPAL, sid).label == injection_label

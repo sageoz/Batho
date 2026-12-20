@@ -104,7 +104,7 @@ async def test_start_resume_set_repo_end_transitions(tmp_path: Path, built_repo:
     assert sc["meta"] == {
         "server_version": __version__,
         "session_store": "active",
-        "schema_version": 1,
+        "schema_version": 2,
     }
     session = sc["session"]
     sid = session["session_id"]
@@ -158,7 +158,7 @@ async def test_start_resume_set_repo_end_transitions(tmp_path: Path, built_repo:
     server = st["server"]
     assert server["sticky_default"] is None
     assert server["sessions_enabled"] is True
-    assert server["store_schema_version"] == 1
+    assert server["store_schema_version"] == 2
     assert server["transport"] == "stdio"
     assert server["config"]["idle_ttl_seconds"] == 86_400
     assert server["config"]["max_active_sessions"] == 200
@@ -459,15 +459,30 @@ async def test_max_active_pruning_and_refusal(tmp_path: Path, built_repo: Path):
     assert 'action="end"' in sc["hint"]
     assert {s.session_id for s in service.list_sessions(PRINCIPAL)} == {a_id, b_id}
 
-    # Closed sessions are pruned to make room.
+    # Ending a session frees an active slot; retained closed history stays.
     await app.call_tool("batho_session", {"action": "end", "session_id": a_id})
     c = await app.call_tool("batho_session", {"action": "start", "label": "c"})
     assert not c.is_error
     c_id = c.structured_content["session"]["session_id"]
     remaining = {s.session_id for s in service.list_sessions(PRINCIPAL)}
-    assert a_id not in remaining
-    assert remaining == {b_id, c_id}
-    assert len(remaining) == 2
+    assert a_id in remaining
+    assert remaining == {a_id, b_id, c_id}
+    by_id = {s.session_id: s for s in service.list_sessions(PRINCIPAL)}
+    assert by_id[a_id].state == "closed"
+    assert by_id[b_id].state == "active"
+    assert by_id[c_id].state == "active"
+
+    # Active quota is still enforced while retained closed history remains.
+    refused_again = await app.call_tool(
+        "batho_session", {"action": "start", "label": "d"}
+    )
+    assert refused_again.is_error
+    assert "maximum active sessions" in refused_again.structured_content["message"]
+    assert {s.session_id for s in service.list_sessions(PRINCIPAL)} == {
+        a_id,
+        b_id,
+        c_id,
+    }
 
 
 @pytest.mark.asyncio

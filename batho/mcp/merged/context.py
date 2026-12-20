@@ -67,6 +67,7 @@ DEFAULT_TOKEN_BUDGET = 8000
 MIN_TOKEN_BUDGET = 256
 MAX_TOKEN_BUDGET = 50000
 MAX_NEIGHBORS = 50
+MAX_VIA_NAMES = 10
 MAX_FILE_ENTITIES = 2000
 MAX_COMMUNITY_MEMBERS = 500
 MAX_QUERY_RESULTS = 20
@@ -627,12 +628,13 @@ def _neighbors_for_entity(
     depth: int,
     quarantined_ids: set[str],
     rows_by_id: dict[str, dict[str, Any]],
-) -> list[str]:
+) -> tuple[list[str], bool]:
     if depth <= 0:
-        return []
+        return [], False
     visited: set[str] = {seed_id}
     frontier: set[str] = {seed_id}
     neighbor_ids: list[str] = []
+    truncated = False
     for _level in range(depth):
         rel_rows = _fetch_rels_touching(reader, frontier)
         candidates: set[str] = set()
@@ -657,16 +659,22 @@ def _neighbors_for_entity(
         )
         remaining = MAX_NEIGHBORS - len(neighbor_ids)
         if remaining <= 0:
+            truncated = truncated or bool(valid_ids)
             break
+        if len(valid_ids) > remaining:
+            truncated = True
         selected = valid_ids[:remaining]
         for cid in selected:
             rows_by_id[cid] = candidate_rows[cid]
             neighbor_ids.append(cid)
             visited.add(cid)
         frontier = set(selected)
-        if len(neighbor_ids) >= MAX_NEIGHBORS or not selected:
+        if len(neighbor_ids) >= MAX_NEIGHBORS:
+            truncated = True
             break
-    return neighbor_ids
+        if not selected:
+            break
+    return neighbor_ids, truncated
 
 
 def _collect_entity_scope(
@@ -681,6 +689,7 @@ def _collect_entity_scope(
     include_community: bool,
     limits: Any,
     file_paths: dict[int, str],
+    meta_out: dict[str, Any] | None = None,
 ) -> tuple[Any, list[dict[str, Any]] | None, ToolResult | None]:
     agent_table = safe_table(reader, "agent_views")
     if agent_table.num_rows == 0:
@@ -698,7 +707,7 @@ def _collect_entity_scope(
     seed_id = str(row.get("entity_id") or "")
     quarantined_ids = quarantined_entity_ids(agent_table)
     rows_by_id: dict[str, dict[str, Any]] = {seed_id: row}
-    neighbor_ids = _neighbors_for_entity(
+    neighbor_ids, neighbors_truncated = _neighbors_for_entity(
         reader,
         agent_table,
         seed_id,
@@ -706,6 +715,9 @@ def _collect_entity_scope(
         quarantined_ids=quarantined_ids,
         rows_by_id=rows_by_id,
     )
+    if meta_out is not None:
+        meta_out["neighbors_truncated"] = neighbors_truncated
+        meta_out["neighbors_returned"] = len(neighbor_ids)
 
     evidence: list[dict[str, Any]] = []
     ordered_entity_ids = [seed_id, *neighbor_ids]
@@ -783,11 +795,13 @@ def _collect_entity_scope(
             ):
                 continue
             if (
-                source_id == seed_id
-                or target_id == seed_id
-                or (source_id in included_ids and target_id in included_ids)
+                source_id not in included_ids
+                or target_id not in included_ids
+                or is_unresolved(source_id)
+                or is_unresolved(target_id)
             ):
-                kept.append(rel_row)
+                continue
+            kept.append(rel_row)
         kept.sort(
             key=lambda rel: (
                 str(rel.get("relation_type") or ""),
@@ -879,18 +893,25 @@ def _file_connectivity_summary(
         for rel, sf, tf in rows:
             relation_type = str(rel.get("relation_type") or "")
             other_fid = tf if sf == fid else sf
-            other_file = (
-                resolver.path_for_file(other_fid)
-                if resolver is not None
-                else None
-            ) or f"file:{other_fid}"
+            other_file = None
+            if resolver is not None:
+                try:
+                    other_file = resolver.path_for_file(other_fid)
+                except Exception as exc:
+                    LOGGER.debug(
+                        "context_connectivity_path_failed",
+                        file_id=other_fid,
+                        error_type=type(exc).__name__,
+                    )
+                    other_file = None
+            other_file = other_file or f"file:{other_fid}"
             confidence = rel.get("confidence")
             effective_conf = (
                 float(confidence) if confidence is not None else 1.0
             )
             cell = buckets.setdefault(other_file, {}).setdefault(
                 relation_type,
-                {"count": 0, "max_confidence": 0.0, "via": []},
+                {"count": 0, "max_confidence": 0.0, "via": set()},
             )
             cell["count"] += 1
             cell["max_confidence"] = max(
@@ -899,11 +920,19 @@ def _file_connectivity_summary(
             via_eid = (
                 rel.get("target_id", "") if sf == fid else rel.get("source_id", "")
             )
-            via_name = (
-                resolver.name_for(via_eid) if resolver is not None else ""
-            )
-            if via_name and via_name not in cell["via"]:
-                cell["via"].append(via_name)
+            via_name = ""
+            if resolver is not None:
+                try:
+                    via_name = resolver.name_for(via_eid)
+                except Exception as exc:
+                    LOGGER.debug(
+                        "context_connectivity_name_failed",
+                        entity_id=str(via_eid),
+                        error_type=type(exc).__name__,
+                    )
+                    via_name = ""
+            if via_name:
+                cell["via"].add(via_name)
         return [
             {
                 "file": other_file,
@@ -913,7 +942,8 @@ def _file_connectivity_summary(
                         "max_confidence": round(
                             cell["max_confidence"], 3
                         ),
-                        "via": cell["via"],
+                        "via": sorted(cell["via"])[:MAX_VIA_NAMES],
+                        "via_truncated": len(cell["via"]) > MAX_VIA_NAMES,
                     }
                     for relation_type, cell in sorted(rels.items())
                 },
@@ -935,7 +965,12 @@ def _file_connectivity_summary(
             raw_target = str(rel.get("target_id") or "")
             try:
                 target = resolver.resolve(raw_target)
-            except Exception:
+            except Exception as exc:
+                LOGGER.debug(
+                    "context_connectivity_resolve_failed",
+                    entity_id=raw_target,
+                    error_type=type(exc).__name__,
+                )
                 continue
             if target.kind == KIND_EXTERNAL_STDLIB:
                 root = external_ref_root(raw_target)
@@ -1595,6 +1630,19 @@ def register(app: FastMCP, ctx: Any) -> None:
             offset: Zero-based evidence offset for continuation. Default 0.
         """
         limits_obj = coerce_limits(ctx.limits)
+        for flag_name, flag_value in (
+            ("include_source", include_source),
+            ("include_metadata", include_metadata),
+            ("include_relations", include_relations),
+            ("include_community", include_community),
+        ):
+            if not isinstance(flag_value, bool):
+                return err(
+                    f"{flag_name} must be a boolean.",
+                    error_type=CLIENT_ERROR,
+                    hint=f"Pass {flag_name}=true or false.",
+                    details={"code": "INVALID_ARGUMENT"},
+                )
 
         if not isinstance(scope, dict):
             return err(
@@ -1708,6 +1756,7 @@ def register(app: FastMCP, ctx: Any) -> None:
 
         try:
             file_paths = file_paths_map(reader)
+            meta_extra: dict[str, Any] = {}
             if kind == "entity":
                 resolved, evidence, bundle_err = _collect_entity_scope(
                     reader,
@@ -1720,6 +1769,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                     include_community=include_community,
                     limits=limits_obj,
                     file_paths=file_paths,
+                    meta_out=meta_extra,
                 )
             elif kind == "file":
                 resolved, evidence, bundle_err = _collect_file_scope(
@@ -1807,6 +1857,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                 "returned_evidence": len(included),
                 "truncated": truncated,
                 "next_offset": next_offset,
+                **meta_extra,
             }
             if budget_exceeded:
                 meta["content_truncated"] = True

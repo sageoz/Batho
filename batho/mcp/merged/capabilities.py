@@ -65,6 +65,18 @@ LOGGER = get_logger(__name__, component="mcp.merged.capabilities")
 
 TOOL_NAMES: tuple[str, ...] = ("batho_capabilities",)
 
+_TRANSPORT: str = "stdio"
+_STREAMABLE_HTTP_TRANSPORTS: frozenset[str] = frozenset(
+    {"streamable-http", "streamable_http", "sse"}
+)
+
+
+def _resolve_transport(ctx: Any) -> str:
+    configured = getattr(ctx, "transport", None)
+    if isinstance(configured, str) and configured.strip():
+        return configured.strip()
+    return _TRANSPORT
+
 HARNESS_PROFILES: frozenset[str] = frozenset({"harness", "harness-apply", "all"})
 
 _RESPONSE_FORMATS: dict[str, str] = {
@@ -630,7 +642,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         profile = str(getattr(ctx, "profile", "default") or "default")
         app_name = getattr(ctx.app, "name", None)
         server_name = app_name if isinstance(app_name, str) and app_name else "batho"
-        transport = "stdio"
+        transport = _resolve_transport(ctx)
 
         repo_name, resolved_via, root, config_root = _target_root(repo, ctx)
         artifact: dict[str, Any] = {"available": False}
@@ -684,7 +696,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
                 ),
             },
             "harness_profile": profile in HARNESS_PROFILES,
-            "streamable_http": transport in ("streamable-http", "streamable_http", "sse"),
+            "streamable_http": transport in _STREAMABLE_HTTP_TRANSPORTS,
             "new_tools": bool(set(effective) & set(MERGED_TOOL_NAMES)),
         }
 

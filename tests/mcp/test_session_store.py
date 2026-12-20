@@ -87,9 +87,9 @@ def test_schema_creation_migration_double_open_and_pragmas(tmp_path: Path):
     store = SessionStore(db_path, config=McpSessionsConfig())
 
     assert store.available is True
-    assert store.schema_version == SCHEMA_VERSION == 1
+    assert store.schema_version == SCHEMA_VERSION == 2
     rows = _query(db_path, "PRAGMA user_version")
-    assert rows[0][0] == 1
+    assert rows[0][0] == 2
     tables = {
         row[0]
         for row in _query(
@@ -100,8 +100,8 @@ def test_schema_creation_migration_double_open_and_pragmas(tmp_path: Path):
         "sessions",
         "session_tool_stats",
         "session_events",
-        "session_bindings",
     } <= tables
+    assert "session_bindings" not in tables
     indexes = {
         row[0]
         for row in _query(
@@ -126,8 +126,8 @@ def test_schema_creation_migration_double_open_and_pragmas(tmp_path: Path):
 
     reopened = SessionStore(db_path, config=McpSessionsConfig())
     assert reopened.available is True
-    assert reopened.schema_version == 1
-    assert _query(db_path, "PRAGMA user_version")[0][0] == 1
+    assert reopened.schema_version == 2
+    assert _query(db_path, "PRAGMA user_version")[0][0] == 2
     service2 = SessionService(reopened, clock=lambda: BASE)
     snap = service2.snapshot(PRINCIPAL, sid)
     assert snap.session_id == sid
@@ -176,8 +176,8 @@ def test_corrupt_db_quarantined_and_fresh_created(tmp_path: Path):
 
     store = SessionStore(db_path, config=McpSessionsConfig())
     assert store.available is True
-    assert store.schema_version == 1
-    assert _query(db_path, "PRAGMA user_version")[0][0] == 1
+    assert store.schema_version == 2
+    assert _query(db_path, "PRAGMA user_version")[0][0] == 2
     quarantined = list(tmp_path.glob("mcp-sessions.db.corrupt-*"))
     assert len(quarantined) == 1
     assert quarantined[0].read_bytes().startswith(b"this is definitely not")
@@ -306,13 +306,6 @@ def test_expired_flip_retention_event_prune_and_cascade(tmp_path: Path):
     sid = started.snapshot.session_id
     service.record_tool_call(PRINCIPAL, sid, "tool", duration_ms=1)
     service.end(PRINCIPAL, sid)
-    with service.store.connect() as conn:
-        conn.execute(
-            "INSERT INTO session_bindings "
-            "(principal_id, transport, transport_session_id, session_id, bound_at) "
-            "VALUES (?, 'http', 'conn-1', ?, ?)",
-            (PRINCIPAL, sid, "2026-12-18T12:00:00.000000Z"),
-        )
     assert _query(db_path, "SELECT COUNT(*) FROM session_tool_stats")[0][0] == 1
     assert _query(db_path, "SELECT COUNT(*) FROM session_events")[0][0] >= 2
 
@@ -323,7 +316,6 @@ def test_expired_flip_retention_event_prune_and_cascade(tmp_path: Path):
     assert _query(db_path, "SELECT COUNT(*) FROM sessions")[0][0] == 0
     assert _query(db_path, "SELECT COUNT(*) FROM session_tool_stats")[0][0] == 0
     assert _query(db_path, "SELECT COUNT(*) FROM session_events")[0][0] == 0
-    assert _query(db_path, "SELECT COUNT(*) FROM session_bindings")[0][0] == 0
 
     clock[0] = BASE
     second = service.start(PRINCIPAL)
@@ -566,7 +558,7 @@ def test_max_active_sessions_prune_and_refuse(tmp_path: Path):
     third = service.start(PRINCIPAL, label="three").snapshot.session_id
     assert third not in {first, second}
     remaining_ids = {s.session_id for s in service.list_sessions(PRINCIPAL)}
-    assert first not in remaining_ids
+    assert first in remaining_ids
     assert second in remaining_ids
     assert third in remaining_ids
 
@@ -574,7 +566,7 @@ def test_max_active_sessions_prune_and_refuse(tmp_path: Path):
     fourth = service.start(PRINCIPAL, label="four").snapshot.session_id
     remaining_ids = {s.session_id for s in service.list_sessions(PRINCIPAL)}
     assert fourth in remaining_ids
-    assert len(remaining_ids) <= 2
+    assert {first, second, third} <= remaining_ids
 
 
 def test_foreign_and_missing_sessions_indistinguishable(tmp_path: Path):

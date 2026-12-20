@@ -64,7 +64,7 @@ GROUP_KEYS = (
 _KEY_TOP_VALUE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "value": {"description": "Flattened metadata value."},
+        "value": {"description": "Whole metadata value per record (lists counted as one value)."},
         "count": {"type": "integer"},
     },
     "required": ["value", "count"],
@@ -104,7 +104,10 @@ _KEY_ENTRY_SCHEMA: dict[str, Any] = {
         },
         "count": {"type": "integer"},
         "coverage_pct": {"type": "number"},
-        "distinct_count": {"type": "integer"},
+        "distinct_count": {
+            "type": "integer",
+            "description": "Distinct whole values across records (one value per record).",
+        },
         "top_values": {"type": "array", "items": _KEY_TOP_VALUE_SCHEMA},
         "samples": {"type": "array", "items": _KEY_SAMPLE_SCHEMA},
     },
@@ -190,7 +193,7 @@ SCHEMA: dict[str, Any] = {
                     "type": "array",
                     "items": _META_SECTION_SCHEMA,
                 },
-                "staleness_banner": {"type": "string"},
+                "catalog_pagination": PAGINATION_SCHEMA,
             },
             "required": ["repo", "resolved_via", "artifact_generation"],
             "additionalProperties": True,
@@ -220,12 +223,6 @@ def _json_identity(value: Any) -> str:
 
 
 
-
-
-def _flatten_value(value: Any) -> tuple[Any, ...]:
-    if isinstance(value, list):
-        return tuple(value)
-    return (value,)
 
 
 def _group_value(group_key: str, record: dict[str, Any]) -> str:
@@ -590,10 +587,9 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
                 stats = _ensure_key(key)
                 stats["count"] += 1
                 stats["types"].add(value_type_of(value))
-                for element in _flatten_value(value):
-                    identity = _json_identity(element)
-                    stats["top"][identity] = stats["top"].get(identity, 0) + 1
-                    stats["representative"].setdefault(identity, element)
+                identity = _json_identity(value)
+                stats["top"][identity] = stats["top"].get(identity, 0) + 1
+                stats["representative"].setdefault(identity, value)
                 if samples > 0 and len(stats["samples"]) < samples:
                     stats["samples"].append(
                         {
@@ -663,16 +659,17 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             "rows_scanned": rows_scanned,
         }
 
+        catalog_total = len(all_catalog_entries)
+        catalog_page = all_catalog_entries[offset : offset + limit]
+        catalog_pagination = pagination_block(
+            limit=limit,
+            offset=offset,
+            total=catalog_total,
+            returned=len(catalog_page),
+        )
         if group_keys is None:
-            catalog_total = len(all_catalog_entries)
-            catalog_page = all_catalog_entries[offset : offset + limit]
             structured["key_catalog"] = catalog_page
-            meta["pagination"] = pagination_block(
-                limit=limit,
-                offset=offset,
-                total=catalog_total,
-                returned=len(catalog_page),
-            )
+            meta["pagination"] = catalog_pagination
         elif len(group_keys) == 1:
             group_key = group_keys[0]
             section = _build_section(
@@ -690,7 +687,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
                 total=section["distinct_groups"],
                 returned=len(section["groups"]),
             )
-            structured["key_catalog"] = all_catalog_entries
+            structured["key_catalog"] = catalog_page
             structured["group_by"] = group_key
             structured["total_matched"] = section["total_matched"]
             structured["groups"] = section["groups"]
@@ -698,6 +695,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             structured["truncated"] = section["truncated"]
             meta["group_by"] = group_key
             meta["pagination"] = pagination
+            meta["catalog_pagination"] = catalog_pagination
         else:
             sections: list[dict[str, Any]] = []
             meta_sections: list[dict[str, Any]] = []
@@ -718,9 +716,10 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
                         "pagination": section["pagination"],
                     }
                 )
-            structured["key_catalog"] = all_catalog_entries
+            structured["key_catalog"] = catalog_page
             structured["sections"] = sections
             meta["group_by"] = group_keys
+            meta["catalog_pagination"] = catalog_pagination
             meta["sections"] = meta_sections
 
         structured["meta"] = meta

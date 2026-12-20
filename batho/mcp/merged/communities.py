@@ -134,14 +134,12 @@ _MEMBER_ENTRY_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "community_id": {"type": "integer"},
-        "member_count": {"type": "integer"},
         "members": {"type": "array", "items": {"type": "string"}},
         "member_total": {"type": "integer"},
         "pagination": PAGINATION_SCHEMA,
     },
     "required": [
         "community_id",
-        "member_count",
         "members",
         "member_total",
         "pagination",
@@ -161,8 +159,6 @@ _META_SCHEMA: dict[str, Any] = {
         "total_live": {"type": "integer"},
         "detail": {"type": "string"},
         "section": {"type": "string"},
-        "hint": {"type": "string"},
-        "staleness_banner": {"type": "string"},
         "response_truncated": {"type": "boolean"},
         "pagination": PAGINATION_SCHEMA,
     },
@@ -584,9 +580,85 @@ def _load_cards(
     return _derive_cards(rows, by_id, root, community_ids), "derived"
 
 
+class _CandidateEntity:
+    __slots__ = ("type",)
+
+    def __init__(self, entity_type: str) -> None:
+        self.type = entity_type
+
+
+class _CandidateGraphView:
+    __slots__ = ("entities", "_degrees")
+
+    def __init__(
+        self,
+        entities: dict[str, _CandidateEntity],
+        degrees: dict[str, int],
+    ) -> None:
+        self.entities = entities
+        self._degrees = degrees
+
+    def degree_by_endpoint(self, entity_id: str) -> int:
+        return self._degrees.get(entity_id, 0)
+
+
+def _candidate_graph_view(
+    reader: Any,
+    rows: list[dict[str, Any]],
+) -> Any:
+    if reader is None:
+        return None
+    member_ids: set[str] = set()
+    for row in rows:
+        for member in row.get("member_entity_ids") or []:
+            if member is not None:
+                member_ids.add(str(member))
+    entities: dict[str, _CandidateEntity] = {}
+    degrees: dict[str, int] = {}
+    try:
+        agent_table = safe_table(reader, "agent_views")
+        if (
+            agent_table.num_rows > 0
+            and {"entity_id", "entity_type"} <= set(agent_table.schema.names)
+        ):
+            ids = agent_table.column("entity_id")
+            types = agent_table.column("entity_type").to_pylist()
+            ids_list = ids.to_pylist()
+            for eid, etype in zip(ids_list, types):
+                if eid is None:
+                    continue
+                eid_str = str(eid)
+                if member_ids and eid_str not in member_ids:
+                    continue
+                entities[eid_str] = _CandidateEntity(str(etype or ""))
+        rels_table = safe_table(reader, "rels_views")
+        if (
+            rels_table.num_rows > 0
+            and {"source_id", "target_id"} <= set(rels_table.schema.names)
+        ):
+            sources = rels_table.column("source_id").to_pylist()
+            targets = rels_table.column("target_id").to_pylist()
+            for sid, tid in zip(sources, targets):
+                if sid is not None:
+                    key = str(sid)
+                    degrees[key] = degrees.get(key, 0) + 1
+                if tid is not None:
+                    key = str(tid)
+                    degrees[key] = degrees.get(key, 0) + 1
+    except Exception as exc:
+        LOGGER.warning(
+            "communities_candidate_graph_unavailable",
+            error_type=type(exc).__name__,
+        )
+        return None
+    return _CandidateGraphView(entities, degrees)
+
+
 def _derive_candidates(
     rows: list[dict[str, Any]],
     root: Path,
+    *,
+    reader: Any = None,
 ) -> list[dict[str, Any]]:
     try:
         from batho.modules.graph.community_decisions import build_candidates
@@ -605,11 +677,12 @@ def _derive_candidates(
         cfg.get("max_cluster_size", DEFAULT_MAX_CLUSTER_SIZE),
         DEFAULT_MAX_CLUSTER_SIZE,
     )
+    graph = _candidate_graph_view(reader, rows)
     try:
         return list(
             build_candidates(
                 rows,
-                None,
+                graph,
                 min_community_entities=min_entities,
                 max_cluster_size=max_cluster,
             )
@@ -625,11 +698,13 @@ def _derive_candidates(
 def _load_candidates(
     root: Path,
     rows: list[dict[str, Any]],
+    *,
+    reader: Any = None,
 ) -> tuple[list[dict[str, Any]], str]:
     bundle_candidates = _bundle_file(root, "candidates.jsonl")
     if bundle_candidates is not None:
         return bundle_candidates, "bundle"
-    return _derive_candidates(rows, root), "derived"
+    return _derive_candidates(rows, root, reader=reader), "derived"
 
 
 def _detail_row(
@@ -724,12 +799,18 @@ def _render_markdown(
             slice_members = entry.get("members") or []
             lines.append(
                 f"- #{entry['community_id']}: {len(slice_members)} of "
-                f"{entry.get('member_total', entry.get('member_count', 0))} members "
+                f"{entry.get('member_total', 0)} members "
                 f"(offset {entry.get('pagination', {}).get('offset', 0)})"
             )
-            if limit is not None:
-                for member_id in slice_members[:10]:
-                    lines.append(f"  - {member_id}")
+            shown_members = (
+                slice_members if limit is None else slice_members[:10]
+            )
+            for member_id in shown_members:
+                lines.append(f"  - {member_id}")
+            if limit is not None and len(slice_members) > len(shown_members):
+                lines.append(
+                    f"  - … {len(slice_members) - len(shown_members)} more"
+                )
     return "\n".join(lines)
 
 
@@ -1057,7 +1138,9 @@ def register(app: FastMCP, ctx: Any) -> None:
             if citations_truncated:
                 structured["meta"]["citations_truncated"] = True
         elif detail == "candidates":
-            all_candidates, source = _load_candidates(root, rows)
+            all_candidates, source = _load_candidates(
+                root, rows, reader=reader
+            )
             page = all_candidates[offset : offset + limit]
             pagination = _pagination_for(
                 limit=limit,
@@ -1089,7 +1172,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                 "artifact_generation": generation,
                 "candidates": page,
                 "total": len(all_candidates),
-                "candidates_available": True,
+                "candidates_available": source == "bundle",
                 "candidates_source": source,
                 "truncated": bool(pagination["truncated"]),
                 "citations": citations,
@@ -1122,7 +1205,6 @@ def register(app: FastMCP, ctx: Any) -> None:
                 member_entries.append(
                     {
                         "community_id": cid,
-                        "member_count": len(members),
                         "members": slice_members,
                         "member_total": len(members),
                         "pagination": entry_pagination,

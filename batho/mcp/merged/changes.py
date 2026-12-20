@@ -326,7 +326,7 @@ def _select_runs(
     run_id: str | None,
     since: str | None,
     to_run_id: str | None,
-) -> tuple[list[dict[str, Any]], ToolResult | None]:
+) -> tuple[list[dict[str, Any]], ToolResult | None, str | None]:
     recent = _recent_run_ids(runs_raw)
     order_map: dict[str, int] = {}
     for idx, row in enumerate(runs_raw):
@@ -336,18 +336,18 @@ def _select_runs(
 
     if run_id is not None:
         if run_id not in order_map:
-            return [], _unknown_run_error("run_id", run_id, recent)
-        return [runs_raw[order_map[run_id]]], None
+            return [], _unknown_run_error("run_id", run_id, recent), None
+        return [runs_raw[order_map[run_id]]], None, None
 
     if since is not None or to_run_id is not None:
         if since is not None and since not in order_map:
-            return [], _unknown_run_error("since", since, recent)
+            return [], _unknown_run_error("since", since, recent), None
         if to_run_id is not None and to_run_id not in order_map:
-            return [], _unknown_run_error("to_run_id", to_run_id, recent)
+            return [], _unknown_run_error("to_run_id", to_run_id, recent), None
         if not runs_raw:
             param = "since" if since is not None else "to_run_id"
             value = since if since is not None else str(to_run_id)
-            return [], _unknown_run_error(param, value, recent)
+            return [], _unknown_run_error(param, value, recent), None
         start = order_map[since] if since is not None else 0
         end = (
             order_map[to_run_id]
@@ -362,18 +362,22 @@ def _select_runs(
                 ),
                 error_type=CLIENT_ERROR,
                 hint="Pass since/to_run_id in ascending runs order, or omit one bound.",
-            )
-        return runs_raw[start : end + 1], None
+            ), None
+        return runs_raw[start : end + 1], None, None
 
     if not runs_raw:
-        return [], None
+        return [], None, None
     latest = find_latest_patch_run(reader)
     if latest is None:
-        return [], None
+        return [], None, None
     idx = order_map.get(latest)
     if idx is None:
-        return [], None
-    return [runs_raw[idx]], None
+        LOGGER.warning(
+            "changes_latest_patch_run_missing_from_runs",
+            run_uuid=latest,
+        )
+        return [], None, "latest_patch_run_not_in_runs_table"
+    return [runs_raw[idx]], None, None
 
 
 def _load_changelog(
@@ -461,7 +465,7 @@ def _load_communities(reader: Any) -> list[dict[str, Any]] | None:
     table = safe_table(reader, "communities")
     if table.schema.names:
         try:
-            return [
+            rows = [
                 dict(row)
                 for row in table.to_pylist()
                 if isinstance(row, dict)
@@ -472,6 +476,13 @@ def _load_communities(reader: Any) -> list[dict[str, Any]] | None:
                 error_type=type(exc).__name__,
             )
             return None
+        if table.num_rows > 0 and not rows:
+            LOGGER.warning(
+                "changes_communities_empty_payload",
+                table_rows=int(table.num_rows),
+            )
+            return None
+        return rows
     try:
         artifact_dir = Path(reader.artifact_dir)
     except Exception:
@@ -493,11 +504,17 @@ def _load_communities(reader: Any) -> list[dict[str, Any]] | None:
             error_type=type(exc).__name__,
         )
         return None
-    return [
-        dict(row)
-        for row in rows
-        if isinstance(row, dict)
-    ] if isinstance(rows, list) else []
+    if not isinstance(rows, list):
+        LOGGER.warning(
+            "changes_communities_invalid_payload",
+            payload_type=type(rows).__name__,
+        )
+        return None
+    dict_rows = [dict(row) for row in rows if isinstance(row, dict)]
+    if rows and not dict_rows:
+        LOGGER.warning("changes_communities_no_dict_rows")
+        return None
+    return dict_rows
 
 
 def _affected_communities(
@@ -530,6 +547,11 @@ def _affected_communities(
             continue
         members = row.get("member_entity_ids") or []
         if not isinstance(members, (list, tuple, set)):
+            LOGGER.debug(
+                "changes_community_members_invalid",
+                community_id=row.get("community_id"),
+                members_type=type(members).__name__,
+            )
             members = []
         member_ids = {
             str(member)
@@ -840,7 +862,7 @@ def register(app: FastMCP, ctx: Any) -> None:
 
         generation = manifest_gen(reader)
         runs_raw, runs_available = _load_runs(reader)
-        selected_run_rows, select_err = _select_runs(
+        selected_run_rows, select_err, selection_note = _select_runs(
             reader=reader,
             runs_raw=runs_raw,
             run_id=normalized_run_id,
@@ -952,6 +974,8 @@ def register(app: FastMCP, ctx: Any) -> None:
             meta["runs_unavailable"] = True
         if not changelog_available:
             meta["changelog_unavailable"] = True
+        if selection_note is not None:
+            meta["note"] = selection_note
 
         if include_community_impact:
             community_rows = _load_communities(reader)
