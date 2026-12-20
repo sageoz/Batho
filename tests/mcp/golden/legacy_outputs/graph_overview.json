@@ -5,7 +5,7 @@
   "schema": "batho.mcp-legacy-output.v1",
   "structured_content": {
     "meta": {
-      "artifact_generation": 5,
+      "artifact_generation": 6,
       "resolved_via": "explicit",
       "token_budget": 25000,
       "tokens_used": "<TOKENS_USED>",
@@ -14,8 +14,8 @@
     "overview": {
       "communities": [
         {
-          "description": "<ROOT> · key: main, App.run_[f4ca89], App",
-          "entity_count": 5,
+          "description": "<ROOT> \u00b7 key: main, App.run_[f4ca89], App",
+          "entity_count": 6,
           "file_count": 2,
           "file_paths": [
             "<ROOT>/main.py",
@@ -23,18 +23,19 @@
           ],
           "id": 1,
           "level": 1,
-          "name": "Fixture Sample Repo (2)",
+          "name": "Root (2)",
           "parent_id": 0,
           "top_entities": [
             "main",
             "App.run_[f4ca89]",
             "App",
             "helper_[ef2e96]",
-            "App.__init___[f4ca89]"
+            "App.__init___[f4ca89]",
+            "format_output_[40a372]"
           ]
         },
         {
-          "description": "<ROOT> · key: User, Admin, Admin.__init___[fc7ed5]",
+          "description": "<ROOT> \u00b7 key: User, Admin, Admin.__init___[fc7ed5]",
           "entity_count": 5,
           "file_count": 1,
           "file_paths": [
@@ -42,7 +43,7 @@
           ],
           "id": 2,
           "level": 1,
-          "name": "Fixture Sample Repo (3)",
+          "name": "Root (3)",
           "parent_id": 0,
           "top_entities": [
             "User",
@@ -53,7 +54,7 @@
           ]
         },
         {
-          "description": "<ROOT> · key: main, models, utils",
+          "description": "<ROOT> \u00b7 key: main, models, utils",
           "entity_count": 3,
           "file_count": 3,
           "file_paths": [
@@ -63,7 +64,7 @@
           ],
           "id": 3,
           "level": 0,
-          "name": "Fixture Sample Repo (4)",
+          "name": "Root (4)",
           "parent_id": null,
           "top_entities": [
             "main",
@@ -74,7 +75,7 @@
       ],
       "stats": {
         "ambiguous_edge_count": 0,
-        "artifact_generation": 5,
+        "artifact_generation": 6,
         "dangling_edges": 1,
         "duplicate_entity_rows": 0,
         "entity_breakdown": {
@@ -113,7 +114,7 @@
         "relationship_breakdown": {
           "CALLS": 4,
           "CONTAINS": 5,
-          "INHERITS": 2,
+          "INHERITS": 1,
           "READS": 4
         },
         "run_id": "<RUN_ID>",
@@ -124,7 +125,7 @@
         },
         "total_entities": 3612,
         "total_files": 4,
-        "total_relationships": 15,
+        "total_relationships": 14,
         "unresolved_refs": 3
       }
     }

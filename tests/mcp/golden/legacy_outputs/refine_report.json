@@ -6,7 +6,7 @@
   "structured_content": {
     "meta": {
       "artifact_generation": 6,
-      "bundle_hash": "8a4938b522db666b",
+      "bundle_hash": "bb2aee3f10d2a694",
       "enrich_artifacts_available": true,
       "latest_run_uuid": "<RUN_ID>",
       "repo": "sample",
@@ -23,7 +23,7 @@
           "spent_min": 0,
           "usable_min": 40.5
         },
-        "bundle_hash": "8a4938b522db666b",
+        "bundle_hash": "bb2aee3f10d2a694",
         "components": {
           "community": 0.0,
           "hidden": 0.0,

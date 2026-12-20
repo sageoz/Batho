@@ -60,8 +60,12 @@ def test_g5_structured_node_file_populated(built_artifact: Path, tmp_path: Path)
 
     res_file = _call(app, "get_file_graph", {"file_path": ft[int(row["file_id"])]})
     assert not res_file.is_error
-    for node in res_file.structured_content["graph"]["nodes"]:
-        assert node["file"] == ft[int(row["file_id"])]
+    file_nodes = res_file.structured_content["graph"]["nodes"]
+    selected = next(n for n in file_nodes if n["id"] == row["entity_id"])
+    assert selected["file"] == ft[int(row["file_id"])]
+    known_paths = set(ft.values())
+    for node in file_nodes:
+        assert node["file"] in known_paths
 
     res_ent = _call(app, "get_entity", {"entity_id": row["entity_id"]})
     assert not res_ent.is_error

@@ -18,7 +18,7 @@
         "table": "file_tracking"
       },
       {
-        "rows": 15,
+        "rows": 14,
         "table": "rels_views"
       },
       {
@@ -51,24 +51,24 @@
           "rows": 4
         },
         "rels_views": {
-          "rows": 15
+          "rows": 14
         }
       },
-      "note": "latest completed run <RUN_ID> counts match active views (entities=3615, relationships=15, files=4)",
+      "note": "latest completed run <RUN_ID> counts match active views (entities=3615, relationships=14, files=4)",
       "runs_row": {
         "entity_count": 3615,
         "file_count": 4,
-        "rel_count": 15,
+        "rel_count": 14,
         "run_uuid": "<RUN_ID>"
       },
       "status": "ok",
       "views": {
         "agent_views": 3615,
         "file_tracking": 4,
-        "rels_views": 15
+        "rels_views": 14
       }
     },
-    "generation": 5,
+    "generation": 6,
     "metadata_coverage": {
       "coverage_pct": {
         "bsg.category": 0.5,
@@ -160,7 +160,7 @@
       {
         "dangling_edges": {
           "count": 1,
-          "pct": 6.7
+          "pct": 7.1
         },
         "debounce_ms": 2000,
         "default": true,

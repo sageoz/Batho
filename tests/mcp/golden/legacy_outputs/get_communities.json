@@ -4,7 +4,7 @@
   },
   "schema": "batho.mcp-legacy-output.v1",
   "structured_content": {
-    "bundle_hash": "8a4938b522db666b",
+    "bundle_hash": "bb2aee3f10d2a694",
     "candidate_counts": {},
     "candidates_available": false,
     "communities": [
@@ -13,11 +13,11 @@
         "dominant_dirs": [
           "/"
         ],
-        "entity_count": 10,
+        "entity_count": 11,
         "file_count": 3,
-        "label": "Fixture Sample Repo",
+        "label": "Root",
         "level": 0,
-        "member_digest": "7e81d009b5140372",
+        "member_digest": "a1f461afaba3ba31",
         "parent": null
       },
       {
@@ -25,12 +25,12 @@
         "dominant_dirs": [
           "/"
         ],
-        "entity_count": 5,
+        "entity_count": 6,
         "file_count": 2,
-        "label": "Fixture Sample Repo (2)",
+        "label": "Root (2)",
         "level": 1,
-        "member_digest": "90f50d8e78517888",
-        "parent": "Fixture Sample Repo"
+        "member_digest": "ff073f94fd5f987f",
+        "parent": "Root"
       },
       {
         "community_id": 2,
@@ -39,10 +39,10 @@
         ],
         "entity_count": 5,
         "file_count": 1,
-        "label": "Fixture Sample Repo (3)",
+        "label": "Root (3)",
         "level": 1,
         "member_digest": "eb143c6d83741a0c",
-        "parent": "Fixture Sample Repo"
+        "parent": "Root"
       },
       {
         "community_id": 3,
@@ -51,7 +51,7 @@
         ],
         "entity_count": 3,
         "file_count": 3,
-        "label": "Fixture Sample Repo (4)",
+        "label": "Root (4)",
         "level": 0,
         "member_digest": "77d4e58ec255a612",
         "parent": null

@@ -53,7 +53,7 @@
     },
     "file": "main.py",
     "meta": {
-      "artifact_generation": 5,
+      "artifact_generation": 6,
       "limit": 2,
       "offset": 0,
       "resolved_via": "explicit",
@@ -66,7 +66,7 @@
       "truncated": false
     },
     "stats": {
-      "artifact_generation": 5,
+      "artifact_generation": 6,
       "incoming_files": 0,
       "outgoing_files": 2,
       "unresolved_stubs": 0

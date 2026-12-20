@@ -6,7 +6,7 @@
   "schema": "batho.mcp-legacy-output.v1",
   "structured_content": {
     "meta": {
-      "artifact_generation": 5,
+      "artifact_generation": 6,
       "pagination": {
         "limit": 25,
         "next_offset": null,
@@ -94,7 +94,7 @@
         "end_line": 1,
         "file": "__external_symbols__",
         "id": "batho pip python 3.x threading/main_thread().",
-        "name": "threading.main_thread",
+        "name": "python:threading.main_thread",
         "score": 5,
         "start_line": 1,
         "type": "EXTERNAL_SYMBOL"
@@ -103,7 +103,7 @@
         "end_line": 1,
         "file": "__external_symbols__",
         "id": "batho pip python 3.x tkinter/mainloop().",
-        "name": "tkinter.mainloop",
+        "name": "python:tkinter.mainloop",
         "score": 5,
         "start_line": 1,
         "type": "EXTERNAL_SYMBOL"
@@ -112,7 +112,7 @@
         "end_line": 1,
         "file": "__external_symbols__",
         "id": "batho pip python 3.x tracemalloc/DomainFilter().",
-        "name": "tracemalloc.DomainFilter",
+        "name": "python:tracemalloc.DomainFilter",
         "score": 5,
         "start_line": 1,
         "type": "EXTERNAL_SYMBOL"
@@ -121,7 +121,7 @@
         "end_line": 1,
         "file": "__external_symbols__",
         "id": "batho pip python 3.x turtle/mainloop().",
-        "name": "turtle.mainloop",
+        "name": "python:turtle.mainloop",
         "score": 5,
         "start_line": 1,
         "type": "EXTERNAL_SYMBOL"
@@ -130,7 +130,7 @@
         "end_line": 1,
         "file": "__external_symbols__",
         "id": "batho pip python 3.x unittest/main().",
-        "name": "unittest.main",
+        "name": "python:unittest.main",
         "score": 5,
         "start_line": 1,
         "type": "EXTERNAL_SYMBOL"

@@ -41,38 +41,6 @@
           "target_file": "models.py"
         },
         {
-          "confidence": 0.949999988079071,
-          "id": "",
-          "metadata": {
-            "derived": true,
-            "reason": "metadata_hierarchy",
-            "resolution_strategy": "exact_match"
-          },
-          "relation_type": "INHERITS",
-          "resolution": "direct",
-          "roles": 0,
-          "source": "batho local project 0.0.0 models/Admin#",
-          "source_file": "models.py",
-          "target": "batho local project 0.0.0 models/User#",
-          "target_file": "models.py"
-        },
-        {
-          "confidence": 0.949999988079071,
-          "id": "",
-          "metadata": {
-            "derived": true,
-            "reason": "metadata_hierarchy",
-            "resolution_strategy": "exact_match"
-          },
-          "relation_type": "INHERITS",
-          "resolution": "direct",
-          "roles": 0,
-          "source": "batho local project 0.0.0 models/User#",
-          "source_file": "models.py",
-          "target": "batho local project 0.0.0 models/User#",
-          "target_file": "models.py"
-        },
-        {
           "confidence": 1.0,
           "id": "",
           "metadata": {
@@ -82,6 +50,21 @@
           "relation_type": "READS",
           "resolution": "direct",
           "roles": 8,
+          "source": "batho local project 0.0.0 models/Admin#",
+          "source_file": "models.py",
+          "target": "batho local project 0.0.0 models/User#",
+          "target_file": "models.py"
+        },
+        {
+          "confidence": 1.0,
+          "id": "",
+          "metadata": {
+            "derived": true,
+            "reason": "metadata_hierarchy"
+          },
+          "relation_type": "INHERITS",
+          "resolution": "direct",
+          "roles": 0,
           "source": "batho local project 0.0.0 models/Admin#",
           "source_file": "models.py",
           "target": "batho local project 0.0.0 models/User#",
@@ -133,15 +116,15 @@
       ]
     },
     "meta": {
-      "artifact_generation": 5,
+      "artifact_generation": 6,
       "limit": 1,
       "offset": 0,
       "resolved_via": "explicit",
-      "returned_edges": 7,
+      "returned_edges": 6,
       "returned_nodes": 1,
       "token_budget": 25000,
       "tokens_used": "<TOKENS_USED>",
-      "total_edges": 7,
+      "total_edges": 6,
       "total_nodes": 1,
       "truncated": false
     }
