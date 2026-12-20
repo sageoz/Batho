@@ -19,17 +19,18 @@ from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
 from batho.core.schemas import metadata_is_quarantined
+from batho.mcp._support import (
+    artifact_preflight_error,
+    manifest_gen,
+    resolve_repo_for_ctx,
+    result_meta,
+    safe_int,
+    tool_meta,
+    tool_output_schema,
+)
 from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
 from batho.mcp.metadata import parse_metadata
-from batho.mcp.status import _read_table, _table_rows, file_paths_by_id
-from batho.mcp.tools import (
-    _check_artifact_for_repo,
-    _manifest_gen,
-    _resolve_repo,
-    _resolve_repo_target,
-    _tool_meta,
-    _tool_output_schema,
-)
+from batho.mcp.status import read_table_or_none, table_rows, file_paths_by_id
 from batho.modules.agent_layer.residuals import read_residuals
 from batho.orchestrator.plugin_service import plugin_file_state
 from batho.orchestrator.refine_loop import candidate_state, scan_plugin_hashes
@@ -39,9 +40,9 @@ if TYPE_CHECKING:
     from fastmcp import FastMCP
 
     from batho.mcp.merged import MergedToolContext
+    from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
 
-from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir, review_dir
-from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
+from batho.modules.storage.arrow_bundle.paths import review_dir
 
 LOGGER = get_logger(__name__, component="mcp.merged.refine_plan")
 
@@ -253,26 +254,6 @@ _SCHEMA: dict[str, Any] = {
 }
 
 
-def _resolve_repo_for_ctx(
-    repo: str | None,
-    ctx: Any,
-) -> tuple[str, "BathoBundleReader", str]:
-    try:
-        return _resolve_repo(repo, ctx.default_root)
-    except ValueError:
-        registry = getattr(ctx, "registry", None)
-        if registry is None:
-            raise
-        target, resolved_via = _resolve_repo_target(
-            repo, registry, ctx.default_root
-        )
-        entry = registry.get(target)
-        from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
-
-        if entry is not None:
-            return target, BathoBundleReader(entry.artifact_dir), resolved_via
-        artifact_dir = resolve_bundle_dir(target)
-        return target, BathoBundleReader(artifact_dir), resolved_via
 
 
 def _load_json_dict(raw: Any) -> dict[str, Any] | None:
@@ -287,13 +268,6 @@ def _load_json_dict(raw: Any) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
-def _safe_int(value: Any, default: int = 0) -> int:
-    if isinstance(value, bool):
-        return default
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
 
 
 def _load_refinement_cfg(root: Path) -> dict[str, Any]:
@@ -311,9 +285,9 @@ def _load_refinement_cfg(root: Path) -> dict[str, Any]:
             error=str(exc),
         )
         try:
-            from batho.mcp.status import _raw_refinement_config
+            from batho.mcp.status import raw_refinement_config
 
-            return _raw_refinement_config(root)
+            return raw_refinement_config(root)
         except Exception:
             return {}
 
@@ -443,7 +417,7 @@ def _entity_records(
     scope: dict[str, str] | None,
 ) -> tuple[bool, list[dict[str, Any]]]:
     try:
-        table, error = _read_table(reader, "agent_views")
+        table, error = read_table_or_none(reader, "agent_views")
     except Exception as exc:
         LOGGER.debug(
             "refine_plan_agent_views_unavailable",
@@ -458,7 +432,7 @@ def _entity_records(
         file_by_id = {}
     records: list[dict[str, Any]] = []
     try:
-        rows = _table_rows(table)
+        rows = table_rows(table)
     except Exception:
         return False, []
     for row in rows:
@@ -639,7 +613,7 @@ def _apply_scope_to_gaps(
         gap
         for gap in gaps
         if str(gap.get("gap") or "") not in KNOWN_GAP_KINDS
-        or _safe_int(gap.get("count"), 0) > 0
+        or safe_int(gap.get("count"), 0) > 0
     ]
 
 
@@ -730,7 +704,7 @@ def _apply_feasibility(
 ) -> None:
     for gap in gaps:
         kind = str(gap.get("gap") or "")
-        count = _safe_int(gap.get("count"), 0)
+        count = safe_int(gap.get("count"), 0)
         if kind == "unresolved_stub_density":
             gap["feasible"] = False
             gap["feasibility_note"] = _UNRESOLVED_NOTE
@@ -762,23 +736,23 @@ def _community_worklist(
     scope: dict[str, str] | None,
     community_limit: int,
 ) -> dict[str, Any]:
-    table, error = _read_table(reader, "communities")
+    table, error = read_table_or_none(reader, "communities")
     if table is None or error is not None:
         raw_rows: list[dict[str, Any]] = []
     else:
         try:
-            raw_rows = [row for row in _table_rows(table) if isinstance(row, dict)]
+            raw_rows = [row for row in table_rows(table) if isinstance(row, dict)]
         except Exception:
             raw_rows = []
     live_rows = [row for row in raw_rows if row.get("absorbed_into") is None]
     live_rows.sort(
         key=lambda row: (
-            -_safe_int(row.get("entity_count"), 0),
-            _safe_int(row.get("community_id"), 0),
+            -safe_int(row.get("entity_count"), 0),
+            safe_int(row.get("community_id"), 0),
         )
     )
     by_id = {
-        _safe_int(row.get("community_id"), -1): row
+        safe_int(row.get("community_id"), -1): row
         for row in live_rows
         if row.get("community_id") is not None
     }
@@ -788,7 +762,7 @@ def _community_worklist(
         parent_id = row.get("parent_id")
         if parent_id is None:
             return None
-        parent = by_id.get(_safe_int(parent_id, -1))
+        parent = by_id.get(safe_int(parent_id, -1))
         label = (parent or {}).get("heuristic_label") or (parent or {}).get(
             "llm_label"
         )
@@ -817,7 +791,7 @@ def _community_worklist(
             ]
             if not any(_scope_matches(file_path, scope) for file_path in file_paths):
                 continue
-        cid = _safe_int(row.get("community_id"), -1)
+        cid = safe_int(row.get("community_id"), -1)
         rows.append(
             {
                 "community_id": cid,
@@ -826,8 +800,8 @@ def _community_worklist(
                 or row.get("name"),
                 "level": row.get("level"),
                 "parent": _parent_label(row),
-                "entity_count": _safe_int(row.get("entity_count"), 0),
-                "file_count": _safe_int(row.get("file_count"), 0),
+                "entity_count": safe_int(row.get("entity_count"), 0),
+                "file_count": safe_int(row.get("file_count"), 0),
                 "dominant_dirs": _dominant_dirs(row),
                 "member_digest": compute_member_digest(
                     list(row.get("member_entity_ids") or [])
@@ -851,11 +825,11 @@ def _community_worklist(
             referenced: list[int] = []
             if isinstance(candidate.get("community_ids"), list):
                 referenced.extend(
-                    _safe_int(cid, -1) for cid in candidate["community_ids"]
+                    safe_int(cid, -1) for cid in candidate["community_ids"]
                 )
             for key in ("community_id", "a", "b"):
                 if candidate.get(key) is not None:
-                    referenced.append(_safe_int(candidate[key], -1))
+                    referenced.append(safe_int(candidate[key], -1))
             if not referenced or any(cid in kept_ids for cid in referenced):
                 filtered.append(candidate)
         candidates = filtered
@@ -897,10 +871,10 @@ def _derive_candidates(
         if hasattr(cfg, "model_dump"):
             cfg = cfg.model_dump()
         if isinstance(cfg, dict):
-            min_entities = _safe_int(
+            min_entities = safe_int(
                 cfg.get("min_community_entities", min_entities), min_entities
             )
-            max_cluster = _safe_int(
+            max_cluster = safe_int(
                 cfg.get("max_cluster_size", max_cluster), max_cluster
             )
     except Exception:
@@ -1127,8 +1101,8 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
 
     @app.tool(
         title="Batho Refine Plan",
-        output_schema=_tool_output_schema(_SCHEMA),
-        meta=_tool_meta("refinement", True),
+        output_schema=tool_output_schema(_SCHEMA),
+        meta=tool_meta("refinement", True),
         annotations=ToolAnnotations(
             readOnlyHint=True,
             openWorldHint=False,
@@ -1243,7 +1217,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
             )
 
         try:
-            repo_name, reader, resolved_via = _resolve_repo_for_ctx(repo, ctx)
+            repo_name, reader, resolved_via = resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
             return err(
                 str(exc),
@@ -1252,14 +1226,9 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
             )
         registry = getattr(ctx, "registry", None)
         entry = registry.get(repo_name) if registry else None
-        if entry is not None:
-            artifact_err = _check_artifact_for_repo(entry)
-            if artifact_err:
-                return err(
-                    artifact_err,
-                    error_type=EXTERNAL_ERROR,
-                    hint="Run 'batho build' first to create the artifact.",
-                )
+        artifact_err = artifact_preflight_error(repo_name, entry)
+        if artifact_err is not None:
+            return artifact_err
         root = (
             Path(entry.path).resolve()
             if entry is not None
@@ -1309,7 +1278,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
                 hint="Run 'batho build' first.",
             )
 
-        artifact_generation = _safe_int(_manifest_gen(reader), 0)
+        artifact_generation = safe_int(manifest_gen(reader), 0)
         refinement_cfg = _load_refinement_cfg(root)
         try:
             min_delta = float(
@@ -1382,7 +1351,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
             stall_cfg = stall_cfg.model_dump()
         if not isinstance(stall_cfg, dict):
             stall_cfg = {}
-        stall_threshold = _safe_int(
+        stall_threshold = safe_int(
             stall_cfg.get("drift_k", DEFAULT_STALL_THRESHOLD),
             DEFAULT_STALL_THRESHOLD,
         )
@@ -1531,7 +1500,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
         else:
             totals = profile.get("totals") if isinstance(profile, dict) else None
             total_entities = (
-                _safe_int(totals.get("entities"), 0)
+                safe_int(totals.get("entities"), 0)
                 if isinstance(totals, dict)
                 else 0
             )
@@ -1651,4 +1620,5 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
         return ToolResult(
             content=[TextContent(type="text", text=text)],
             structured_content=structured,
+            meta=result_meta(structured),
         )

@@ -171,7 +171,7 @@ class TestMultiRepoTools:
 
     def test_add_repo_and_list(self, built_artifact: Path, tmp_path: Path):
         from fastmcp import FastMCP
-        from batho.mcp.tools import register_tools, _pool
+        from batho.mcp.tools import register_tools
         from batho.mcp.registry import RepoRegistry
         import batho.mcp.tools as tools_mod
 

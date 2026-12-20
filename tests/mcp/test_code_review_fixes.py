@@ -11,7 +11,7 @@ from batho.modules.storage.arrow_bundle import BathoBundle
 from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
 from batho.mcp.registry import RepoRegistry
 from batho.mcp.server import create_app
-from batho.mcp.tools import _manifest_gen, _resolve_root_path
+from batho.mcp._support import manifest_gen as _manifest_gen, resolve_root_path as _resolve_root_path
 
 
 @pytest.fixture

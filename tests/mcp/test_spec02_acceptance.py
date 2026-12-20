@@ -311,8 +311,8 @@ def test_mtes2_spec01_helper_parity_static_and_runtime() -> None:
             "format_file_connectivity",
         },
         "batho.mcp.status": {
-            "_read_table",
-            "_table_rows",
+            "read_table_or_none",
+            "table_rows",
             "artifact_identity",
             "active_tables",
             "reconcile_counts",

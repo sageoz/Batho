@@ -649,6 +649,7 @@ def build_dual_output(
     max_source_chars: int = DEFAULT_MAX_SOURCE_CHARS,
     projection: NodeProjection | None = None,
     max_edges: int = DEFAULT_MAX_EDGES,
+    tool_name: str = "graph_query",
 ) -> tuple[str, dict]:
     if response_format == "detailed":
         markdown = format_detailed(
@@ -671,7 +672,7 @@ def build_dual_output(
     if was_truncated:
         est_tokens = estimate_tokens(truncated_md)
         truncated_md += f"\n\n---\nTruncated to fit {max_tokens} token budget. "
-        truncated_md += f"More: graph_query(offset={offset + limit}, limit={limit})"
+        truncated_md += f"More: {tool_name}(offset={offset + limit}, limit={limit})"
 
     storage_groups: dict[str, list[dict]] = {}
     if include_source and storage_rows:

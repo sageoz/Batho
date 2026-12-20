@@ -275,12 +275,12 @@ async def test_tool_exception_recorded_as_error_and_result_unchanged(
     )
     sid = started.structured_content["session"]["session_id"]
 
-    import batho.mcp.tools as tools_mod
+    from batho.mcp._support import McpAppContext
 
     def explode(*args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("SECRET-INTERNAL-EXCEPTION")
 
-    monkeypatch.setattr(tools_mod, "_resolve_repo", explode)
+    monkeypatch.setattr(McpAppContext, "resolve_repo", explode)
     res = await app.call_tool("graph_overview", {})
     assert res.is_error
     assert res.structured_content["error_type"] == "server_error"

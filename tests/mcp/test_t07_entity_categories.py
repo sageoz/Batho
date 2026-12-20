@@ -181,7 +181,7 @@ class TestCategoryExpansionHelper:
     """Unit tests for the _expand_entity_categories helper."""
 
     def test_expand_code_category(self):
-        from batho.mcp.tools import _expand_entity_categories
+        from batho.mcp._support import expand_entity_categories as _expand_entity_categories
         merged, err = _expand_entity_categories(["code"], None)
         assert err is None
         assert merged is not None
@@ -189,7 +189,7 @@ class TestCategoryExpansionHelper:
         assert set(merged) == code_types
 
     def test_expand_multiple_categories(self):
-        from batho.mcp.tools import _expand_entity_categories
+        from batho.mcp._support import expand_entity_categories as _expand_entity_categories
         merged, err = _expand_entity_categories(["code", "markup"], None)
         assert err is None
         code_types = {et.name for et in ENTITY_CATEGORIES[EntityCategory.CODE]}
@@ -197,20 +197,20 @@ class TestCategoryExpansionHelper:
         assert set(merged) == code_types | markup_types
 
     def test_expand_with_entity_types_or(self):
-        from batho.mcp.tools import _expand_entity_categories
+        from batho.mcp._support import expand_entity_categories as _expand_entity_categories
         merged, err = _expand_entity_categories(["code"], ["EXTERNAL_SYMBOL"])
         assert err is None
         code_types = {et.name for et in ENTITY_CATEGORIES[EntityCategory.CODE]}
         assert set(merged) == code_types | {"EXTERNAL_SYMBOL"}
 
     def test_expand_invalid_category(self):
-        from batho.mcp.tools import _expand_entity_categories
+        from batho.mcp._support import expand_entity_categories as _expand_entity_categories
         merged, err = _expand_entity_categories(["invalid"], None)
         assert merged is None
         assert err is not None
 
     def test_expand_none_returns_entity_types(self):
-        from batho.mcp.tools import _expand_entity_categories
+        from batho.mcp._support import expand_entity_categories as _expand_entity_categories
         merged, err = _expand_entity_categories(None, ["FUNCTION", "CLASS"])
         assert err is None
         # 9b1e47c2: values are normalized to uppercase and sorted (matching
@@ -218,7 +218,7 @@ class TestCategoryExpansionHelper:
         assert merged == ["CLASS", "FUNCTION"]
 
     def test_expand_none_both(self):
-        from batho.mcp.tools import _expand_entity_categories
+        from batho.mcp._support import expand_entity_categories as _expand_entity_categories
         merged, err = _expand_entity_categories(None, None)
         assert err is None
         assert merged is None

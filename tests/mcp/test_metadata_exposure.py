@@ -10,7 +10,8 @@ import pytest
 from batho.mcp.graph_builder import build_node_dict
 from batho.mcp.metadata import validate_metadata_keys
 from batho.mcp.server import create_app
-from batho.mcp.tools import _get_reader, _NODE_OUTPUT_SCHEMA, TRACE_PATH_OUTPUT_SCHEMA
+from batho.mcp.tools import TRACE_PATH_OUTPUT_SCHEMA
+from batho.mcp._support import reader_for_root as _get_reader, NODE_OUTPUT_SCHEMA as _NODE_OUTPUT_SCHEMA
 
 
 def _make_app(built_artifact: Path):

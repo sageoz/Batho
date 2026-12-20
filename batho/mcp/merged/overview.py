@@ -15,28 +15,25 @@ from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
 from batho.core.schemas import metadata_is_quarantined
-from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
-from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
+from batho.mcp._support import (
+    artifact_preflight_error,
+    mark_schema,
+    resolve_repo_for_ctx,
+    result_meta,
+    safe_int,
+    tool_meta,
+    tool_output_schema,
+)
 from batho.mcp.graph_builder import estimate_tokens, truncate_to_budget
 from batho.mcp.metadata import parse_metadata
 from batho.mcp.status import (
-    _read_table,
-    _table_rows,
+    read_table_or_none,
+    table_rows,
     artifact_identity,
     metadata_coverage,
     reconcile_counts,
 )
-from batho.mcp.errors import err
-from batho.mcp.tools import (
-    CLIENT_ERROR,
-    EXTERNAL_ERROR,
-    _check_artifact_for_repo,
-    _mark_schema,
-    _resolve_repo,
-    _resolve_repo_target,
-    _tool_meta,
-    _tool_output_schema,
-)
+from batho.mcp.errors import CLIENT_ERROR, err
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="mcp.merged.overview")
@@ -60,7 +57,7 @@ COUNT_KEYS: tuple[str, ...] = (
     "non_stub_entities",
 )
 
-SCHEMA: dict[str, Any] = _mark_schema({
+SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "artifact_generation": {"type": "integer"},
@@ -193,31 +190,8 @@ SCHEMA: dict[str, Any] = _mark_schema({
 })
 
 
-def _resolve_repo_for_ctx(
-    repo: str | None,
-    ctx: Any,
-) -> tuple[str, Any, str]:
-    try:
-        return _resolve_repo(repo, ctx.default_root)
-    except ValueError:
-        registry = getattr(ctx, "registry", None)
-        if registry is None:
-            raise
-        target, resolved_via = _resolve_repo_target(
-            repo, registry, ctx.default_root
-        )
-        entry = registry.get(target)
-        if entry is not None:
-            return target, BathoBundleReader(entry.artifact_dir), resolved_via
-        artifact_dir = resolve_bundle_dir(target)
-        return target, BathoBundleReader(artifact_dir), resolved_via
 
 
-def _safe_int(value: Any, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
 
 
 def _metadata_values(meta: dict[str, Any], key: str) -> list[str]:
@@ -250,7 +224,7 @@ def _community_entry(row: dict[str, Any]) -> dict[str, Any]:
     llm_label = row.get("llm_label")
     heuristic_label = row.get("heuristic_label")
     name = row.get("name")
-    community_id = _safe_int(row.get("community_id"), 0)
+    community_id = safe_int(row.get("community_id"), 0)
     if llm_label:
         label = str(llm_label)
         label_source = str(row.get("label_source") or "llm")
@@ -267,8 +241,8 @@ def _community_entry(row: dict[str, Any]) -> dict[str, Any]:
         "community_id": community_id,
         "label": label,
         "label_source": label_source,
-        "entity_count": _safe_int(row.get("entity_count"), 0),
-        "file_count": _safe_int(row.get("file_count"), 0),
+        "entity_count": safe_int(row.get("entity_count"), 0),
+        "file_count": safe_int(row.get("file_count"), 0),
     }
 
 
@@ -276,8 +250,8 @@ def _top_communities(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     live = [row for row in rows if row.get("absorbed_into") is None]
     live.sort(
         key=lambda row: (
-            -_safe_int(row.get("entity_count"), 0),
-            _safe_int(row.get("community_id"), 0),
+            -safe_int(row.get("entity_count"), 0),
+            safe_int(row.get("community_id"), 0),
         )
     )
     return [_community_entry(row) for row in live[:TOP_COMMUNITIES_LIMIT]]
@@ -303,11 +277,11 @@ def _dangling_edge_count(rels_table: Any) -> int | None:
 
 
 def _enrich_artifacts_available(reader: Any) -> bool:
-    table, error = _read_table(reader, "run_artifacts")
+    table, error = read_table_or_none(reader, "run_artifacts")
     if table is None or error is not None:
         return False
     try:
-        rows = _table_rows(table)
+        rows = table_rows(table)
     except Exception:
         return False
     return any(bool(row.get("enrich_profile_json")) for row in rows)
@@ -381,13 +355,13 @@ def _quality_warnings(
 
     if agent_present:
         coverage = metadata_coverage(reader, root=root)
-        rows_total = _safe_int(coverage.get("rows_total"), 0)
+        rows_total = safe_int(coverage.get("rows_total"), 0)
         if rows_total > 0:
             pcts = coverage.get("coverage_pct") or {}
             gaps = coverage.get("gaps") or {}
             domain_pct = float(pcts.get("bsg.domain", 0.0) or 0.0)
             if domain_pct < 100.0:
-                missing = _safe_int(gaps.get("missing_domain"), 0)
+                missing = safe_int(gaps.get("missing_domain"), 0)
                 _add(
                     "metadata_gap_domain",
                     (
@@ -398,7 +372,7 @@ def _quality_warnings(
                 )
             category_pct = float(pcts.get("bsg.category", 0.0) or 0.0)
             if category_pct < 100.0:
-                missing = _safe_int(gaps.get("missing_category"), 0)
+                missing = safe_int(gaps.get("missing_category"), 0)
                 _add(
                     "metadata_gap_category",
                     (
@@ -525,8 +499,8 @@ def register(app: FastMCP, ctx: Any) -> None:
 
     @app.tool(
         title="Batho Overview",
-        output_schema=_tool_output_schema(SCHEMA),
-        meta=_tool_meta("retrieval", True),
+        output_schema=tool_output_schema(SCHEMA),
+        meta=tool_meta("retrieval", True),
         annotations=ToolAnnotations(
             readOnlyHint=True,
             destructiveHint=False,
@@ -565,7 +539,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             )
 
         try:
-            repo_name, reader, resolved_via = _resolve_repo_for_ctx(repo, ctx)
+            repo_name, reader, resolved_via = resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
             return err(
                 str(exc),
@@ -574,31 +548,19 @@ def register(app: FastMCP, ctx: Any) -> None:
             )
 
         entry = ctx.registry.get(repo_name) if ctx.registry else None
-        if entry is not None:
-            artifact_err = _check_artifact_for_repo(entry)
-            if artifact_err:
-                return err(
-                    artifact_err,
-                    error_type=EXTERNAL_ERROR,
-                    hint="Run 'batho build' first to create the artifact.",
-                )
+        artifact_err = artifact_preflight_error(repo_name, entry)
+        if artifact_err is not None:
+            return artifact_err
         root = str(Path(entry.path).resolve()) if entry is not None else repo_name
-        manifest_path = resolve_bundle_dir(root) / "meta.json"
-        if not manifest_path.exists():
-            return err(
-                f"No Batho artifact found at {manifest_path.parent}.",
-                error_type=EXTERNAL_ERROR,
-                hint="Run 'batho build' first to create the artifact.",
-            )
 
         identity = artifact_identity(reader)
-        generation = _safe_int(identity.get("generation"), 0)
+        generation = safe_int(identity.get("generation"), 0)
 
-        agent_table, agent_err = _read_table(reader, "agent_views")
-        rels_table, _rels_err = _read_table(reader, "rels_views")
-        files_table, _files_err = _read_table(reader, "file_tracking")
-        runs_table, _runs_err = _read_table(reader, "runs")
-        communities_table, _comm_err = _read_table(reader, "communities")
+        agent_table, agent_err = read_table_or_none(reader, "agent_views")
+        rels_table, _rels_err = read_table_or_none(reader, "rels_views")
+        files_table, _files_err = read_table_or_none(reader, "file_tracking")
+        runs_table, _runs_err = read_table_or_none(reader, "runs")
+        communities_table, _comm_err = read_table_or_none(reader, "communities")
         agent_present = agent_table is not None and agent_err is None
 
         counts: dict[str, Any] = {
@@ -618,7 +580,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         covered_domain_entities = 0
 
         if agent_present:
-            rows = _table_rows(agent_table)
+            rows = table_rows(agent_table)
             unresolved_stubs = 0
             quarantined = 0
             for row in rows:
@@ -663,7 +625,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             }
 
         communities_rows = (
-            _table_rows(communities_table) if communities_table is not None else []
+            table_rows(communities_table) if communities_table is not None else []
         )
         top_communities = _top_communities(communities_rows)
 
@@ -717,4 +679,5 @@ def register(app: FastMCP, ctx: Any) -> None:
         return ToolResult(
             content=[TextContent(type="text", text=markdown)],
             structured_content=structured,
+            meta=result_meta(structured),
         )

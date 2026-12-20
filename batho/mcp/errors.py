@@ -36,13 +36,13 @@ def sanitize_error_text(text: str) -> str:
     return cleaned or "An error occurred."
 
 
-def _sanitize_details(value: Any) -> Any:
+def sanitize_error_value(value: Any) -> Any:
     if isinstance(value, str):
         return sanitize_error_text(value)
     if isinstance(value, dict):
-        return {k: _sanitize_details(v) for k, v in value.items()}
+        return {k: sanitize_error_value(v) for k, v in value.items()}
     if isinstance(value, list):
-        return [_sanitize_details(v) for v in value]
+        return [sanitize_error_value(v) for v in value]
     return value
 
 
@@ -78,7 +78,7 @@ def err(
     if hint:
         structured["hint"] = hint
     if details:
-        structured["details"] = _sanitize_details(details)
+        structured["details"] = sanitize_error_value(details)
 
     return ToolResult(
         content=[TextContent(type="text", text=content_text)],

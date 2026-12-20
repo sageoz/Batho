@@ -35,7 +35,7 @@ from pathlib import Path
 
 import pytest
 
-from batho.mcp.tools import _get_reader
+from batho.mcp._support import reader_for_root as _get_reader
 
 
 # ---------------------------------------------------------------------------

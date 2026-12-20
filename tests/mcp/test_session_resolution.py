@@ -19,7 +19,7 @@ from batho.mcp.sessions import (
     reset_session_context,
     set_session_context,
 )
-from batho.mcp.tools import _resolve_repo_target, _resolve_root_path
+from batho.mcp._support import resolve_repo_target as _resolve_repo_target, resolve_root_path as _resolve_root_path
 from batho.orchestrator.build import BuildOptions, run_build
 
 BASE = datetime(2026, 12, 18, 12, 0, 0, tzinfo=timezone.utc)

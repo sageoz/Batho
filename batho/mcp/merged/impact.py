@@ -15,6 +15,31 @@ from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
 from batho.core.schemas import DEPRECATED_RELATIONSHIP_TYPES, INVERSE_TO_FORWARD
+from batho.mcp._support import (
+    PAGINATION_SCHEMA,
+    TRACE_EDGE_PRIORITY,
+    TRACE_TRAVERSABLE_RELATIONS,
+    artifact_preflight_error,
+    candidate_dict,
+    candidate_sort_key,
+    canonicalize_input_path,
+    check_rel_filter_columns,
+    coerce_limits,
+    file_paths_map,
+    load_tracking,
+    manifest_gen,
+    mark_schema,
+    pagination_block,
+    quarantined_entity_ids,
+    resolve_repo_for_ctx,
+    result_meta,
+    safe_table,
+    suffix_matches,
+    tool_meta,
+    tool_output_schema,
+    validate_rel_filters,
+    validate_relation_types,
+)
 from batho.mcp.community_summaries import load_communities
 from batho.mcp.entity_resolution import (
     EndpointResolver,
@@ -26,27 +51,6 @@ from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, SERVER_ERROR, err
 from batho.mcp.graph_builder import normalize_legacy_rel_rows, truncate_to_budget
 from batho.mcp.metadata import parse_metadata
 from batho.mcp.search_ranking import score_hit
-from batho.mcp.tools import (
-    _PAGINATION_SCHEMA,
-    TRACE_EDGE_PRIORITY,
-    TRACE_TRAVERSABLE_RELATIONS,
-    _canonicalize_untrusted_path,
-    _check_artifact_for_repo,
-    _check_rel_filter_columns,
-    _coerce_limits,
-    _file_paths_map,
-    _manifest_gen,
-    _mark_schema,
-    _pagination_block,
-    _quarantined_entity_ids,
-    _resolve_repo,
-    _resolve_repo_target,
-    _tool_meta,
-    _tool_output_schema,
-    _validate_rel_filters,
-)
-from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
-from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
 from batho.utils.logging import get_logger
 from batho.utils.path_sanitizer import PathSecurityError
 
@@ -144,7 +148,7 @@ _SCHEMA_META: dict[str, Any] = {
         "resolved_via": {"type": "string"},
         "artifact_generation": {"type": "integer"},
         "truncated": {"type": "boolean"},
-        "pagination": _PAGINATION_SCHEMA,
+        "pagination": PAGINATION_SCHEMA,
         "communities_unavailable": {"type": "boolean"},
         "content_truncated": {"type": "boolean"},
     },
@@ -158,7 +162,7 @@ _SCHEMA_META: dict[str, Any] = {
     "additionalProperties": True,
 }
 
-SCHEMA: dict[str, Any] = _mark_schema({
+SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "scope": _SCHEMA_SCOPE,
@@ -187,132 +191,18 @@ SCHEMA: dict[str, Any] = _mark_schema({
 IMPACT_OUTPUT_SCHEMA = SCHEMA
 
 
-def _safe_table(reader: Any, logical_name: str) -> pa.Table:
-    try:
-        table = reader.read_table(logical_name)
-    except Exception as exc:
-        LOGGER.warning(
-            "impact_table_read_failed",
-            table=logical_name,
-            error_type=type(exc).__name__,
-        )
-        return pa.table({})
-    if not isinstance(table, pa.Table):
-        return pa.table({})
-    return table
 
 
-def _resolve_repo_for_ctx(
-    repo: str | None,
-    ctx: Any,
-) -> tuple[str, BathoBundleReader, str]:
-    try:
-        return _resolve_repo(repo, ctx.default_root)
-    except ValueError:
-        registry = getattr(ctx, "registry", None)
-        if registry is None:
-            raise
-        target, resolved_via = _resolve_repo_target(
-            repo, registry, ctx.default_root
-        )
-        entry = registry.get(target)
-        if entry is not None:
-            return target, BathoBundleReader(entry.artifact_dir), resolved_via
-        artifact_dir = resolve_bundle_dir(target)
-        return target, BathoBundleReader(artifact_dir), resolved_via
 
 
-def _normalize_tracking_path(path: str | None) -> str:
-    if path is None:
-        return ""
-    normalized = str(path).replace("\\", "/").strip()
-    while normalized.startswith("./"):
-        normalized = normalized[2:]
-    while "//" in normalized:
-        normalized = normalized.replace("//", "/")
-    return normalized
 
 
-def _load_tracking(reader: Any) -> dict[str, dict[str, Any]]:
-    try:
-        raw = reader.get_all_file_tracking()
-    except Exception as exc:
-        LOGGER.warning(
-            "impact_file_tracking_read_failed",
-            error_type=type(exc).__name__,
-        )
-        raw = {}
-    normalized: dict[str, dict[str, Any]] = {}
-    if isinstance(raw, dict):
-        for path, row in raw.items():
-            if not isinstance(row, dict):
-                continue
-            key = _normalize_tracking_path(str(path))
-            if key:
-                normalized.setdefault(key, row)
-    if normalized:
-        return normalized
-    table = _safe_table(reader, "file_tracking")
-    if table.num_rows == 0:
-        return {}
-    try:
-        rows = table.to_pylist()
-    except Exception:
-        return {}
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        key = _normalize_tracking_path(str(row.get("file_path") or ""))
-        if key:
-            normalized[key] = row
-    return normalized
 
 
-def _suffix_matches(target: str, candidates: list[str]) -> list[str]:
-    target_norm = _normalize_tracking_path(target)
-    if not target_norm:
-        return []
-    target_lower = target_norm.lower()
-    target_base = target_lower.rsplit("/", 1)[-1]
-    scored: list[tuple[int, str]] = []
-    for candidate in sorted(set(candidates)):
-        cand_lower = candidate.lower()
-        cand_base = cand_lower.rsplit("/", 1)[-1]
-        if cand_lower == target_lower:
-            score = 4
-        elif cand_lower.endswith("/" + target_lower) or target_lower.endswith(
-            "/" + cand_lower
-        ):
-            score = 3
-        elif cand_base == target_base:
-            score = 2
-        elif cand_lower.endswith(target_lower) or target_lower.endswith(cand_lower):
-            score = 1
-        else:
-            continue
-        scored.append((-score, candidate))
-    scored.sort()
-    return [candidate for _score, candidate in scored[:MAX_SUFFIX_MATCHES]]
 
 
-def _candidate_dict(row: dict[str, Any], file_paths: dict[int, str]) -> dict[str, Any]:
-    return {
-        "entity_id": str(row.get("entity_id") or ""),
-        "entity_type": str(row.get("entity_type") or ""),
-        "file": file_paths.get(row.get("file_id", -1), ""),
-        "start_line": row.get("start_line"),
-        "end_line": row.get("end_line"),
-    }
 
 
-def _candidate_sort_key(candidate: dict[str, Any]) -> tuple[Any, ...]:
-    start_line = candidate.get("start_line")
-    return (
-        str(candidate.get("file") or ""),
-        start_line is None,
-        start_line if start_line is not None else 0,
-        str(candidate.get("entity_id") or ""),
-    )
 
 
 def _rank_nearest(
@@ -416,7 +306,7 @@ def _rank_nearest(
     seen: set[str] = set()
     nearest: list[dict[str, Any]] = []
     for _score, row in scored:
-        candidate = _candidate_dict(row, file_paths)
+        candidate = candidate_dict(row, file_paths)
         if candidate["entity_id"] in seen:
             continue
         seen.add(candidate["entity_id"])
@@ -462,8 +352,8 @@ def _resolve_entity_scope(
         return pool[0], None
     if len(pool) > 1:
         candidates = sorted(
-            (_candidate_dict(row, file_paths) for row in pool),
-            key=_candidate_sort_key,
+            (candidate_dict(row, file_paths) for row in pool),
+            key=candidate_sort_key,
         )[:MAX_CANDIDATES]
         return None, err(
             f"AMBIGUOUS_ENTITY: multiple entities named '{value}' found.",
@@ -543,41 +433,6 @@ def _load_communities(reader: Any) -> list[dict[str, Any]] | None:
     return list(rows) if isinstance(rows, list) else []
 
 
-def _validate_relation_types(
-    relation_types: Any,
-) -> tuple[list[str] | None, ToolResult | None]:
-    if relation_types is None:
-        return None, None
-    if not isinstance(relation_types, (list, tuple)):
-        return None, err(
-            "relation_types must be a list of strings.",
-            error_type=CLIENT_ERROR,
-            hint="Pass relation type names like ['CALLS', 'IMPORTS'].",
-        )
-    if not relation_types:
-        return None, None
-    normalized: list[str] = []
-    for item in relation_types:
-        if not isinstance(item, str) or not item.strip():
-            return None, err(
-                "relation_types must contain only non-empty strings.",
-                error_type=CLIENT_ERROR,
-                hint="Pass relation type names like ['CALLS', 'IMPORTS'].",
-            )
-        upper = item.strip().upper()
-        inverse = INVERSE_TO_FORWARD.get(upper)
-        normalized.append(inverse.name if inverse is not None else upper)
-    requested = sorted(set(normalized))
-    traversable = [rt for rt in requested if rt in TRACE_TRAVERSABLE_RELATIONS]
-    if not traversable:
-        return None, err(
-            f"None of the requested relation_types are traversable structural edges: "
-            f"{requested}. batho_impact only expands structural relations; "
-            "use graph_query(relation_types=...) for annotation/inferred edges.",
-            error_type=CLIENT_ERROR,
-            hint="Drop the non-structural types, or query them via graph_query.",
-        )
-    return traversable, None
 
 
 def _materialize_edges(
@@ -984,8 +839,8 @@ def register(app: FastMCP, ctx: Any) -> None:
 
     @app.tool(
         title="Batho Impact",
-        output_schema=_tool_output_schema(SCHEMA),
-        meta=_tool_meta("retrieval", True),
+        output_schema=tool_output_schema(SCHEMA),
+        meta=tool_meta("retrieval", True),
         annotations=ToolAnnotations(
             readOnlyHint=True,
             openWorldHint=False,
@@ -1030,7 +885,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             response_format: 'concise' (default) or 'detailed'.
             max_tokens: Token budget for markdown content. Default 25000.
         """
-        limits_obj = _coerce_limits(getattr(ctx, "limits", None))
+        limits_obj = coerce_limits(getattr(ctx, "limits", None))
 
         if not isinstance(scope, dict):
             return err(
@@ -1119,12 +974,12 @@ def register(app: FastMCP, ctx: Any) -> None:
                     error_type=CLIENT_ERROR,
                     hint="Use a value like 0.85 for high-confidence edges, or 0.0 for all edges.",
                 )
-        role_mask, filter_err = _validate_rel_filters(
+        role_mask, filter_err = validate_rel_filters(
             symbol_roles, confidence_threshold, direction
         )
         if filter_err is not None:
             return filter_err
-        relation_filter, rel_err = _validate_relation_types(relation_types)
+        relation_filter, rel_err = validate_relation_types(relation_types, structural_only=True)
         if rel_err is not None:
             return rel_err
         min_conf = (
@@ -1134,7 +989,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         )
 
         try:
-            repo_name, reader, resolved_via = _resolve_repo_for_ctx(repo, ctx)
+            repo_name, reader, resolved_via = resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
             return err(
                 str(exc),
@@ -1142,39 +997,26 @@ def register(app: FastMCP, ctx: Any) -> None:
                 hint="Call list_repos to see available repos.",
             )
         entry = ctx.registry.get(repo_name) if getattr(ctx, "registry", None) else None
-        if entry is not None:
-            artifact_err = _check_artifact_for_repo(entry)
-            if artifact_err:
-                return err(
-                    artifact_err,
-                    error_type=EXTERNAL_ERROR,
-                    hint="Run 'batho build' first to create the artifact.",
-                )
-        root = str(Path(entry.path).resolve()) if entry is not None else repo_name
-        manifest_path = resolve_bundle_dir(root) / "meta.json"
-        if not manifest_path.exists():
-            return err(
-                f"No Batho artifact found at {manifest_path.parent}.",
-                error_type=EXTERNAL_ERROR,
-                hint="Run 'batho build' first to create the artifact.",
-            )
-        column_err = _check_rel_filter_columns(reader, role_mask, min_conf)
+        artifact_err = artifact_preflight_error(repo_name, entry)
+        if artifact_err is not None:
+            return artifact_err
+        column_err = check_rel_filter_columns(reader, role_mask, min_conf)
         if column_err is not None:
             return column_err
 
         try:
-            agent_table = _safe_table(reader, "agent_views")
+            agent_table = safe_table(reader, "agent_views")
             if not agent_table.schema.names:
                 return err(
                     "No entity data found in artifact.",
                     error_type=EXTERNAL_ERROR,
                     hint="Run 'batho build' to populate the artifact with entities.",
                 )
-            rels_table = _safe_table(reader, "rels_views")
-            file_paths = _file_paths_map(reader)
-            tracking = _load_tracking(reader)
-            generation = _manifest_gen(reader)
-            quarantined_ids = _quarantined_entity_ids(agent_table)
+            rels_table = safe_table(reader, "rels_views")
+            file_paths = file_paths_map(reader)
+            tracking = load_tracking(reader)
+            generation = manifest_gen(reader)
+            quarantined_ids = quarantined_entity_ids(agent_table)
 
             if kind == "entity":
                 seed_row, seed_err = _resolve_entity_scope(
@@ -1193,7 +1035,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                 }
             else:
                 try:
-                    norm_fp = _canonicalize_untrusted_path(value)
+                    norm_fp = canonicalize_input_path(value)
                     while norm_fp.startswith("./"):
                         norm_fp = norm_fp[2:]
                 except PathSecurityError as exc:
@@ -1218,7 +1060,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                     )
                 file_row = tracking.get(norm_fp)
                 if file_row is None:
-                    matches = _suffix_matches(norm_fp, list(tracking.keys()))
+                    matches = suffix_matches(norm_fp, list(tracking.keys()))
                     return err(
                         f"FILE_NOT_FOUND: no tracked file '{norm_fp}'.",
                         error_type=CLIENT_ERROR,
@@ -1241,7 +1083,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                             "code": "FILE_NOT_FOUND",
                             "error_code": "FILE_NOT_FOUND",
                             "file_path": norm_fp,
-                            "matches": _suffix_matches(norm_fp, list(tracking.keys())),
+                            "matches": suffix_matches(norm_fp, list(tracking.keys())),
                         },
                     )
                 try:
@@ -1377,7 +1219,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             total_affected = len(affected_records)
             truncated = total_affected > limit
             returned_records = affected_records[:limit]
-            pagination = _pagination_block(
+            pagination = pagination_block(
                 limit=limit,
                 offset=0,
                 total=total_affected,
@@ -1514,11 +1356,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             return ToolResult(
                 content=[TextContent(type="text", text=markdown)],
                 structured_content=structured,
-                meta={
-                    "repo": repo_name,
-                    "resolved_via": resolved_via,
-                    "artifact_generation": generation,
-                },
+                meta=result_meta(structured),
             )
         except Exception as exc:
             LOGGER.warning(

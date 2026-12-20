@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import difflib
 import re
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pyarrow as pa
@@ -16,22 +15,24 @@ import pyarrow.compute as pc
 from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
-from batho.mcp.community_summaries import load_communities
-from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
-from batho.mcp.graph_builder import build_node_dict
-from batho.mcp.search_ranking import score_hit
-from batho.mcp.tools import (
-    _check_artifact_for_repo,
-    _file_paths_map,
-    _manifest_gen,
-    _mark_schema,
-    _resolve_repo,
-    _resolve_repo_target,
-    _tool_meta,
-    _tool_output_schema,
+from batho.mcp._support import (
+    REPO_META_SCHEMA,
+    artifact_preflight_error,
+    file_paths_map,
+    manifest_gen,
+    mark_schema,
+    normalize_file_path,
+    resolve_repo_for_ctx,
+    result_meta,
+    safe_table,
+    tool_meta,
+    tool_output_schema,
 )
-from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
-from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
+from batho.mcp.community_summaries import load_communities
+from batho.mcp.errors import CLIENT_ERROR, err
+from batho.mcp.graph_builder import build_node_dict
+from batho.mcp.status import table_rows
+from batho.mcp.search_ranking import score_hit
 from batho.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -104,18 +105,8 @@ _COMMUNITY_RESULT_SCHEMA: dict[str, Any] = {
     "additionalProperties": True,
 }
 
-_META_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "repo": {"type": "string"},
-        "resolved_via": {"type": "string"},
-        "artifact_generation": {"type": "integer"},
-    },
-    "required": ["repo", "resolved_via", "artifact_generation"],
-    "additionalProperties": True,
-}
 
-SCHEMA: dict[str, Any] = _mark_schema(
+SCHEMA: dict[str, Any] = mark_schema(
     {
         "type": "object",
         "properties": {
@@ -129,7 +120,7 @@ SCHEMA: dict[str, Any] = _mark_schema(
                 "items": _COMMUNITY_RESULT_SCHEMA,
             },
             "errors": {"type": "array", "items": {"type": "string"}},
-            "meta": _META_SCHEMA,
+            "meta": REPO_META_SCHEMA,
         },
         "required": [
             "artifact_generation",
@@ -143,61 +134,12 @@ SCHEMA: dict[str, Any] = _mark_schema(
 )
 
 
-def _safe_table(reader: Any, logical_name: str) -> pa.Table:
-    try:
-        table = reader.read_table(logical_name)
-    except Exception as exc:
-        LOGGER.warning(
-            "verify_table_read_failed",
-            table=logical_name,
-            error_type=type(exc).__name__,
-        )
-        return pa.table({})
-    if not isinstance(table, pa.Table):
-        return pa.table({})
-    return table
 
 
-def _table_rows(table: pa.Table) -> list[dict[str, Any]]:
-    if table.num_rows == 0:
-        return []
-    try:
-        return [row for row in table.to_pylist() if isinstance(row, dict)]
-    except Exception as exc:
-        LOGGER.warning(
-            "verify_table_rows_failed",
-            error_type=type(exc).__name__,
-        )
-        return []
 
 
-def _resolve_repo_for_ctx(
-    repo: str | None,
-    ctx: Any,
-) -> tuple[str, BathoBundleReader, str]:
-    try:
-        return _resolve_repo(repo, ctx.default_root)
-    except ValueError:
-        registry = getattr(ctx, "registry", None)
-        if registry is None:
-            raise
-        target, resolved_via = _resolve_repo_target(
-            repo, registry, ctx.default_root
-        )
-        entry = registry.get(target)
-        if entry is not None:
-            return target, BathoBundleReader(entry.artifact_dir), resolved_via
-        artifact_dir = resolve_bundle_dir(target)
-        return target, BathoBundleReader(artifact_dir), resolved_via
 
 
-def _normalize_file_path(path: Any) -> str:
-    normalized = str(path or "").replace("\\", "/").strip()
-    while normalized.startswith("./"):
-        normalized = normalized[2:]
-    while "//" in normalized:
-        normalized = normalized.replace("//", "/")
-    return normalized
 
 
 def _is_unresolved_row(row: dict[str, Any]) -> bool:
@@ -451,7 +393,7 @@ def _validate_entities(
                     f"entities[{index}].file must be a non-empty string.",
                     {"code": "MALFORMED_ENTRY", "index": index, "field": "file"},
                 )
-            file_scope = _normalize_file_path(raw_file)
+            file_scope = normalize_file_path(raw_file)
 
         for field_name, value in (
             ("start_line", start_line),
@@ -554,7 +496,7 @@ def _verify_entity(
             matches = [
                 candidate
                 for candidate in matches
-                if _normalize_file_path(
+                if normalize_file_path(
                     file_paths.get(candidate.get("file_id", -1), "")
                 )
                 == file_scope
@@ -606,8 +548,8 @@ def _verify_entity(
 
 
 def _load_community_rows(reader: Any) -> list[dict[str, Any]]:
-    table = _safe_table(reader, "communities")
-    rows = _table_rows(table)
+    table = safe_table(reader, "communities")
+    rows = table_rows(table)
     if not rows:
         try:
             rows = [
@@ -705,8 +647,8 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
 
     @app.tool(
         title="Batho Verify",
-        output_schema=_tool_output_schema(SCHEMA),
-        meta=_tool_meta("refinement", True),
+        output_schema=tool_output_schema(SCHEMA),
+        meta=tool_meta("refinement", True),
         annotations=ToolAnnotations(
             readOnlyHint=True,
             openWorldHint=False,
@@ -773,7 +715,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             )
 
         try:
-            repo_name, reader, resolved_via = _resolve_repo_for_ctx(repo, ctx)
+            repo_name, reader, resolved_via = resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
             return err(
                 str(exc),
@@ -783,29 +725,12 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
 
         registry = getattr(ctx, "registry", None)
         entry = registry.get(repo_name) if registry else None
-        if entry is not None:
-            artifact_err = _check_artifact_for_repo(entry)
-            if artifact_err:
-                return err(
-                    artifact_err,
-                    error_type=EXTERNAL_ERROR,
-                    hint="Run 'batho build' first to create the artifact.",
-                )
-        root_path = (
-            str(Path(entry.path).resolve())
-            if entry is not None
-            else str(Path(repo_name).resolve())
-        )
-        manifest_path = resolve_bundle_dir(root_path) / "meta.json"
-        if entry is None and not manifest_path.exists():
-            return err(
-                f"No Batho artifact found at {manifest_path.parent}.",
-                error_type=EXTERNAL_ERROR,
-                hint="Run 'batho build' first to create the artifact.",
-            )
+        artifact_err = artifact_preflight_error(repo_name, entry)
+        if artifact_err is not None:
+            return artifact_err
 
         try:
-            generation = int(_manifest_gen(reader))
+            generation = int(manifest_gen(reader))
         except (TypeError, ValueError):
             generation = 0
 
@@ -855,11 +780,12 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             return ToolResult(
                 content=[TextContent(type="text", text=markdown)],
                 structured_content=structured,
+                meta=result_meta(structured),
             )
 
-        agent_table = _safe_table(reader, "agent_views")
+        agent_table = safe_table(reader, "agent_views")
         try:
-            file_paths = _file_paths_map(reader)
+            file_paths = file_paths_map(reader)
         except Exception as exc:
             LOGGER.debug(
                 "verify_file_paths_unavailable",
@@ -867,7 +793,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             )
             file_paths = {}
 
-        rows = _table_rows(agent_table)
+        rows = table_rows(agent_table)
         rows_by_id: dict[str, dict[str, Any]] = {}
         rows_by_name: dict[str, list[dict[str, Any]]] = {}
         real_rows: list[dict[str, Any]] = []
@@ -958,4 +884,5 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         return ToolResult(
             content=[TextContent(type="text", text=markdown)],
             structured_content=structured,
+            meta=result_meta(structured),
         )

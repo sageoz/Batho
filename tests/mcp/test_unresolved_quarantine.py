@@ -162,7 +162,7 @@ async def test_search_entities_quarantined_suppressed_in_meta(
     await _register(mcp_app, repo_with_artifact)
     monkeypatch.setattr(
         mcp_tools,
-        "_quarantined_entity_ids",
+        "quarantined_entity_ids",
         lambda table: {r["entity_id"] for r in table.to_pylist()},
     )
     res = await mcp_app.call_tool(

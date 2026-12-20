@@ -78,7 +78,7 @@ def test_sanitize_path_rejects_uri_scheme_even_with_allow_absolute():
 
 def test_resolve_root_path_rejects_unregistered_absolute(repo_dir: Path, registry: RepoRegistry):
     """_resolve_root_path must not accept arbitrary absolute paths as `repo`."""
-    from batho.mcp.tools import _resolve_root_path
+    from batho.mcp._support import resolve_root_path as _resolve_root_path
 
     registry.add("my_repo", str(repo_dir))
     with pytest.raises(ValueError, match="not registered"):
@@ -87,7 +87,7 @@ def test_resolve_root_path_rejects_unregistered_absolute(repo_dir: Path, registr
 
 def test_resolve_root_path_rejects_unregistered_relative(repo_dir: Path, registry: RepoRegistry):
     """_resolve_root_path must not accept unregistered relative paths either."""
-    from batho.mcp.tools import _resolve_root_path
+    from batho.mcp._support import resolve_root_path as _resolve_root_path
 
     registry.add("my_repo", str(repo_dir))
     with pytest.raises(ValueError, match="not registered"):
@@ -96,7 +96,7 @@ def test_resolve_root_path_rejects_unregistered_relative(repo_dir: Path, registr
 
 def test_resolve_root_path_resolves_registered_name(repo_dir: Path, registry: RepoRegistry):
     """A registered repo name resolves to its validated path."""
-    from batho.mcp.tools import _resolve_root_path
+    from batho.mcp._support import resolve_root_path as _resolve_root_path
 
     registry.add("my_repo", str(repo_dir))
     resolved = _resolve_root_path("my_repo", None, registry)
@@ -105,7 +105,7 @@ def test_resolve_root_path_resolves_registered_name(repo_dir: Path, registry: Re
 
 def test_resolve_root_path_falls_back_to_default_root(registry: RepoRegistry, tmp_path: Path):
     """With no registry entries, default_root (the --root CLI flag) is used."""
-    from batho.mcp.tools import _resolve_root_path
+    from batho.mcp._support import resolve_root_path as _resolve_root_path
 
     resolved = _resolve_root_path(None, str(tmp_path), registry)
     assert resolved == str(tmp_path.resolve())
@@ -146,10 +146,11 @@ def test_create_app_reuses_passed_registry_instance(tmp_path: Path):
     cfg = tmp_path / "mcp-repos.json"
     reg = RepoRegistry(config_path=cfg)
     app = create_app(registry_path=cfg, registry=reg, disabled_tools=set())
-    # The registry instance is stored on the tools module global pool.
-    import batho.mcp.tools as tools_mod
-    assert tools_mod._pool is not None
-    assert tools_mod._pool._registry is reg
+    # The registry instance is stored on the per-app context pool.
+    from batho.mcp._support import app_context_for
+    ctx = app_context_for(app)
+    assert ctx is not None
+    assert ctx.reader_pool._registry is reg
 
 
 # ---------------------------------------------------------------------------

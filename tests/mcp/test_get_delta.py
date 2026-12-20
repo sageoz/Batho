@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from batho.mcp.tools import _get_reader
+from batho.mcp._support import reader_for_root as _get_reader
 from batho.mcp.delta_reader import read_delta, find_latest_patch_run, format_delta_markdown
 
 

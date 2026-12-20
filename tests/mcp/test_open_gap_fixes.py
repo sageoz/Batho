@@ -14,7 +14,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from batho.mcp.server import create_app
-from batho.mcp.tools import _get_reader
+from batho.mcp._support import reader_for_root as _get_reader
 from batho.orchestrator.load import LoadOptions, run_load
 
 

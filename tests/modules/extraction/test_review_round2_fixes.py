@@ -234,7 +234,7 @@ class TestCSharpBaseList:
         result = run_build(BuildOptions(root=root, force_full=True))
         assert result.success
 
-        from batho.mcp.tools import _get_reader
+        from batho.mcp._support import reader_for_root as _get_reader
         reader = _get_reader(str(root))
         rels = reader._get_table("rels_views").to_pylist()
         inherits = [r for r in rels if r.get("relation_type") == "INHERITS"]
@@ -254,7 +254,7 @@ class TestCSharpBaseList:
         result = run_build(BuildOptions(root=root, force_full=True))
         assert result.success
 
-        from batho.mcp.tools import _get_reader
+        from batho.mcp._support import reader_for_root as _get_reader
         reader = _get_reader(str(root))
         rels = reader._get_table("rels_views").to_pylist()
         implements = [r for r in rels if r.get("relation_type") == "IMPLEMENTS"]

@@ -18,23 +18,23 @@ from fastmcp import FastMCP
 from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
-from batho.mcp.graph_builder import estimate_tokens, truncate_to_budget
-from batho.mcp.errors import err
-from batho.mcp.tools import (
-    CLIENT_ERROR,
-    EXTERNAL_ERROR,
-    _PAGINATION_SCHEMA,
-    _check_artifact_for_repo,
-    _manifest_gen,
-    _pagination_block,
-    _resolve_repo,
-    _resolve_repo_target,
-    _tool_meta,
-    _tool_output_schema,
+from batho.mcp._support import (
+    PAGINATION_SCHEMA,
+    SCHEMA_CITATION,
+    artifact_preflight_error,
+    manifest_gen,
+    pagination_block,
+    resolve_repo_for_ctx,
+    result_meta,
+    safe_int,
+    safe_table,
+    tool_meta,
+    tool_output_schema,
 )
+from batho.mcp.graph_builder import estimate_tokens, truncate_to_budget
+from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
 from batho.modules.graph.community_decisions import compute_member_digest
-from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir, review_dir
-from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
+from batho.modules.storage.arrow_bundle.paths import review_dir
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="mcp.merged.communities")
@@ -137,7 +137,7 @@ _MEMBER_ENTRY_SCHEMA: dict[str, Any] = {
         "member_count": {"type": "integer"},
         "members": {"type": "array", "items": {"type": "string"}},
         "member_total": {"type": "integer"},
-        "pagination": _PAGINATION_SCHEMA,
+        "pagination": PAGINATION_SCHEMA,
     },
     "required": [
         "community_id",
@@ -149,17 +149,8 @@ _MEMBER_ENTRY_SCHEMA: dict[str, Any] = {
     "additionalProperties": True,
 }
 
-_CITATION_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "entity_id": {"type": "string"},
-        "file": {"type": "string"},
-        "start_line": {"type": ["integer", "null"]},
-        "end_line": {"type": ["integer", "null"]},
-    },
-    "required": ["entity_id", "file", "start_line", "end_line"],
-    "additionalProperties": True,
-}
+
+
 
 _META_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -173,11 +164,12 @@ _META_SCHEMA: dict[str, Any] = {
         "hint": {"type": "string"},
         "staleness_banner": {"type": "string"},
         "response_truncated": {"type": "boolean"},
-        "pagination": _PAGINATION_SCHEMA,
+        "pagination": PAGINATION_SCHEMA,
     },
     "required": ["repo", "resolved_via", "artifact_generation", "pagination"],
     "additionalProperties": True,
 }
+
 
 SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -197,7 +189,7 @@ SCHEMA: dict[str, Any] = {
             "type": "array",
             "items": _MEMBER_ENTRY_SCHEMA,
         },
-        "citations": {"type": "array", "items": _CITATION_SCHEMA},
+        "citations": {"type": "array", "items": SCHEMA_CITATION},
         "total": {"type": "integer"},
         "truncated": {"type": "boolean"},
         "bundle_hash": {"type": ["string", "null"]},
@@ -212,46 +204,10 @@ SCHEMA: dict[str, Any] = {
 }
 
 
-def _resolve_repo_for_ctx(
-    repo: str | None,
-    ctx: Any,
-) -> tuple[str, BathoBundleReader, str]:
-    try:
-        return _resolve_repo(repo, ctx.default_root)
-    except ValueError:
-        registry = getattr(ctx, "registry", None)
-        if registry is None:
-            raise
-        target, resolved_via = _resolve_repo_target(
-            repo, registry, ctx.default_root
-        )
-        entry = registry.get(target)
-        if entry is not None:
-            return target, BathoBundleReader(entry.artifact_dir), resolved_via
-        artifact_dir = resolve_bundle_dir(target)
-        return target, BathoBundleReader(artifact_dir), resolved_via
 
 
-def _safe_table(reader: Any, logical_name: str) -> pa.Table:
-    try:
-        table = reader.read_table(logical_name)
-    except Exception as exc:
-        LOGGER.warning(
-            "communities_table_read_failed",
-            table=logical_name,
-            error_type=type(exc).__name__,
-        )
-        return pa.table({})
-    if not isinstance(table, pa.Table):
-        return pa.table({})
-    return table
 
 
-def _safe_int(value: Any, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
 
 
 def _optional_int(value: Any) -> int | None:
@@ -264,14 +220,14 @@ def _optional_int(value: Any) -> int | None:
 
 
 def _community_id(row: dict[str, Any]) -> int:
-    return _safe_int(row.get("community_id"), 0)
+    return safe_int(row.get("community_id"), 0)
 
 
 def _parent_label(row: dict[str, Any], by_id: dict[int, dict[str, Any]]) -> str | None:
     pid = row.get("parent_id")
     if pid is None:
         return None
-    parent = by_id.get(_safe_int(pid))
+    parent = by_id.get(safe_int(pid))
     if not parent:
         return None
     return parent.get("llm_label") or parent.get("heuristic_label")
@@ -316,7 +272,7 @@ def _digest_map(root: Path) -> dict[int, str]:
         digest = card.get("member_digest")
         if cid is None or not isinstance(digest, str) or not digest:
             continue
-        out[_safe_int(cid)] = digest
+        out[safe_int(cid)] = digest
     return out
 
 
@@ -417,7 +373,7 @@ def _file_paths_by_id(reader: Any) -> dict[int, str]:
         out[file_id] = str(file_path).replace("\\", "/")
     if out:
         return out
-    table = _safe_table(reader, "file_tracking")
+    table = safe_table(reader, "file_tracking")
     if table.num_rows == 0 or "file_path" not in table.schema.names:
         return {}
     try:
@@ -444,7 +400,7 @@ def _citations_for_member_ids(
     if not member_ids:
         return [], False
     unique_ids = sorted({str(member_id) for member_id in member_ids if member_id})
-    table = _safe_table(reader, "agent_views")
+    table = safe_table(reader, "agent_views")
     if table.num_rows == 0 or "entity_id" not in table.schema.names:
         return [], False
     try:
@@ -482,9 +438,9 @@ def _citations_for_member_ids(
         key=lambda item: (
             str(item.get("file") or ""),
             item.get("start_line") is None,
-            _safe_int(item.get("start_line"), 0),
+            safe_int(item.get("start_line"), 0),
             item.get("end_line") is None,
-            _safe_int(item.get("end_line"), 0),
+            safe_int(item.get("end_line"), 0),
             str(item.get("entity_id") or ""),
         )
     )
@@ -524,7 +480,7 @@ def _pagination_for(
         and returned == total
     ):
         effective_limit = total
-    return _pagination_block(
+    return pagination_block(
         limit=effective_limit,
         offset=offset,
         total=total,
@@ -588,8 +544,8 @@ def _derive_cards(
                 "heuristic_label": row.get("heuristic_label"),
                 "level": row.get("level"),
                 "parent_label": _parent_label(row, by_id),
-                "entity_count": _safe_int(row.get("entity_count"), 0),
-                "file_count": _safe_int(row.get("file_count"), 0),
+                "entity_count": safe_int(row.get("entity_count"), 0),
+                "file_count": safe_int(row.get("file_count"), 0),
                 "dominant_dirs": _dominant_dirs(row, root, top=6),
                 "file_names": [
                     str(fp).rsplit("/", 1)[-1]
@@ -622,7 +578,7 @@ def _load_cards(
             card
             for card in bundle_cards
             if wanted is None
-            or _safe_int(card.get("community_id"), -1) in wanted
+            or safe_int(card.get("community_id"), -1) in wanted
         ]
         return selected, "bundle"
     return _derive_cards(rows, by_id, root, community_ids), "derived"
@@ -641,11 +597,11 @@ def _derive_candidates(
         )
         return []
     cfg = _community_config(root)
-    min_entities = _safe_int(
+    min_entities = safe_int(
         cfg.get("min_community_entities", DEFAULT_MIN_COMMUNITY_ENTITIES),
         DEFAULT_MIN_COMMUNITY_ENTITIES,
     )
-    max_cluster = _safe_int(
+    max_cluster = safe_int(
         cfg.get("max_cluster_size", DEFAULT_MAX_CLUSTER_SIZE),
         DEFAULT_MAX_CLUSTER_SIZE,
     )
@@ -684,8 +640,8 @@ def _detail_row(
     for field in DETAIL_ROW_FIELDS:
         out[field] = row.get(field)
     out["community_id"] = _community_id(row)
-    out["entity_count"] = _safe_int(row.get("entity_count"), 0)
-    out["file_count"] = _safe_int(row.get("file_count"), 0)
+    out["entity_count"] = safe_int(row.get("entity_count"), 0)
+    out["file_count"] = safe_int(row.get("file_count"), 0)
     out["is_singleton"] = bool(row.get("is_singleton", False))
     out["parent_id"] = _optional_int(row.get("parent_id"))
     out["absorbed_into"] = _optional_int(row.get("absorbed_into"))
@@ -786,8 +742,8 @@ def register(app: FastMCP, ctx: Any) -> None:
 
     @app.tool(
         title="Batho Communities",
-        output_schema=_tool_output_schema(SCHEMA),
-        meta=_tool_meta("refinement", True),
+        output_schema=tool_output_schema(SCHEMA),
+        meta=tool_meta("refinement", True),
         annotations=ToolAnnotations(
             readOnlyHint=True,
             openWorldHint=False,
@@ -898,7 +854,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             )
 
         try:
-            repo_name, reader, resolved_via = _resolve_repo_for_ctx(repo, ctx)
+            repo_name, reader, resolved_via = resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
             return err(
                 str(exc),
@@ -907,17 +863,12 @@ def register(app: FastMCP, ctx: Any) -> None:
             )
 
         entry = registry.get(repo_name) if registry else None
-        if entry is not None:
-            artifact_err = _check_artifact_for_repo(entry)
-            if artifact_err:
-                return err(
-                    artifact_err,
-                    error_type=EXTERNAL_ERROR,
-                    hint="Run 'batho build' first to create the artifact.",
-                )
+        artifact_err = artifact_preflight_error(repo_name, entry)
+        if artifact_err is not None:
+            return artifact_err
         root = Path(entry.path).resolve() if entry is not None else Path(repo_name)
 
-        table = _safe_table(reader, "communities")
+        table = safe_table(reader, "communities")
         if table.num_rows == 0:
             return err(
                 "No communities found in the artifact.",
@@ -932,7 +883,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             rows = [row for row in rows if row.get("absorbed_into") is None]
         rows.sort(
             key=lambda row: (
-                -_safe_int(row.get("entity_count"), 0),
+                -safe_int(row.get("entity_count"), 0),
                 _community_id(row),
             )
         )
@@ -949,7 +900,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                 ),
             )
 
-        generation = _safe_int(_manifest_gen(reader), 0)
+        generation = safe_int(manifest_gen(reader), 0)
         meta_base: dict[str, Any] = {
             "repo": repo_name,
             "resolved_via": resolved_via,
@@ -975,8 +926,8 @@ def register(app: FastMCP, ctx: Any) -> None:
                         "label": label,
                         "level": row.get("level"),
                         "parent": _parent_label(row, by_id),
-                        "entity_count": _safe_int(row.get("entity_count"), 0),
-                        "file_count": _safe_int(row.get("file_count"), 0),
+                        "entity_count": safe_int(row.get("entity_count"), 0),
+                        "file_count": safe_int(row.get("file_count"), 0),
                         "dominant_dirs": _dominant_dirs(row, root),
                         "member_digest": _member_digest(row, bundle_digests),
                     }
@@ -1038,7 +989,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             citations, citations_truncated = _citations_for_member_ids(
                 reader, page_member_ids
             )
-            pagination = _pagination_block(
+            pagination = pagination_block(
                 limit=limit,
                 offset=offset,
                 total=len(matched),
@@ -1059,7 +1010,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             matched_total = len(selected)
             page = selected[offset : offset + limit]
             kept, token_truncated = _tok_guard(page, max_tokens)
-            pagination = _pagination_block(
+            pagination = pagination_block(
                 limit=limit,
                 offset=offset,
                 total=matched_total,
@@ -1071,7 +1022,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                 and offset == 0
                 and len(kept) == matched_total
             ):
-                pagination = _pagination_block(
+                pagination = pagination_block(
                     limit=matched_total,
                     offset=0,
                     total=matched_total,
@@ -1082,7 +1033,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                 _community_id(row): row for row in rows
             }
             for card in kept:
-                raw_row = raw_by_id.get(_safe_int(card.get("community_id"), -1))
+                raw_row = raw_by_id.get(safe_int(card.get("community_id"), -1))
                 if raw_row is not None:
                     page_member_ids.extend(
                         str(m) for m in (raw_row.get("member_entity_ids") or [])
@@ -1121,9 +1072,9 @@ def register(app: FastMCP, ctx: Any) -> None:
                 for key in ("community_id", "a", "b"):
                     value = candidate.get(key)
                     if value is not None:
-                        referenced_ids.add(_safe_int(value, -1))
+                        referenced_ids.add(safe_int(value, -1))
                 for value in candidate.get("community_ids") or []:
-                    referenced_ids.add(_safe_int(value, -1))
+                    referenced_ids.add(safe_int(value, -1))
             page_member_ids = []
             for cid in sorted(referenced_ids):
                 raw_row = raw_by_id.get(cid)
@@ -1159,7 +1110,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                 raw_row = by_id[cid]
                 members = list(raw_row.get("member_entity_ids") or [])
                 slice_members = members[offset : offset + limit]
-                entry_pagination = _pagination_block(
+                entry_pagination = pagination_block(
                     limit=limit,
                     offset=offset,
                     total=len(members),
@@ -1177,7 +1128,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                         "pagination": entry_pagination,
                     }
                 )
-            top_pagination = _pagination_block(
+            top_pagination = pagination_block(
                 limit=len(member_entries),
                 offset=0,
                 total=len(member_entries),
@@ -1213,4 +1164,5 @@ def register(app: FastMCP, ctx: Any) -> None:
         return ToolResult(
             content=[TextContent(type="text", text=markdown)],
             structured_content=structured,
+            meta=result_meta(structured),
         )

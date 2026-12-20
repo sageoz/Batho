@@ -30,6 +30,7 @@ def register_resources(
     session_bindings: Any = None,
     sessions_config: Any = None,
     default_root: str | None = None,
+    app_context: Any = None,
 ) -> None:
     """Register all Batho MCP resources on the FastMCP app."""
 
@@ -108,5 +109,10 @@ def register_resources(
             default_root=default_root,
             sessions_config=sessions_config,
             bindings=session_bindings,
+            reader_pool=(
+                getattr(app_context, "reader_pool", None)
+                if app_context is not None
+                else None
+            ),
         )
         return json.dumps(payload, indent=2, sort_keys=True)

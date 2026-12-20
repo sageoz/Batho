@@ -131,7 +131,7 @@ class TestT09ReadsWrites:
         )
         run_build(BuildOptions(root=root, force_full=True))
 
-        from batho.mcp.tools import _get_reader
+        from batho.mcp._support import reader_for_root as _get_reader
         reader = _get_reader(str(root))
         rels_table = reader._get_table("rels_views")
         if rels_table.num_rows == 0:
@@ -236,7 +236,7 @@ class TestT10IndirectCall:
         )
         run_build(BuildOptions(root=root, force_full=True))
 
-        from batho.mcp.tools import _get_reader
+        from batho.mcp._support import reader_for_root as _get_reader
         reader = _get_reader(str(root))
         rels_table = reader._get_table("rels_views")
         rels = rels_table.to_pylist()
@@ -266,7 +266,7 @@ class TestT10IndirectCall:
         )
         run_build(BuildOptions(root=root, force_full=True))
 
-        from batho.mcp.tools import _get_reader
+        from batho.mcp._support import reader_for_root as _get_reader
         reader = _get_reader(str(root))
         rels_table = reader._get_table("rels_views")
         rels = rels_table.to_pylist()
@@ -295,7 +295,7 @@ class TestT10IndirectCall:
         )
         run_build(BuildOptions(root=root, force_full=True))
 
-        from batho.mcp.tools import _get_reader
+        from batho.mcp._support import reader_for_root as _get_reader
         reader = _get_reader(str(root))
         rels_table = reader._get_table("rels_views")
         rels = rels_table.to_pylist()
@@ -320,7 +320,7 @@ class TestT10IndirectCall:
         )
         run_build(BuildOptions(root=root, force_full=True))
 
-        from batho.mcp.tools import _get_reader
+        from batho.mcp._support import reader_for_root as _get_reader
         reader = _get_reader(str(root))
         rels_table = reader._get_table("rels_views")
         rels = rels_table.to_pylist()
@@ -348,7 +348,7 @@ class TestT10IndirectCall:
         )
         run_build(BuildOptions(root=root, force_full=True))
 
-        from batho.mcp.tools import _get_reader
+        from batho.mcp._support import reader_for_root as _get_reader
         reader = _get_reader(str(root))
         rels_table = reader._get_table("rels_views")
         rels = rels_table.to_pylist()
@@ -374,7 +374,7 @@ class TestT10IndirectCall:
         )
         run_build(BuildOptions(root=root, force_full=True))
 
-        from batho.mcp.tools import _get_reader
+        from batho.mcp._support import reader_for_root as _get_reader
         reader = _get_reader(str(root))
         rels_table = reader._get_table("rels_views")
         rels = rels_table.to_pylist()
@@ -420,7 +420,7 @@ class TestT11DynamicImport:
         )
         run_build(BuildOptions(root=root, force_full=True))
 
-        from batho.mcp.tools import _get_reader
+        from batho.mcp._support import reader_for_root as _get_reader
         reader = _get_reader(str(root))
         rels_table = reader._get_table("rels_views")
         rels = rels_table.to_pylist()
@@ -464,7 +464,7 @@ class TestT12ReExport:
         )
         run_build(BuildOptions(root=root, force_full=True))
 
-        from batho.mcp.tools import _get_reader
+        from batho.mcp._support import reader_for_root as _get_reader
         reader = _get_reader(str(root))
         rels_table = reader._get_table("rels_views")
         rels = rels_table.to_pylist()

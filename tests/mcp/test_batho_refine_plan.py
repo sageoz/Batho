@@ -26,8 +26,8 @@ from batho.modules.agent_layer.residuals import (
 from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
 from batho.orchestrator.build import BuildOptions, run_build
 from batho.orchestrator.refine_loop import candidate_state
-from batho.mcp.status import _read_table, _table_rows
-from batho.mcp.tools import _get_reader
+from batho.mcp.status import read_table_or_none as _read_table, table_rows as _table_rows
+from batho.mcp._support import reader_for_root as _get_reader
 
 _FIXTURE_REPO = Path(__file__).resolve().parents[1] / "fixtures" / "enrich_repo"
 

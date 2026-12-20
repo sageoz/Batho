@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import pyarrow as pa
@@ -11,9 +10,31 @@ from fastmcp import FastMCP
 from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
-from batho.mcp.entity_resolution import is_unresolved, redirect_endpoint
+from batho.mcp._support import (
+    EDGE_OUTPUT_SCHEMA,
+    PAGINATION_SCHEMA,
+    artifact_preflight_error,
+    canonicalize_input_path,
+    check_rel_filter_columns,
+    coerce_limits,
+    collect_relations,
+    expand_entity_categories,
+    file_paths_map,
+    filter_table_by_metadata,
+    manifest_gen,
+    mark_schema,
+    normalize_relation_type_names,
+    pagination_block,
+    quarantined_entity_ids,
+    resolve_repo_for_ctx,
+    result_meta,
+    tool_meta,
+    tool_output_schema,
+    validate_rel_filters,
+)
+from batho.mcp.entity_resolution import get_resolver
 from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
-from batho.mcp.graph_builder import build_dual_output, normalize_legacy_rel_rows
+from batho.mcp.graph_builder import build_dual_output
 from batho.mcp.metadata import (
     MetadataFilterError,
     effective_metadata_options,
@@ -22,25 +43,6 @@ from batho.mcp.metadata import (
     validate_metadata_keys,
 )
 from batho.mcp.search_ranking import rank_hits
-from batho.mcp.tools import (
-    _EDGE_OUTPUT_SCHEMA,
-    _PAGINATION_SCHEMA,
-    _canonicalize_untrusted_path,
-    _check_rel_filter_columns,
-    _coerce_limits,
-    _expand_entity_categories,
-    _file_paths_map,
-    _filter_table_by_metadata,
-    _manifest_gen,
-    _mark_schema,
-    _pagination_block,
-    _quarantined_entity_ids,
-    _resolve_repo,
-    _tool_meta,
-    _tool_output_schema,
-    _validate_rel_filters,
-    get_resolver,
-)
 from batho.utils.logging import get_logger
 from batho.utils.path_sanitizer import PathSecurityError
 
@@ -73,7 +75,7 @@ _QUERY_NODE_OUTPUT_SCHEMA: dict[str, Any] = {
     "additionalProperties": True,
 }
 
-BATHO_QUERY_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema(
+BATHO_QUERY_OUTPUT_SCHEMA: dict[str, Any] = mark_schema(
     {
         "type": "object",
         "properties": {
@@ -86,7 +88,7 @@ BATHO_QUERY_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema(
                     },
                     "edges": {
                         "type": "array",
-                        "items": _EDGE_OUTPUT_SCHEMA,
+                        "items": EDGE_OUTPUT_SCHEMA,
                     },
                 },
                 "required": ["nodes", "edges"],
@@ -110,7 +112,7 @@ BATHO_QUERY_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema(
                     "resolved_via": {"type": "string"},
                     "unresolved_suppressed": {"type": "integer"},
                     "quarantined_suppressed": {"type": "integer"},
-                    "pagination": _PAGINATION_SCHEMA,
+                    "pagination": PAGINATION_SCHEMA,
                     "staleness_banner": {"type": "string"},
                     "response_truncated": {"type": "boolean"},
                 },
@@ -136,159 +138,17 @@ def _row_sort_key(row: dict[str, Any], file_paths: dict[int, str]) -> tuple[Any,
     )
 
 
-def _collect_relations(
-    reader: Any,
-    rows: list[dict[str, Any]],
-    *,
-    fid: int | None,
-    file_path: str | None,
-    role_mask: int | None,
-    confidence_threshold: float | None,
-    relation_types: list[str] | None,
-    relation_direction: str,
-) -> list[dict[str, Any]]:
-    rels_table = reader.read_table("rels_views")
-    if rels_table.num_rows == 0 or not rows:
-        return []
-
-    rels_rows: list[dict[str, Any]] = []
-    entity_ids = {r.get("entity_id", "") for r in rows}
-    file_ids = {r.get("file_id", -1) for r in rows}
-    for file_id in file_ids:
-        artifacts = reader.get_file_artifacts_by_id(file_id)
-        file_rels = artifacts.get("rels_view", []) if artifacts else []
-        if file_rels:
-            rels_rows.extend(file_rels)
-
-    if relation_direction in ("incoming", "both") and entity_ids:
-        eid_array = pa.array(list(entity_ids), type=pa.large_utf8())
-        target_mask = pc.is_in(rels_table.column("target_id"), eid_array)
-        cross_file_rels = rels_table.filter(target_mask).to_pylist()
-        existing_keys = {
-            (
-                r.get("source_id", ""),
-                r.get("target_id", ""),
-                r.get("relation_type", ""),
-            )
-            for r in rels_rows
-        }
-        for rel in cross_file_rels:
-            key = (
-                rel.get("source_id", ""),
-                rel.get("target_id", ""),
-                rel.get("relation_type", ""),
-            )
-            if key not in existing_keys:
-                rels_rows.append(rel)
-                existing_keys.add(key)
-
-        if file_path and fid is not None:
-            resolver = get_resolver(reader)
-            stub_mask = pc.starts_with(rels_table.column("target_id"), "unresolved:")
-            for rel in rels_table.filter(stub_mask).to_pylist():
-                if resolver.file_id_for(rel.get("target_id", "")) != fid:
-                    continue
-                key = (
-                    rel.get("source_id", ""),
-                    rel.get("target_id", ""),
-                    rel.get("relation_type", ""),
-                )
-                if key not in existing_keys:
-                    rels_rows.append(rel)
-                    existing_keys.add(key)
-
-    rels_rows = normalize_legacy_rel_rows(rels_rows)
-
-    display_resolver = get_resolver(reader)
-    display_cache: dict[str, str] = {}
-    for rel in rels_rows:
-        target_id = rel.get("target_id", "")
-        if is_unresolved(target_id):
-            new_target = redirect_endpoint(display_resolver, target_id, display_cache)
-            if new_target != target_id:
-                rel["target_id"] = new_target
-                try:
-                    metadata = json.loads(rel.get("metadata_json") or "{}")
-                except (ValueError, TypeError):
-                    metadata = {}
-                metadata["stub_id"] = target_id
-                rel["metadata_json"] = json.dumps(metadata)
-
-    if relation_types:
-        rels_rows = [
-            rel for rel in rels_rows if rel.get("relation_type") in relation_types
-        ]
-
-    if role_mask is not None:
-        rels_rows = [
-            rel for rel in rels_rows if (rel.get("roles") or 0) & role_mask != 0
-        ]
-
-    if confidence_threshold is not None:
-        rels_rows = [
-            rel
-            for rel in rels_rows
-            if (
-                rel.get("confidence")
-                if rel.get("confidence") is not None
-                else 1.0
-            )
-            >= confidence_threshold
-        ]
-
-    if relation_direction == "outgoing":
-        rels_rows = [rel for rel in rels_rows if rel.get("source_id") in entity_ids]
-    elif relation_direction == "incoming":
-        if file_path and fid is not None:
-            stub_resolver = get_resolver(reader)
-            rels_rows = [
-                rel
-                for rel in rels_rows
-                if rel.get("target_id") in entity_ids
-                or stub_resolver.file_id_for(rel.get("target_id", "")) == fid
-            ]
-        else:
-            rels_rows = [
-                rel for rel in rels_rows if rel.get("target_id") in entity_ids
-            ]
-    else:
-        rels_rows = [
-            rel
-            for rel in rels_rows
-            if rel.get("source_id") in entity_ids
-            or rel.get("target_id") in entity_ids
-        ]
-
-    seen: set[tuple[str, str, str]] = set()
-    deduped: list[dict[str, Any]] = []
-    for rel in rels_rows:
-        key = (
-            rel.get("source_id", ""),
-            rel.get("target_id", ""),
-            rel.get("relation_type", ""),
-        )
-        if key not in seen:
-            seen.add(key)
-            deduped.append(rel)
-    return deduped
 
 
 def _register_batho_query(app: FastMCP, ctx: Any) -> None:
     registry = getattr(ctx, "registry", None)
     default_root = getattr(ctx, "default_root", None)
-    limits = _coerce_limits(getattr(ctx, "limits", None))
-
-    if registry is not None:
-        import batho.mcp.tools as tools_module
-
-        pool = getattr(tools_module, "_pool", None)
-        if pool is None or getattr(pool, "_registry", None) is not registry:
-            tools_module._pool = tools_module._ReaderPool(registry=registry)
+    limits = coerce_limits(getattr(ctx, "limits", None))
 
     @app.tool(
         title="Batho Query",
-        output_schema=_tool_output_schema(BATHO_QUERY_OUTPUT_SCHEMA),
-        meta=_tool_meta("retrieval", True),
+        output_schema=tool_output_schema(BATHO_QUERY_OUTPUT_SCHEMA),
+        meta=tool_meta("retrieval", True),
         annotations=ToolAnnotations(
             readOnlyHint=True,
             destructiveHint=False,
@@ -419,12 +279,12 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
                 ),
             )
 
-        role_mask, validation_err = _validate_rel_filters(
+        role_mask, validation_err = validate_rel_filters(
             symbol_roles, confidence_threshold, relation_direction
         )
         if validation_err is not None:
             return validation_err
-        merged_types, category_err = _expand_entity_categories(
+        merged_types, category_err = expand_entity_categories(
             entity_categories, entity_types
         )
         if category_err is not None:
@@ -432,10 +292,10 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
 
         normalized_relation_types: list[str] | None = None
         if relation_types:
-            normalized_relation_types = [rt.upper() for rt in relation_types]
+            normalized_relation_types = normalize_relation_type_names(relation_types)
 
         try:
-            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
             return err(
                 str(exc),
@@ -444,7 +304,12 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
                 hint="Call list_repos to see available repos.",
             )
 
-        column_err = _check_rel_filter_columns(reader, role_mask, confidence_threshold)
+        entry = registry.get(repo_name) if registry else None
+        artifact_err = artifact_preflight_error(repo_name, entry)
+        if artifact_err is not None:
+            return artifact_err
+
+        column_err = check_rel_filter_columns(reader, role_mask, confidence_threshold)
         if column_err is not None:
             return column_err
 
@@ -462,7 +327,7 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
         norm_file_path: str | None = None
         if file_path:
             try:
-                norm_file_path = _canonicalize_untrusted_path(str(file_path))
+                norm_file_path = canonicalize_input_path(str(file_path))
             except PathSecurityError as exc:
                 return err(
                     f"Invalid file_path: {exc}",
@@ -541,7 +406,7 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
 
         quarantined_suppressed = 0
         if not include_quarantined:
-            quarantined_ids = _quarantined_entity_ids(table)
+            quarantined_ids = quarantined_entity_ids(table)
             quarantined_suppressed = len(quarantined_ids)
             if quarantined_ids:
                 table = table.filter(
@@ -554,11 +419,11 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
                 )
 
         if metadata_filters:
-            table = _filter_table_by_metadata(table, metadata_filters)
+            table = filter_table_by_metadata(table, metadata_filters)
 
         total_nodes = table.num_rows
-        file_paths = _file_paths_map(reader)
-        gen = _manifest_gen(reader)
+        file_paths = file_paths_map(reader)
+        gen = manifest_gen(reader)
 
         if query:
             ranked = rank_hits(table.to_pylist(), query, file_paths)
@@ -570,7 +435,7 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
 
         rels_rows: list[dict[str, Any]] = []
         if include_relations:
-            rels_rows = _collect_relations(
+            rels_rows = collect_relations(
                 reader,
                 rows,
                 fid=fid if norm_file_path is not None else None,
@@ -624,6 +489,7 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
             metadata_keys=eff_metadata_keys,
             max_metadata_value_chars=limits.max_metadata_value_chars,
             projection=projection,
+            tool_name="batho_query",
         )
 
         structured_nodes = structured.get("graph", {}).get("nodes", [])
@@ -631,12 +497,10 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
             if isinstance(node, dict) and "file" in node:
                 node["file"] = file_paths.get(row.get("file_id", -1), "")
 
-        markdown = markdown.replace("More: graph_query(", "More: batho_query(")
-
         meta = structured.setdefault("meta", {})
         meta["repo"] = repo_name
         meta["resolved_via"] = resolved_via
-        meta["pagination"] = _pagination_block(
+        meta["pagination"] = pagination_block(
             limit=limit,
             offset=offset,
             total=total_nodes,
@@ -662,11 +526,7 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
         return ToolResult(
             content=[TextContent(type="text", text=markdown)],
             structured_content=structured,
-            meta={
-                "repo": repo_name,
-                "resolved_via": resolved_via,
-                "artifact_generation": gen,
-            },
+            meta=result_meta(structured),
         )
 
 

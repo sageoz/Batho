@@ -177,7 +177,7 @@ def compat_app(tmp_path: Path, compat_repo: Path) -> Any:
 
 def pick_entity_id(repo: Path) -> str:
     """Pick a deterministic entity id from the fixture artifact."""
-    from batho.mcp.tools import _get_reader
+    from batho.mcp._support import reader_for_root as _get_reader
 
     reader = _get_reader(str(repo))
     table = reader._get_table("agent_views")
@@ -222,7 +222,7 @@ def normalize_output(value: Any, repo: Path) -> Any:
 
     file_id_map: dict[int, str] = {}
     try:
-        from batho.mcp.tools import _get_reader
+        from batho.mcp._support import reader_for_root as _get_reader
         reader = _get_reader(str(repo))
         repo_resolved = str(repo.resolve())
         for fpath, tr in reader.get_all_file_tracking().items():

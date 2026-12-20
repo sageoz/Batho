@@ -44,11 +44,14 @@ from batho.mcp.entity_resolution import (
     redirect_endpoint,
 )
 from batho.mcp.graph_builder import (
-    build_dual_output, build_meta, format_file_connectivity, format_summary,
-    estimate_tokens, truncate_to_budget, normalize_legacy_rel_rows,
-    DEFAULT_MAX_SOURCE_CHARS,
+    build_dual_output,
+    build_meta,
+    format_file_connectivity,
+    format_summary,
+    estimate_tokens,
+    truncate_to_budget,
+    normalize_legacy_rel_rows,
 )
-from batho.core.schemas import metadata_is_quarantined
 from batho.mcp.community_summaries import load_communities, format_communities_for_overview
 from batho.mcp.delta_reader import read_delta, format_delta_markdown, build_delta_structured
 from batho.mcp.search_ranking import rank_hits
@@ -56,11 +59,8 @@ from batho.mcp.metadata import (
     DEFAULT_MAX_METADATA_VALUE_CHARS,
     MetadataFilterError,
     NodeProjection,
-    effective_metadata_options,
     metadata_matches,
     metadata_line_for_row,
-    parse_fields,
-    parse_metadata,
     project_metadata,
     project_node,
     validate_metadata_filters,
@@ -76,26 +76,59 @@ from batho.mcp.status import (
     refinement_status as status_refinement_status,
     server_status as status_server_status,
 )
-from batho.mcp.errors import err, CLIENT_ERROR, EXTERNAL_ERROR, SERVER_ERROR, sanitize_error_text
+from batho.mcp.errors import (
+    err,
+    CLIENT_ERROR,
+    EXTERNAL_ERROR,
+    SERVER_ERROR,
+    sanitize_error_text,
+    sanitize_error_value,
+)
 from batho.mcp.sessions import (
     SessionBindingStore,
     SessionError,
     SessionStoreError,
     compute_args_hash,
-    get_active_session_repo,
     get_session_context,
     normalize_connection_context,
     reset_session_context,
     set_session_context,
 )
 from batho.core.config.models import McpLimitsConfig
-from batho.utils.path_sanitizer import sanitize_path, _canonicalize_untrusted_path, PathSecurityError
+from batho.utils.path_sanitizer import sanitize_path, PathSecurityError
 from batho.core.schemas import (
     DEPRECATED_RELATIONSHIP_TYPES,
-    EntityCategory,
-    ENTITY_CATEGORIES,
     INVERSE_TO_FORWARD,
-    SymbolRole,
+)
+from batho.mcp._support import (
+    EDGE_OUTPUT_SCHEMA,
+    NODE_OUTPUT_SCHEMA,
+    PAGINATION_SCHEMA,
+    TRACE_EDGE_PRIORITY,
+    TRACE_TRAVERSABLE_RELATIONS,
+    McpAppContext,
+    artifact_error_for_resolution,
+    bind_app_context,
+    canonicalize_input_path,
+    collect_relations,
+    check_artifact_for_repo,
+    check_rel_filter_columns,
+    coerce_limits,
+    expand_entity_categories,
+    file_paths_map,
+    filter_table_by_metadata,
+    framework as mcp_framework,
+    invalidate_reader_pool,
+    manifest_gen,
+    normalize_relation_type_names,
+    mark_schema,
+    pagination_block,
+    quarantined_entity_ids,
+    resolve_field_projection,
+    resolve_lifecycle_target,
+    tool_meta,
+    tool_output_schema,
+    validate_rel_filters,
 )
 
 if TYPE_CHECKING:
@@ -106,24 +139,6 @@ import structlog
 LOGGER = structlog.get_logger(__name__)
 
 
-def _filter_table_by_metadata(
-    table: "pa.Table",
-    metadata_filters: list[dict[str, Any]] | None,
-) -> "pa.Table":
-    """Filter an Arrow table by metadata_json predicates (PR-3 helper)."""
-    if not metadata_filters or table.num_rows == 0:
-        return table
-    if "metadata_json" in table.column_names:
-        metas = table.column("metadata_json").to_pylist()
-    else:
-        metas = [None] * table.num_rows
-    mask = pa.array(
-        [metadata_matches(parse_metadata(m), metadata_filters) for m in metas],
-        type=pa.bool_(),
-    )
-    if mask.true_count == table.num_rows:
-        return table
-    return table.filter(mask)
 
 
 def _project_path_entry(entry: dict[str, Any], projection: NodeProjection | None) -> dict[str, Any]:
@@ -149,16 +164,6 @@ def _project_path_entry(entry: dict[str, Any], projection: NodeProjection | None
     return out
 
 
-def _resolve_field_projection(
-    fields: list[str] | None,
-    include_metadata: bool,
-    metadata_keys: list[str] | None,
-) -> tuple[NodeProjection | None, bool, list[str] | None]:
-    """Validate fields + metadata args and resolve effective metadata options."""
-    metadata_keys = validate_metadata_keys(metadata_keys)
-    projection = parse_fields(fields)
-    eff_include, eff_keys = effective_metadata_options(projection, include_metadata, metadata_keys)
-    return projection, eff_include, eff_keys
 
 
 def _json_default(o: Any) -> Any:
@@ -169,7 +174,6 @@ def _json_default(o: Any) -> Any:
     raise TypeError(f"Object of type {type(o).__name__} is not JSON serializable")
 
 
-_VALID_SYMBOL_ROLES = list(SymbolRole.__members__.keys())
 
 _LIST_CAP_PARAMS: tuple[str, ...] = (
     "entity_types",
@@ -211,119 +215,20 @@ _RESPONSE_ARRAY_PRIORITY: tuple[str, ...] = (
 
 _TRUNCATION_MARKER = "response_truncated=true"
 _FRAC_SCALE = 1_000_000
-SCHEMA_MARKER_KEY = "x-batho-schema-version"
-SCHEMA_MARKER_VERSION = 1
 
 
-def _mark_schema(schema: dict[str, Any]) -> dict[str, Any]:
-    """Stamp the Batho schema marker recursively on a JSON Schema object."""
-    schema[SCHEMA_MARKER_KEY] = SCHEMA_MARKER_VERSION
-    properties = schema.get("properties")
-    if isinstance(properties, dict):
-        for sub in properties.values():
-            if isinstance(sub, dict):
-                _mark_schema(sub)
-    items = schema.get("items")
-    if isinstance(items, dict):
-        _mark_schema(items)
-    additional = schema.get("additionalProperties")
-    if isinstance(additional, dict):
-        _mark_schema(additional)
-    for keyword in ("anyOf", "oneOf", "allOf"):
-        branches = schema.get(keyword)
-        if isinstance(branches, list):
-            for sub in branches:
-                if isinstance(sub, dict):
-                    _mark_schema(sub)
-    defs = schema.get("$defs")
-    if isinstance(defs, dict):
-        for sub in defs.values():
-            if isinstance(sub, dict):
-                _mark_schema(sub)
-    return schema
 
 
-_ERROR_OUTPUT_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "error": {"const": True},
-        "error_type": {"type": "string"},
-        "message": {"type": "string"},
-        "retryable": {"type": "boolean"},
-        "hint": {"type": "string"},
-        "details": {"type": "object"},
-    },
-    "required": ["error", "error_type", "message", "retryable"],
-    "additionalProperties": True,
-}
 
 
-def _tool_output_schema(schema: dict[str, Any]) -> dict[str, Any]:
-    """Mark a success output schema and allow the standard error envelope.
-
-    MCP hosts validate structuredContent against outputSchema even for
-    isError results. Error ToolResults carry ``{error, error_type, message,
-    retryable, hint?, details?}``, so every tool output schema must accept
-    either the success shape or the shared error envelope (anyOf).
-    """
-    success = _mark_schema(schema)
-    error = _mark_schema({
-        "type": "object",
-        "properties": dict(_ERROR_OUTPUT_SCHEMA["properties"]),
-        "required": list(_ERROR_OUTPUT_SCHEMA["required"]),
-        "additionalProperties": True,
-    })
-    return {
-        "type": "object",
-        SCHEMA_MARKER_KEY: SCHEMA_MARKER_VERSION,
-        "anyOf": [success, error],
-    }
 
 
-_PAGINATION_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "limit": {"type": "integer", "description": "Maximum items requested for this page."},
-        "offset": {"type": "integer", "description": "Zero-based index of the first returned item."},
-        "total": {"type": "integer", "description": "Total matching items before pagination (read_artifact_table: filtered row count, equal to total_unfiltered)."},
-        "next_offset": {
-            "type": ["integer", "null"],
-            "description": "offset + returned_count when more items exist, else null.",
-        },
-        "truncated": {"type": "boolean", "description": "True iff next_offset is not null."},
-    },
-    "required": ["limit", "offset", "total", "next_offset", "truncated"],
-    "additionalProperties": True,
-}
 
 
-def _pagination_block(*, limit: int, offset: int, total: int, returned: int) -> dict[str, Any]:
-    """Build the standard meta.pagination block (PR-9)."""
-    next_offset = offset + returned if (offset + returned) < total else None
-    return {
-        "limit": int(limit),
-        "offset": int(offset),
-        "total": int(total),
-        "next_offset": next_offset,
-        "truncated": next_offset is not None,
-    }
 
 
-def _tool_meta(toolset: str, read_only: bool) -> dict[str, Any]:
-    """Tool `_meta` payload advertised in the descriptor (PR-9)."""
-    return {
-        "batho.toolset": toolset,
-        "batho.read_only": bool(read_only),
-        "batho.output_schema": True,
-    }
 
 
-def _coerce_limits(limits: McpLimitsConfig | dict[str, Any] | None) -> McpLimitsConfig:
-    if isinstance(limits, McpLimitsConfig):
-        return limits
-    if isinstance(limits, dict):
-        return McpLimitsConfig(**limits)
-    return McpLimitsConfig()
 
 
 def _json_bytes(value: Any) -> int:
@@ -354,14 +259,6 @@ def _validate_list_arg_caps(arguments: Any, max_filter_list: int) -> ToolResult 
     return None
 
 
-def _sanitize_error_value(value: Any) -> Any:
-    if isinstance(value, str):
-        return sanitize_error_text(value)
-    if isinstance(value, dict):
-        return {k: _sanitize_error_value(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_sanitize_error_value(v) for v in value]
-    return value
 
 
 def _normalize_tool_error(result: ToolResult, tool_name: str) -> ToolResult:
@@ -394,7 +291,7 @@ def _normalize_tool_error(result: ToolResult, tool_name: str) -> ToolResult:
     if structured_out.get("hint") is not None:
         structured_out["hint"] = sanitize_error_text(str(structured_out["hint"]))
     if structured_out.get("details") is not None:
-        structured_out["details"] = _sanitize_error_value(structured_out["details"])
+        structured_out["details"] = sanitize_error_value(structured_out["details"])
     structured_out["error"] = True
     if structured_out.get("error_type") not in (CLIENT_ERROR, SERVER_ERROR, EXTERNAL_ERROR):
         lower = structured_out["message"].lower()
@@ -678,6 +575,7 @@ class SessionSurface:
     bindings: SessionBindingStore | None = None
     registry: RepoRegistry | None = None
     default_root: str | None = None
+    app_context: Any = None
 
 
 def _tool_result_is_error(result: Any) -> bool:
@@ -1031,68 +929,12 @@ _META_OUTPUT_SCHEMA: dict[str, Any] = {
         "stub_refs_merged": {"type": "integer"},
         "response_truncated": {"type": "boolean"},
         "edges_truncated": {"type": "boolean"},
-        "pagination": _PAGINATION_SCHEMA,
+        "pagination": PAGINATION_SCHEMA,
     },
     "additionalProperties": True,
 }
 
-_NODE_OUTPUT_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "id": {"type": "string"},
-        "type": {"type": "string"},
-        "name": {"type": "string"},
-        "file": {"type": "string"},
-        "start_line": {"type": ["integer", "null"]},
-        "end_line": {"type": ["integer", "null"]},
-        "signature": {"type": ["string", "null"]},
-        "is_exported": {"type": "boolean"},
-        "fqn": {"type": ["string", "null"]},
-        "parent_id": {"type": ["string", "null"]},
-        "start_byte": {"type": ["integer", "null"]},
-        "end_byte": {"type": ["integer", "null"]},
-        "metadata": {"type": "object"},
-        "metadata_truncated": {"type": "array", "items": {"type": "string"}},
-        "source": {
-            "type": ["object", "null"],
-            "properties": {
-                "raw_content": {"type": "string"},
-                "original_chars": {"type": "integer"},
-                "truncated": {"type": "boolean"},
-                "raw_bytes": {"type": ["integer", "null"]},
-                "leading_ws": {"type": ["string", "null"]},
-                "trailing_ws": {"type": ["string", "null"]},
-                "ast_node_type": {"type": ["string", "null"]},
-                "parent_id": {"type": ["string", "null"]},
-                "start_byte": {"type": ["integer", "null"]},
-                "end_byte": {"type": ["integer", "null"]},
-            },
-            "required": ["raw_content", "original_chars", "truncated"],
-            "additionalProperties": True,
-        },
-    },
-    # `fields` projection may omit any node field (e.g. ["id","name"]), so
-    # no node fields are required by the schema.
-    "additionalProperties": True,
-}
 
-_EDGE_OUTPUT_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "id": {"type": "string"},
-        "source": {"type": "string"},
-        "target": {"type": "string"},
-        "relation_type": {"type": "string"},
-        "metadata": {"type": "object"},
-        "roles": {"type": ["integer", "null"]},
-        "confidence": {"type": ["number", "null"]},
-        "source_file": {"type": "string"},
-        "target_file": {"type": "string"},
-        "resolution": {"type": "string"},
-    },
-    "required": ["source", "target", "relation_type"],
-    "additionalProperties": True,
-}
 
 _FILE_DEPENDENCIES_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -1127,14 +969,14 @@ _FILE_DEPENDENCIES_SCHEMA: dict[str, Any] = {
 }
 
 # graph_query / get_entity / get_file_graph (build_dual_output shape)
-GRAPH_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+GRAPH_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "graph": {
             "type": "object",
             "properties": {
-                "nodes": {"type": "array", "items": _NODE_OUTPUT_SCHEMA},
-                "edges": {"type": "array", "items": _EDGE_OUTPUT_SCHEMA},
+                "nodes": {"type": "array", "items": NODE_OUTPUT_SCHEMA},
+                "edges": {"type": "array", "items": EDGE_OUTPUT_SCHEMA},
             },
             "required": ["nodes", "edges"],
             "additionalProperties": True,
@@ -1145,7 +987,7 @@ GRAPH_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "additionalProperties": True,
 })
 
-FILE_GRAPH_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+FILE_GRAPH_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         **GRAPH_OUTPUT_SCHEMA["properties"],
@@ -1156,7 +998,7 @@ FILE_GRAPH_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
 })
 
 # graph_overview
-OVERVIEW_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+OVERVIEW_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "overview": {
@@ -1178,7 +1020,7 @@ OVERVIEW_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
                 "resolved_via": {"type": "string"},
                 "staleness_banner": {"type": "string"},
                 "response_truncated": {"type": "boolean"},
-                "pagination": _PAGINATION_SCHEMA,
+                "pagination": PAGINATION_SCHEMA,
             },
             "additionalProperties": True,
         },
@@ -1192,29 +1034,8 @@ OVERVIEW_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
 # in tie-break preference order. Default-deny: relation types absent from this
 # map — RATIONALE_FOR or any future annotation/inferred relation —
 # are never traversed, even when they would produce a shorter path.
-TRACE_EDGE_PRIORITY: dict[str, int] = {
-    "CALLS": 0,
-    "INHERITS": 1,
-    "IMPLEMENTS": 1,
-    "IMPORTS": 2,
-    "READS": 3,
-    "WRITES": 3,
-    "CONTAINS": 4,
-    "USES": 5,
-    "DEFINES": 5,
-    "OVERRIDES": 5,
-    "STACK_BOUNDARY": 5,
-    "WRAPPED_BY": 5,
-    "DEPENDS_ON_API": 5,
-    "CLEANED_BY": 5,
-    "HAS_ATTRIBUTE": 5,
-    "LINKS_TO": 5,
-    "IMPORTS_STYLE": 5,
-    "REFERENCES": 5,  # legacy; normalized to READS/WRITES before traversal
-}
-TRACE_TRAVERSABLE_RELATIONS: frozenset[str] = frozenset(TRACE_EDGE_PRIORITY)
 
-TRACE_PATH_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+TRACE_PATH_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "path": {
@@ -1252,7 +1073,7 @@ TRACE_PATH_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
                 "resolved_via": {"type": "string"},
                 "staleness_banner": {"type": "string"},
                 "response_truncated": {"type": "boolean"},
-                "pagination": _PAGINATION_SCHEMA,
+                "pagination": PAGINATION_SCHEMA,
             },
             "additionalProperties": True,
         },
@@ -1283,7 +1104,7 @@ _FILE_CONNECTIVITY_CELL_SCHEMA: dict[str, Any] = {
     "additionalProperties": True,
 }
 
-FILE_CONNECTIVITY_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+FILE_CONNECTIVITY_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "file": {"type": "string"},
@@ -1315,7 +1136,7 @@ FILE_CONNECTIVITY_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
 })
 
 # search_entities
-SEARCH_ENTITIES_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+SEARCH_ENTITIES_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "results": {"type": "array", "items": {"type": "object"}},
@@ -1328,7 +1149,7 @@ SEARCH_ENTITIES_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
                 "unresolved_suppressed": {"type": "integer"},
                 "quarantined_suppressed": {"type": "integer"},
                 "applied_filters": {"type": "object"},
-                "pagination": _PAGINATION_SCHEMA,
+                "pagination": PAGINATION_SCHEMA,
                 "staleness_banner": {"type": "string"},
                 "response_truncated": {"type": "boolean"},
             },
@@ -1341,7 +1162,7 @@ SEARCH_ENTITIES_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
 })
 
 # get_delta
-GET_DELTA_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+GET_DELTA_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "changes": {"type": "array", "items": {"type": "object"}},
@@ -1351,7 +1172,7 @@ GET_DELTA_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
             "type": "object",
             "properties": {
                 "resolved_via": {"type": "string"},
-                "pagination": _PAGINATION_SCHEMA,
+                "pagination": PAGINATION_SCHEMA,
                 "staleness_banner": {"type": "string"},
                 "response_truncated": {"type": "boolean"},
             },
@@ -1362,7 +1183,7 @@ GET_DELTA_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "additionalProperties": True,
 })
 
-LIST_REPOS_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+LIST_REPOS_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "repos": {
@@ -1390,7 +1211,7 @@ LIST_REPOS_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "additionalProperties": True,
 })
 
-ADD_REPO_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+ADD_REPO_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "name": {"type": "string"},
@@ -1409,7 +1230,7 @@ ADD_REPO_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "additionalProperties": True,
 })
 
-REMOVE_REPO_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+REMOVE_REPO_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "name": {"type": "string"},
@@ -1420,7 +1241,7 @@ REMOVE_REPO_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "additionalProperties": True,
 })
 
-SET_DEFAULT_REPO_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+SET_DEFAULT_REPO_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "name": {"type": "string"},
@@ -1460,12 +1281,12 @@ _COMMUNITY_META_SCHEMA: dict[str, Any] = {
         "hint": {"type": "string"},
         "staleness_banner": {"type": "string"},
         "response_truncated": {"type": "boolean"},
-        "pagination": _PAGINATION_SCHEMA,
+        "pagination": PAGINATION_SCHEMA,
     },
     "additionalProperties": True,
 }
 
-GET_COMMUNITIES_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+GET_COMMUNITIES_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "communities": {"type": "array", "items": _COMMUNITY_SUMMARY_ROW_SCHEMA},
@@ -1538,7 +1359,7 @@ _PROFILE_SECTION_SCHEMA: dict[str, Any] = {
     "additionalProperties": True,
 }
 
-PROFILE_ENTITIES_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+PROFILE_ENTITIES_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "total_matched": {"type": "integer"},
@@ -1558,7 +1379,7 @@ PROFILE_ENTITIES_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
                 "samples_requested": {"type": "integer"},
                 "staleness_banner": {"type": "string"},
                 "response_truncated": {"type": "boolean"},
-                "pagination": _PAGINATION_SCHEMA,
+                "pagination": PAGINATION_SCHEMA,
             },
             "additionalProperties": True,
         },
@@ -1581,12 +1402,12 @@ _REFINE_META_SCHEMA: dict[str, Any] = {
         "aborted": {"type": "string"},
         "staleness_banner": {"type": "string"},
         "response_truncated": {"type": "boolean"},
-        "pagination": _PAGINATION_SCHEMA,
+        "pagination": PAGINATION_SCHEMA,
     },
     "additionalProperties": True,
 }
 
-REFINE_REPORT_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+REFINE_REPORT_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "sections": {
@@ -1605,7 +1426,7 @@ REFINE_REPORT_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "additionalProperties": True,
 })
 
-REFINE_TRIAL_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+REFINE_TRIAL_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "outcome": {"type": ["string", "null"]},
@@ -1624,7 +1445,7 @@ REFINE_TRIAL_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "additionalProperties": True,
 })
 
-REFINE_APPLY_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+REFINE_APPLY_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "validation": {
@@ -1648,7 +1469,7 @@ REFINE_APPLY_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "additionalProperties": True,
 })
 
-READ_ARTIFACT_TABLE_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+READ_ARTIFACT_TABLE_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "rows": {"type": "array", "items": {"type": "object"}},
@@ -1694,7 +1515,7 @@ READ_ARTIFACT_TABLE_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
                 "offset": {"type": "integer"},
                 "limit": {"type": "integer"},
                 "describe": {"type": "boolean"},
-                "pagination": _PAGINATION_SCHEMA,
+                "pagination": PAGINATION_SCHEMA,
                 "staleness_banner": {"type": "string"},
                 "response_truncated": {"type": "boolean"},
             },
@@ -1709,7 +1530,7 @@ READ_ARTIFACT_TABLE_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "additionalProperties": True,
 })
 
-BATHO_STATUS_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+BATHO_STATUS_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "repos": {
@@ -1813,7 +1634,7 @@ BATHO_STATUS_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "additionalProperties": True,
 })
 
-BATHO_LIST_RUNS_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+BATHO_LIST_RUNS_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "repo": {"type": "string"},
@@ -1837,7 +1658,7 @@ BATHO_LIST_RUNS_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
         "meta": {
             "type": "object",
             "properties": {
-                "pagination": _PAGINATION_SCHEMA,
+                "pagination": PAGINATION_SCHEMA,
                 "response_truncated": {"type": "boolean"},
             },
             "required": ["pagination"],
@@ -1852,7 +1673,7 @@ _HISTORY_META_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "resolved_via": {"type": "string"},
-        "pagination": _PAGINATION_SCHEMA,
+        "pagination": PAGINATION_SCHEMA,
         "staleness_banner": {"type": "string"},
         "response_truncated": {"type": "boolean"},
     },
@@ -1860,7 +1681,7 @@ _HISTORY_META_SCHEMA: dict[str, Any] = {
     "additionalProperties": True,
 }
 
-BATHO_HISTORY_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+BATHO_HISTORY_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "run_id": {"type": "string"},
@@ -1879,7 +1700,7 @@ BATHO_HISTORY_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "additionalProperties": True,
 })
 
-BATHO_BUILD_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+BATHO_BUILD_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "success": {"type": "boolean"},
@@ -1895,7 +1716,7 @@ BATHO_BUILD_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "additionalProperties": True,
 })
 
-BATHO_PATCH_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+BATHO_PATCH_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "success": {"type": "boolean"},
@@ -1915,7 +1736,7 @@ BATHO_PATCH_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "additionalProperties": True,
 })
 
-BATHO_EXPORT_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+BATHO_EXPORT_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "success": {"type": "boolean"},
@@ -1929,7 +1750,7 @@ BATHO_EXPORT_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "additionalProperties": True,
 })
 
-BATHO_GC_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+BATHO_GC_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "success": {"type": "boolean"},
@@ -1940,7 +1761,7 @@ BATHO_GC_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "additionalProperties": True,
 })
 
-BATHO_FIX_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+BATHO_FIX_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "success": {"type": "boolean"},
@@ -1959,7 +1780,7 @@ BATHO_FIX_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
     "additionalProperties": True,
 })
 
-BATHO_LOAD_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema({
+BATHO_LOAD_OUTPUT_SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "success": {"type": "boolean"},
@@ -2033,144 +1854,14 @@ def resolve_disabled_tools(mcp_cfg: dict[str, Any]) -> set[str] | None:
     return resolved
 
 
-def _parse_symbol_roles(role_names: list[str]) -> int | None:
-    """Parse a list of role name strings into a combined bitmask.
-
-    Returns the OR-combined bitmask of all valid roles, or None if the
-    list is empty or any role name is invalid (caller should handle the error).
-    """
-    if not role_names:
-        return None
-    mask = 0
-    for name in role_names:
-        key = name.strip()
-        # Try case-insensitive match against SymbolRole members
-        matched = None
-        for member_name in SymbolRole.__members__:
-            if member_name.lower() == key.lower():
-                matched = SymbolRole[member_name]
-                break
-        if matched is None:
-            return None
-        mask |= int(matched)
-    return mask
 
 
-def _check_column_available(reader: BathoBundleReader, column_name: str) -> bool:
-    """Return True if the rels_views table has the given column."""
-    rels_table = reader.read_table("rels_views")
-    return column_name in rels_table.schema.names
 
 
-def _validate_rel_filters(
-    symbol_roles: list[str] | None,
-    confidence_threshold: float | None,
-    relation_direction: str = "both",
-) -> tuple[int | None, ToolResult | None]:
-    """Validate symbol_roles, confidence_threshold, and relation_direction parameters.
-
-    Returns (role_mask, None) on success, or (None, ToolResult) on validation error.
-    """
-    _VALID_DIRECTIONS = ("outgoing", "incoming", "both")
-
-    if relation_direction not in _VALID_DIRECTIONS:
-        return None, err(
-            f"Invalid relation_direction: '{relation_direction}'. Valid values: {list(_VALID_DIRECTIONS)}",
-            error_type=CLIENT_ERROR,
-            hint="Use 'outgoing' (entity is source), 'incoming' (entity is target), or 'both'.",
-        )
-
-    role_mask = None
-    if symbol_roles:
-        role_mask = _parse_symbol_roles(symbol_roles)
-        if role_mask is None:
-            return None, err(
-                f"Invalid symbol_roles value. Valid roles: {_VALID_SYMBOL_ROLES}",
-                error_type=CLIENT_ERROR,
-                hint="Use role names like 'WriteAccess', 'ReadAccess', 'Import', etc.",
-            )
-
-    if confidence_threshold is not None:
-        if not (0.0 <= confidence_threshold <= 1.0):
-            return None, err(
-                f"confidence_threshold must be between 0.0 and 1.0 (got {confidence_threshold}).",
-                error_type=CLIENT_ERROR,
-                hint="Use a value like 0.85 for high-confidence edges, or 0.0 for all edges.",
-            )
-        # Note: confidence values are stored as float32 in Arrow, so values like
-        # 0.85 may be stored as 0.84999996 due to binary representation. The
-        # filter uses >= comparison which may exclude such rows. Users should
-        # use slightly lower thresholds (e.g. 0.84 instead of 0.85) if they
-        # need to include edges at exact tier boundaries.
-
-    return role_mask, None
 
 
-def _expand_entity_categories(
-    entity_categories: list[str] | None,
-    entity_types: list[str] | None,
-) -> tuple[list[str] | None, ToolResult | None]:
-    """Expand entity_categories to their member EntityType names and merge with entity_types.
-
-    entity_types values are normalized to uppercase — stored entity_type values
-    are uppercase enum names, so lowercase queries (e.g. ["function"]) must
-    match, mirroring the relation_types normalization (9b1e47c2).
-
-    Returns (merged_types, None) on success, or (None, ToolResult) on validation error.
-    When entity_categories is None, returns the normalized entity_types.
-    """
-    if entity_types:
-        entity_types = sorted({et.upper() for et in entity_types})
-    if entity_categories is None:
-        return entity_types, None
-
-    # Build a case-insensitive name → EntityCategory lookup
-    valid_names = {c.name.lower(): c for c in EntityCategory}
-    expanded_types: set[str] = set()
-
-    for cat_name in entity_categories:
-        cat_lower = cat_name.lower()
-        cat = valid_names.get(cat_lower)
-        if cat is None:
-            return None, err(
-                f"Invalid entity_category: '{cat_name}'. Valid categories: {sorted(valid_names.keys())}",
-                error_type=CLIENT_ERROR,
-                hint="Use category names like 'code', 'external', 'infrastructure', 'markup', 'structural'.",
-            )
-        for et in ENTITY_CATEGORIES[cat]:
-            expanded_types.add(et.name)
-
-    if entity_types:
-        for et in entity_types:
-            expanded_types.add(et)
-
-    return sorted(expanded_types), None
 
 
-def _check_rel_filter_columns(
-    reader: BathoBundleReader,
-    role_mask: int | None,
-    confidence_threshold: float | None,
-) -> ToolResult | None:
-    """Check that the artifact has required columns for active filters.
-
-    Returns None on success, or a ToolResult error if a column is missing.
-    """
-    if role_mask is not None and not _check_column_available(reader, "roles"):
-        return err(
-            "symbol_roles filter requires a rebuilt artifact with 'roles' column.",
-            error_type=CLIENT_ERROR,
-            hint="Run 'batho build --force-full' to rebuild the artifact with symbol role metadata.",
-        )
-
-    if confidence_threshold is not None and not _check_column_available(reader, "confidence"):
-        return err(
-            "confidence_threshold filter requires a rebuilt artifact with 'confidence' column.",
-            error_type=CLIENT_ERROR,
-            hint="Run 'batho build --force-full' to rebuild the artifact with confidence metadata.",
-        )
-
-    return None
 
 
 def _as_dict(obj: Any) -> dict:
@@ -2186,75 +1877,14 @@ def _as_dict(obj: Any) -> dict:
         return {}
 
 
-class _ReaderPool:
-    """Manages BathoBundleReader instances keyed by repo name."""
-
-    def __init__(self, registry: RepoRegistry | None = None) -> None:
-        self._registry = registry
-        self._readers: dict[str, BathoBundleReader] = {}
-        self._root_readers: dict[str, BathoBundleReader] = {}
-
-    def get_by_repo(self, repo_name: str) -> BathoBundleReader:
-        """Get or create a reader for a named repo from the registry."""
-        if repo_name in self._readers:
-            return self._readers[repo_name]
-        if not self._registry:
-            raise ValueError(f"No registry configured. Cannot resolve repo '{repo_name}'.")
-        entry = self._registry.get(repo_name)
-        if not entry:
-            available = [e.name for e in self._registry.list_all()]
-            raise ValueError(
-                f"Repo '{repo_name}' not found in registry. "
-                f"Available repos: {available}"
-            )
-        reader = BathoBundleReader(entry.artifact_dir)
-        self._readers[repo_name] = reader
-        return reader
-
-    def get_by_root(self, root_path: str) -> BathoBundleReader:
-        """Get or create a reader for an explicit root path (backward compat)."""
-        resolved = str(Path(root_path).resolve())
-        if resolved not in self._root_readers:
-            artifact_dir = resolve_bundle_dir(resolved)
-            self._root_readers[resolved] = BathoBundleReader(artifact_dir)
-        return self._root_readers[resolved]
-
-    def invalidate(self, repo_name: str, root_path: str | None = None) -> None:
-        """Remove a reader from the pool (e.g. after patch, build, load, or repo removal)."""
-        self._readers.pop(repo_name, None)
-        if self._registry:
-            entry = self._registry.get(repo_name)
-            if entry:
-                self._root_readers.pop(str(Path(entry.path).resolve()), None)
-        if root_path:
-            self._root_readers.pop(str(Path(root_path).resolve()), None)
 
 
-_pool: _ReaderPool | None = None
 
 
-def invalidate_reader_pool(repo_name: str, root_path: str | None = None) -> None:
-    """Public helper to invalidate a reader in the global reader pool."""
-    global _pool
-    if _pool:
-        _pool.invalidate(repo_name, root_path=root_path)
 
 
-def _get_reader(root_path: str) -> BathoBundleReader:
-    """Get or create a reader for an explicit root path (backward compat helper)."""
-    global _pool
-    if _pool is None:
-        _pool = _ReaderPool()
-    return _pool.get_by_root(root_path)
 
 
-def _check_artifact(root_path: str) -> str | None:
-    """Check if root path has an artifact (backward compat helper)."""
-    resolved = Path(root_path).resolve()
-    artifact_dir = resolve_bundle_dir(resolved)
-    if not artifact_dir.exists():
-        return f"No Batho artifact found at {artifact_dir}."
-    return None
 
 
 def _repo_lock_path(root_path: str) -> Path:
@@ -2280,199 +1910,25 @@ def _with_repo_lock(root_path: str, fn: Any) -> Any:
         return fn()
 
 
-def _repo_ladder_error(registry: RepoRegistry | None) -> ValueError:
-    """DR-4 teaching error: no registered repo has a Batho artifact.
-
-    Renders every registered repo with artifact status and the three fixes,
-    reusing the message shape of _check_artifact_for_repo.
-    """
-    lines = ["Repo resolution failed: no registered repo has a Batho artifact."]
-    if registry is not None:
-        for entry in registry.list_all():
-            state = "present" if RepoRegistry.has_artifact(entry) else "MISSING"
-            lines.append(f"  - {entry.name} ({entry.path}) — artifact: {state}")
-    lines.append(
-        'Fix: pass repo="<name>", call set_default_repo("<name>"), '
-        "or run `batho build` in a repo root and add_repo it."
-    )
-    return ValueError("\n".join(lines))
-
-
-def _resolve_repo_target(
-    repo: str | None,
-    registry: RepoRegistry | None,
-    default_root: str | None,
-) -> tuple[str, str]:
-    """DR-1 default-repo ladder decision (SPEC_MCP_DEFAULT_REPO).
-
-    Returns (repo_name_or_root, resolved_via) where resolved_via is one of
-    ``explicit | sticky | sole_artifact | most_recent | root_fallback``.
-    Raises the DR-4 teaching error when nothing resolvable exists. Shared by
-    _resolve_repo and _resolve_root_path so both paths agree by construction.
-    """
-    if repo:
-        if registry and registry.get(repo):
-            return repo, "explicit"
-        raise ValueError(
-            f"Repo '{repo}' is not registered in the MCP registry. "
-            f"Available: {[e.name for e in registry.list_all()] if registry else 'no registry'}"
-        )
-    session_target = get_active_session_repo()
-    if session_target is not None and registry:
-        session_repo, _has_artifact = session_target
-        entry = registry.get(session_repo)
-        if entry is not None and RepoRegistry.has_artifact(entry):
-            return session_repo, "session"
-    if registry:
-        entry, via = registry.resolve_default()
-        if entry is not None:
-            return entry.name, via
-        # L4: --root fallback (backward compat) before the L5 teaching error.
-        if default_root:
-            return str(Path(default_root).resolve()), "root_fallback"
-        raise _repo_ladder_error(registry)
-    if default_root:
-        return str(Path(default_root).resolve()), "root_fallback"
-    raise ValueError(
-        "No repo specified and no registry entries found. "
-        "Call list_repos to see registered repos or pass repo parameter."
-    )
-
-
-def _resolve_repo(repo: str | None, default_root: str | None) -> tuple[str, BathoBundleReader, str]:
-    """Resolve repo name to (repo_name, reader, resolved_via).
-
-    Priority (DR-1 ladder): explicit repo arg > sticky default > sole repo
-    with an artifact > most recently built repo with an artifact (deterministic
-    tie-breaks) > --root fallback > teaching error. See
-    docs-local/SPEC_MCP_DEFAULT_REPO.md.
-    """
-    global _pool
-    if _pool is None:
-        _pool = _ReaderPool()
-
-    target, resolved_via = _resolve_repo_target(repo, _pool._registry, default_root)
-    if _pool._registry and _pool._registry.get(target):
-        return target, _pool.get_by_repo(target), resolved_via
-    return target, _pool.get_by_root(target), resolved_via
-
-
-def _resolve_root_path(repo: str | None, default_root: str | None, registry: RepoRegistry | None) -> str:
-    """Resolve repository filesystem root path securely.
-
-    Resolution order (trust is anchored in the registry / --root CLI flag,
-    never in untrusted client-supplied paths) — the DR-1 ladder shared with
-    _resolve_repo via _resolve_repo_target, so both paths agree by
-    construction:
-      1. ``repo`` matches a registered entry → that entry's validated path.
-      2. ``repo`` omitted → sticky default → sole/most-recent artifact repo.
-      3. ``repo`` omitted, no artifact repo, ``default_root`` set → that path.
-      4. Otherwise → teaching error.
-
-    Unregistered ``repo`` strings are rejected so an MCP client cannot target
-    arbitrary filesystem locations.
-    """
-    try:
-        target, _via = _resolve_repo_target(repo, registry, default_root)
-        if registry:
-            entry = registry.get(target)
-            if entry:
-                return str(sanitize_path(entry.path, allow_absolute=True))
-        return str(sanitize_path(target, allow_absolute=True))
-    except PathSecurityError as exc:
-        raise ValueError(f"Invalid path: {exc}") from exc
 
 
 
-def _resolve_lifecycle_target(
-    repo: str | None,
-    default_root: str | None,
-    registry: RepoRegistry | None,
-) -> tuple[str, str, str]:
-    """Resolve (root_path, canonical_repo_name, resolved_via) via the shared ladder."""
-    target, resolved_via = _resolve_repo_target(repo, registry, default_root)
-    if registry:
-        entry = registry.get(target)
-        if entry is not None:
-            try:
-                root_path = str(sanitize_path(entry.path, allow_absolute=True))
-            except PathSecurityError as exc:
-                raise ValueError(f"Invalid path: {exc}") from exc
-            return root_path, entry.name, resolved_via
-    try:
-        root_path = str(sanitize_path(target, allow_absolute=True))
-    except PathSecurityError as exc:
-        raise ValueError(f"Invalid path: {exc}") from exc
-    return root_path, target, resolved_via
 
 
-def _check_artifact_for_repo(entry: RepoEntry) -> str | None:
-    if not RepoRegistry.has_artifact(entry):
-        return f"No Batho artifact found at {entry.artifact_dir} for repo '{entry.name}'."
-    return None
 
 
-def _artifact_error_for_resolution(
-    repo_name: str, entry: RepoEntry | None
-) -> ToolResult | None:
-    if entry is not None:
-        message = _check_artifact_for_repo(entry)
-    else:
-        message = _check_artifact(repo_name)
-    if message:
-        return err(
-            message,
-            error_type=EXTERNAL_ERROR,
-            hint="Run 'batho build' first to create the artifact.",
-        )
-    return None
 
 
-def _quarantined_entity_ids(table: pa.Table) -> set[str]:
-    """IDs of entities whose metadata_json carries a quarantine flag.
-
-    Plugin-flagged entities (`bsg.noise`, `bsg.quarantined`) persist their
-    metadata in agent_views; a substring pre-filter narrows candidates to
-    the flagged subset, then JSON-parse confirms a truthy value (guards
-    against `"bsg.noise": false` rows). Mirrors the ambiguous-edge
-    detection pattern in graph_overview.
-    """
-    if table.num_rows == 0 or "metadata_json" not in table.schema.names:
-        return set()
-    meta_col = table.column("metadata_json")
-    candidates = table.filter(
-        pc.and_(
-            pc.is_valid(meta_col),
-            pc.match_substring_regex(meta_col, '"bsg\\.(noise|quarantined)"'),
-        )
-    )
-    if candidates.num_rows == 0:
-        return set()
-    ids: set[str] = set()
-    for eid, meta_str in zip(
-        candidates.column("entity_id").to_pylist(),
-        candidates.column("metadata_json").to_pylist(),
-    ):
-        try:
-            meta = json.loads(meta_str)
-        except (ValueError, TypeError):
-            continue
-        if metadata_is_quarantined(meta):
-            ids.add(eid)
-    return ids
 
 
-def _file_paths_map(reader: BathoBundleReader) -> dict[int, str]:
-    tracking = reader.get_all_file_tracking()
-    return {tr.get("file_id", -1): fp for fp, tr in tracking.items() if "file_id" in tr}
 
 
-def _manifest_gen(reader: BathoBundleReader) -> int:
-    try:
-        manifest = reader.get_manifest()
-        return manifest.get("generation", 0)
-    except Exception:
-        return 0
+
+
+
+
+
+
 
 
 def _resolve_entity_id(name_or_id: str, reader: BathoBundleReader) -> str | list[dict]:
@@ -2542,7 +1998,7 @@ def _resolve_entity_id(name_or_id: str, reader: BathoBundleReader) -> str | list
     if len(non_module) == 1:
         return non_module[0].get("entity_id", "")
 
-    file_paths = _file_paths_map(reader)
+    file_paths = file_paths_map(reader)
     # T8: disambiguation candidates ranked by the same deterministic scorer
     # as search_entities — real code definitions first.
     return [
@@ -2570,7 +2026,7 @@ def _confine_decisions_path(root: Path, decisions_path: str) -> Path:
             "decisions_path must be inside .batho/agent/decisions/"
         ) from exc
     try:
-        canonical = _canonicalize_untrusted_path(decisions_path, allow_absolute=True)
+        canonical = canonicalize_input_path(decisions_path, allow_absolute=True)
         candidate = Path(canonical)
         if not candidate.is_absolute():
             candidate = root_resolved / candidate
@@ -2650,10 +2106,8 @@ def register_tools(
             profile surface.
     """
     effective_profile = resolve_profile(profile)
-    global _pool
-    _pool = _ReaderPool(registry=registry)
     status_server_state: dict[str, Any] = {"tool_count": 0, "transport": "stdio"}
-    limits_obj = _coerce_limits(limits)
+    limits_obj = coerce_limits(limits)
     session_bindings = SessionBindingStore()
 
     from batho.core.config.models import McpSessionsConfig
@@ -2684,6 +2138,18 @@ def register_tools(
             session_service_obj = SessionService(
                 config=sessions_cfg_obj, root=default_root
             )
+
+    app_context = McpAppContext(
+        registry=registry,
+        default_root=default_root,
+        session_service=session_service_obj,
+        session_bindings=session_bindings,
+        sessions_config=sessions_cfg_obj,
+        limits=limits_obj,
+        profile=effective_profile,
+    )
+    reader_pool = app_context.reader_pool
+    bind_app_context(app, app_context)
 
     # Secure-by-default: if caller did not specify a filter, disable the
     # expensive/administrative Tier-3 tools so the agent surface stays
@@ -2727,16 +2193,7 @@ def register_tools(
         allowed_names = frozenset(effective_allowed)
 
     def _app_tool_names() -> set[str]:
-        names: set[str] = set()
-        try:
-            for component in app.local_provider._components.values():
-                if isinstance(component, Tool):
-                    name = getattr(component, "name", None)
-                    if isinstance(name, str):
-                        names.add(name)
-        except Exception:
-            return set(_ALL_TOOL_NAMES)
-        return names
+        return mcp_framework.app_tool_names(app, Tool)
 
     def _inject_banner(res: ToolResult, repo_name: str, file_path: str | None = None) -> ToolResult:
         if not watcher:
@@ -2759,8 +2216,8 @@ def register_tools(
 
     @app.tool(
         title="List Repos",
-        output_schema=_tool_output_schema(LIST_REPOS_OUTPUT_SCHEMA),
-        meta=_tool_meta("registry", True),
+        output_schema=tool_output_schema(LIST_REPOS_OUTPUT_SCHEMA),
+        meta=tool_meta("registry", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def list_repos() -> ToolResult:
@@ -2788,7 +2245,7 @@ def register_tools(
             entity_count = 0
             if has_art:
                 try:
-                    r = _pool.get_by_repo(entry.name)
+                    r = reader_pool.get_by_repo(entry.name)
                     agent_table = r.read_table("agent_views")
                     entity_count = agent_table.num_rows
                 except Exception:
@@ -2815,8 +2272,8 @@ def register_tools(
 
     @app.tool(
         title="Add Repo",
-        output_schema=_tool_output_schema(ADD_REPO_OUTPUT_SCHEMA),
-        meta=_tool_meta("registry", False),
+        output_schema=tool_output_schema(ADD_REPO_OUTPUT_SCHEMA),
+        meta=tool_meta("registry", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True),
     )
     def add_repo(
@@ -2873,13 +2330,13 @@ def register_tools(
             return err(f"No Batho artifact found at {artifact_dir}.",
                          error_type=EXTERNAL_ERROR, hint=f"Run 'batho build --root {resolved}' first to create the artifact.")
         entry = registry.add(name=name, path=resolved, watch=watch, debounce_ms=debounce_ms, max_file_size_kb=max_file_size_kb, watch_mode=watch_mode, max_staleness_ms=max_staleness_ms, flush_threshold=flush_threshold)
-        _pool.invalidate(name)
+        reader_pool.invalidate(name)
 
         if watcher and watch:
             watcher.watch(entry)
 
         try:
-            reader = _pool.get_by_repo(name)
+            reader = reader_pool.get_by_repo(name)
             agent_table = reader.read_table("agent_views")
             entity_count = agent_table.num_rows
         except Exception:
@@ -2904,8 +2361,8 @@ def register_tools(
 
     @app.tool(
         title="Remove Repo",
-        output_schema=_tool_output_schema(REMOVE_REPO_OUTPUT_SCHEMA),
-        meta=_tool_meta("registry", False),
+        output_schema=tool_output_schema(REMOVE_REPO_OUTPUT_SCHEMA),
+        meta=tool_meta("registry", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True),
     )
     def remove_repo(name: str) -> ToolResult:
@@ -2931,7 +2388,7 @@ def register_tools(
                          error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
         if watcher:
             watcher.unwatch(name)
-        _pool.invalidate(name)
+        reader_pool.invalidate(name)
         sticky_default = registry.default_name()
         markdown = f"## Repo Removed\n\n- **{name}** — removed from registry\n- Sticky default: {sticky_default or 'none'}"
         structured = {"name": name, "removed": True, "sticky_default": sticky_default}
@@ -2939,8 +2396,8 @@ def register_tools(
 
     @app.tool(
         title="Set Default Repo",
-        output_schema=_tool_output_schema(SET_DEFAULT_REPO_OUTPUT_SCHEMA),
-        meta=_tool_meta("registry", False),
+        output_schema=tool_output_schema(SET_DEFAULT_REPO_OUTPUT_SCHEMA),
+        meta=tool_meta("registry", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def set_default_repo(name: str) -> ToolResult:
@@ -2989,8 +2446,8 @@ def register_tools(
 
     @app.tool(
         title="Graph Overview",
-        output_schema=_tool_output_schema(OVERVIEW_OUTPUT_SCHEMA),
-        meta=_tool_meta("retrieval", True),
+        output_schema=tool_output_schema(OVERVIEW_OUTPUT_SCHEMA),
+        meta=tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def graph_overview(
@@ -3013,16 +2470,16 @@ def register_tools(
             max_tokens: Maximum tokens for the content field. Default: 25000.
         """
         try:
-            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = app_context.resolve_repo(repo)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
         _artifact_entry = registry.get(repo_name) if registry else None
-        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        artifact_error = artifact_error_for_resolution(repo_name, _artifact_entry)
         if artifact_error is not None:
             return artifact_error
         entry = registry.get(repo_name) if registry else None
         if entry:
-            artifact_err = _check_artifact_for_repo(entry)
+            artifact_err = check_artifact_for_repo(entry)
             if artifact_err:
                 return err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
         root = str(Path(entry.path).resolve()) if entry else repo_name
@@ -3056,7 +2513,7 @@ def register_tools(
             # T3-quarantine: plugin-flagged entities (bsg.noise /
             # bsg.quarantined metadata) are likewise excluded from headline
             # counts and reported as a separate total.
-            quarantined_ids = _quarantined_entity_ids(first_party_table)
+            quarantined_ids = quarantined_entity_ids(first_party_table)
             quarantined_count = len(quarantined_ids)
             if quarantined_ids:
                 first_party_table = first_party_table.filter(
@@ -3178,7 +2635,7 @@ def register_tools(
             "files_skipped": files_skipped,
             "run_id": latest.get("run_uuid"),
             "git_commit": latest.get("git_commit"),
-            "artifact_generation": _manifest_gen(reader),
+            "artifact_generation": manifest_gen(reader),
         }
 
         artifact_dir = resolve_bundle_dir(root)
@@ -3215,8 +2672,8 @@ def register_tools(
 
     @app.tool(
         title="Graph Query",
-        output_schema=_tool_output_schema(GRAPH_OUTPUT_SCHEMA),
-        meta=_tool_meta("retrieval", True),
+        output_schema=tool_output_schema(GRAPH_OUTPUT_SCHEMA),
+        meta=tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def graph_query(
@@ -3299,32 +2756,32 @@ def register_tools(
             metadata_filters = validate_metadata_filters(
                 metadata_filters, max_filters=limits_obj.max_filter_list
             )
-            projection, eff_include_metadata, eff_metadata_keys = _resolve_field_projection(
+            projection, eff_include_metadata, eff_metadata_keys = resolve_field_projection(
                 fields, include_metadata, metadata_keys
             )
         except (ValueError, MetadataFilterError) as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Check metadata_keys/metadata_filters/fields format; allowed ops: eq, neq, exists, missing, in, not_in, contains, contains_any, contains_all; allowed fields: id, type, name, file, start_line, end_line, signature, is_exported, fqn, parent_id, start_byte, end_byte, metadata, metadata_truncated or metadata.<key>.")
-        role_mask, validation_err = _validate_rel_filters(symbol_roles, confidence_threshold, relation_direction)
+        role_mask, validation_err = validate_rel_filters(symbol_roles, confidence_threshold, relation_direction)
         if validation_err is not None:
             return validation_err
-        merged_types, cat_err = _expand_entity_categories(entity_categories, entity_types)
+        merged_types, cat_err = expand_entity_categories(entity_categories, entity_types)
         if cat_err is not None:
             return cat_err
         # T09/T15: normalize to uppercase — stored relation_type values are
         # uppercase enum names, so lowercase queries (e.g. ["calls"]) must
         # match. The normalized list is also what applied_filters reports.
         if relation_types:
-            relation_types = [rt.upper() for rt in relation_types]
+            relation_types = normalize_relation_type_names(relation_types)
         try:
-            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = app_context.resolve_repo(repo)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
         _artifact_entry = registry.get(repo_name) if registry else None
-        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        artifact_error = artifact_error_for_resolution(repo_name, _artifact_entry)
         if artifact_error is not None:
             return artifact_error
 
-        column_err = _check_rel_filter_columns(reader, role_mask, confidence_threshold)
+        column_err = check_rel_filter_columns(reader, role_mask, confidence_threshold)
         if column_err is not None:
             return column_err
 
@@ -3336,7 +2793,7 @@ def register_tools(
         table = agent_table
 
         if file_path:
-            norm_fp = _canonicalize_untrusted_path(str(file_path))
+            norm_fp = canonicalize_input_path(str(file_path))
             fid = reader.file_id_for_path(norm_fp)
             if fid is None:
                 return err(f"File not indexed: {norm_fp}",
@@ -3376,7 +2833,7 @@ def register_tools(
         # restores them. Same conjunctive placement rationale as above.
         quarantined_suppressed = 0
         if not include_quarantined:
-            quarantined_ids = _quarantined_entity_ids(table)
+            quarantined_ids = quarantined_entity_ids(table)
             quarantined_suppressed = len(quarantined_ids)
             if quarantined_ids:
                 table = table.filter(
@@ -3389,7 +2846,7 @@ def register_tools(
                 )
 
         if metadata_filters:
-            table = _filter_table_by_metadata(table, metadata_filters)
+            table = filter_table_by_metadata(table, metadata_filters)
 
         # G6: symbol_roles are edge roles; restrict nodes to entities that
         # participate in at least one relationship matching the role mask so
@@ -3422,121 +2879,19 @@ def register_tools(
         rows = table.slice(offset, limit).to_pylist()
 
         rels_table = reader.read_table("rels_views")
-        rels_rows: list[dict] = []
-        # Note: unlike trace_path which filters the full rels_table via Arrow compute,
-        # graph_query loads rels per-file via get_file_artifacts_by_id (already scoped
-        # to the current page's file IDs), so Python-side filtering is safe here.
-        # However, for 'incoming' and 'both' directions, edges from other files
-        # (where the source entity is in a different file) won't be in the per-file
-        # slice. We supplement with an Arrow compute filter on the full rels_table
-        # to catch cross-file incoming edges.
-        if rels_table.num_rows > 0 and rows:
-            entity_ids = {r.get("entity_id", "") for r in rows}
-            file_ids = {r.get("file_id", -1) for r in rows}
-            for fid in file_ids:
-                fid_artifacts = reader.get_file_artifacts_by_id(fid)
-                fid_rels = fid_artifacts.get("rels_view", []) if fid_artifacts else []
-                if fid_rels:
-                    rels_rows.extend(fid_rels)
+        rels_rows = collect_relations(
+            reader,
+            rows,
+            fid=fid if file_path else None,
+            file_path=file_path,
+            role_mask=role_mask,
+            confidence_threshold=confidence_threshold,
+            relation_types=relation_types,
+            relation_direction=relation_direction,
+        )
 
-            # For incoming/both, supplement with cross-file edges where the
-            # target_id is in entity_ids but the edge's source file is not
-            # in the current page's file_ids set.
-            if relation_direction in ("incoming", "both") and entity_ids:
-                eid_array = pa.array(list(entity_ids), type=pa.large_utf8())
-                target_mask = pc.is_in(rels_table.column("target_id"), eid_array)
-                cross_file_rels = rels_table.filter(target_mask).to_pylist()
-                # Deduplicate by (source_id, target_id, relation_type) against
-                # per-file rels already loaded
-                existing_keys = {
-                    (r.get("source_id", ""), r.get("target_id", ""), r.get("relation_type", ""))
-                    for r in rels_rows
-                }
-                for r in cross_file_rels:
-                    key = (r.get("source_id", ""), r.get("target_id", ""), r.get("relation_type", ""))
-                    if key not in existing_keys:
-                        rels_rows.append(r)
-                        existing_keys.add(key)
-
-                # T20: stub-based cross-file incoming edges. Cross-file refs are
-                # stored as `unresolved:...::fqn` stubs under the *referencing*
-                # file, so they never match a real target_id above. Resolve each
-                # stub target to its defining file and match against the filter.
-                if file_path:
-                    resolver = get_resolver(reader)
-                    stub_mask = pc.starts_with(rels_table.column("target_id"), "unresolved:")
-                    for r in rels_table.filter(stub_mask).to_pylist():
-                        if resolver.file_id_for(r.get("target_id", "")) != fid:
-                            continue
-                        key = (r.get("source_id", ""), r.get("target_id", ""), r.get("relation_type", ""))
-                        if key not in existing_keys:
-                            rels_rows.append(r)
-                            existing_keys.add(key)
-
-            # T15: legacy artifacts store deprecated inverse types (CALLED_BY,
-            # IMPORTED_BY, ...). Re-classify to forward types with swapped
-            # endpoints BEFORE type/direction filtering so legacy and fresh
-            # artifacts behave identically.
-            rels_rows = normalize_legacy_rel_rows(rels_rows)
-
-            # T20-display: rewrite stub endpoints to their resolved
-            # definitions so edges read as real entities (matching trace_path
-            # semantics). The raw stub id is preserved in metadata.stub_id.
-            display_resolver = get_resolver(reader)
-            display_cache: dict[str, str] = {}
-            for r in rels_rows:
-                tid = r.get("target_id", "")
-                if is_unresolved(tid):
-                    new_tid = redirect_endpoint(display_resolver, tid, display_cache)
-                    if new_tid != tid:
-                        r["target_id"] = new_tid
-                        try:
-                            dmeta = json.loads(r.get("metadata_json") or "{}")
-                        except (ValueError, TypeError):
-                            dmeta = {}
-                        dmeta["stub_id"] = tid
-                        r["metadata_json"] = json.dumps(dmeta)
-
-            if relation_types:
-                rels_rows = [r for r in rels_rows if r.get("relation_type") in relation_types]
-
-            if role_mask is not None:
-                rels_rows = [r for r in rels_rows if (r.get("roles") or 0) & role_mask != 0]
-
-            if confidence_threshold is not None:
-                rels_rows = [
-                    r for r in rels_rows
-                    if (r.get("confidence") if r.get("confidence") is not None else 1.0) >= confidence_threshold
-                ]
-
-            if relation_direction == "outgoing":
-                rels_rows = [r for r in rels_rows if r.get("source_id") in entity_ids]
-            elif relation_direction == "incoming":
-                # T20: stub targets resolve to files, not entity_ids — keep
-                # edges whose resolved target file matches the filter file.
-                if file_path:
-                    stub_resolver = get_resolver(reader)
-                    rels_rows = [
-                        r for r in rels_rows
-                        if r.get("target_id") in entity_ids
-                        or stub_resolver.file_id_for(r.get("target_id", "")) == fid
-                    ]
-                else:
-                    rels_rows = [r for r in rels_rows if r.get("target_id") in entity_ids]
-            else:
-                rels_rows = [r for r in rels_rows if r.get("source_id") in entity_ids or r.get("target_id") in entity_ids]
-
-            seen_rels: set[tuple[str, str, str]] = set()
-            deduped: list[dict] = []
-            for r in rels_rows:
-                key = (r.get("source_id", ""), r.get("target_id", ""), r.get("relation_type", ""))
-                if key not in seen_rels:
-                    seen_rels.add(key)
-                    deduped.append(r)
-            rels_rows = deduped
-
-        file_paths = _file_paths_map(reader)
-        gen = _manifest_gen(reader)
+        file_paths = file_paths_map(reader)
+        gen = manifest_gen(reader)
 
         applied_filters: dict = {}
         if symbol_roles:
@@ -3578,7 +2933,7 @@ def register_tools(
             projection=projection,
         )
         structured.setdefault("meta", {})["resolved_via"] = resolved_via
-        structured["meta"]["pagination"] = _pagination_block(
+        structured["meta"]["pagination"] = pagination_block(
             limit=limit,
             offset=offset,
             total=total_nodes,
@@ -3607,8 +2962,8 @@ def register_tools(
 
     @app.tool(
         title="Get Entity",
-        output_schema=_tool_output_schema(GRAPH_OUTPUT_SCHEMA),
-        meta=_tool_meta("retrieval", True),
+        output_schema=tool_output_schema(GRAPH_OUTPUT_SCHEMA),
+        meta=tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def get_entity(
@@ -3647,7 +3002,7 @@ def register_tools(
         """
         try:
             metadata_keys = validate_metadata_keys(metadata_keys)
-            projection, eff_include_metadata, eff_metadata_keys = _resolve_field_projection(
+            projection, eff_include_metadata, eff_metadata_keys = resolve_field_projection(
                 fields, include_metadata, metadata_keys
             )
         except (ValueError, MetadataFilterError) as e:
@@ -3658,11 +3013,11 @@ def register_tools(
                         hint=f"Use e.g. max_source_chars=4000 (max {limits_obj.max_source_chars}).")
         max_source_chars = min(max_source_chars, limits_obj.max_source_chars)
         try:
-            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = app_context.resolve_repo(repo)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
         _artifact_entry = registry.get(repo_name) if registry else None
-        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        artifact_error = artifact_error_for_resolution(repo_name, _artifact_entry)
         if artifact_error is not None:
             return artifact_error
 
@@ -3698,7 +3053,7 @@ def register_tools(
                                  error_type=CLIENT_ERROR, hint="Use search_entities to find the correct entity_id.")
 
         entity_row = matched.to_pylist()[0]
-        file_paths = _file_paths_map(reader)
+        file_paths = file_paths_map(reader)
 
         rels_table = reader.read_table("rels_views")
         rels_rows: list[dict] = []
@@ -3741,7 +3096,7 @@ def register_tools(
                 smask = pc.equal(storage_table.column("entity_id"), entity_id)
                 storage_rows = storage_table.filter(smask).to_pylist()
 
-        gen = _manifest_gen(reader)
+        gen = manifest_gen(reader)
         markdown, structured = build_dual_output(
             [entity_row], rels_rows, file_paths,
             storage_rows=storage_rows,
@@ -3766,8 +3121,8 @@ def register_tools(
 
     @app.tool(
         title="Trace Path",
-        output_schema=_tool_output_schema(TRACE_PATH_OUTPUT_SCHEMA),
-        meta=_tool_meta("retrieval", True),
+        output_schema=tool_output_schema(TRACE_PATH_OUTPUT_SCHEMA),
+        meta=tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     async def trace_path(
@@ -3831,37 +3186,31 @@ def register_tools(
         """
         try:
             metadata_keys = validate_metadata_keys(metadata_keys)
-            projection, eff_include_metadata, eff_metadata_keys = _resolve_field_projection(
+            projection, eff_include_metadata, eff_metadata_keys = resolve_field_projection(
                 fields, include_metadata, metadata_keys
             )
         except (ValueError, MetadataFilterError) as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="metadata_keys must be a list of strings; fields must be valid node fields or metadata.<key>.")
-        role_mask, validation_err = _validate_rel_filters(symbol_roles, confidence_threshold, relation_direction)
+        role_mask, validation_err = validate_rel_filters(symbol_roles, confidence_threshold, relation_direction)
         if validation_err is not None:
             return validation_err
         try:
-            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = app_context.resolve_repo(repo)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
         _artifact_entry = registry.get(repo_name) if registry else None
-        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        artifact_error = artifact_error_for_resolution(repo_name, _artifact_entry)
         if artifact_error is not None:
             return artifact_error
 
-        column_err = _check_rel_filter_columns(reader, role_mask, confidence_threshold)
+        column_err = check_rel_filter_columns(reader, role_mask, confidence_threshold)
         if column_err is not None:
             return column_err
 
         # T09/T15: normalize to uppercase to match stored relation_type values.
         non_traversable_types: list[str] = []
         if relation_types:
-            relation_types = [rt.upper() for rt in relation_types]
-            # T15: accept legacy inverse names by translating them to their
-            # forward equivalents before the traversability check.
-            relation_types = [
-                inv.name if (inv := INVERSE_TO_FORWARD.get(rt)) else rt
-                for rt in relation_types
-            ]
+            relation_types = normalize_relation_type_names(relation_types)
             # T6 default-deny: an explicit filter can only narrow the
             # structural whitelist, never widen it — non-structural relations
             # (RATIONALE_FOR, future types) are not traversable.
@@ -4132,7 +3481,7 @@ def register_tools(
             "path": path_entries,
             "depth": len(path) - 1,
             "meta": {
-                "artifact_generation": _manifest_gen(reader),
+                "artifact_generation": manifest_gen(reader),
                 "edge_priority": edge_priority_meta,
                 **({"applied_filters": trace_applied_filters} if trace_applied_filters else {}),
                 "resolved_via": resolved_via,
@@ -4143,8 +3492,8 @@ def register_tools(
 
     @app.tool(
         title="Get File Graph",
-        output_schema=_tool_output_schema(FILE_GRAPH_OUTPUT_SCHEMA),
-        meta=_tool_meta("retrieval", True),
+        output_schema=tool_output_schema(FILE_GRAPH_OUTPUT_SCHEMA),
+        meta=tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def get_file_graph(
@@ -4179,21 +3528,21 @@ def register_tools(
         """
         try:
             metadata_keys = validate_metadata_keys(metadata_keys)
-            projection, eff_include_metadata, eff_metadata_keys = _resolve_field_projection(
+            projection, eff_include_metadata, eff_metadata_keys = resolve_field_projection(
                 fields, include_metadata, metadata_keys
             )
         except (ValueError, MetadataFilterError) as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="metadata_keys must be a list of strings; fields must be valid node fields or metadata.<key>.")
         try:
-            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = app_context.resolve_repo(repo)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
         _artifact_entry = registry.get(repo_name) if registry else None
-        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        artifact_error = artifact_error_for_resolution(repo_name, _artifact_entry)
         if artifact_error is not None:
             return artifact_error
 
-        norm_fp = _canonicalize_untrusted_path(str(file_path))
+        norm_fp = canonicalize_input_path(str(file_path))
         fid = reader.file_id_for_path(norm_fp)
         if fid is None:
             return err(f"File not indexed: {norm_fp}",
@@ -4243,8 +3592,8 @@ def register_tools(
                     if matched.num_rows > 0:
                         agent_rows.extend(matched.to_pylist())
 
-        file_paths = _file_paths_map(reader)
-        gen = _manifest_gen(reader)
+        file_paths = file_paths_map(reader)
+        gen = manifest_gen(reader)
 
         # T21: file-level connectivity (both directions) via endpoint resolution.
         resolver = get_resolver(reader)
@@ -4287,8 +3636,8 @@ def register_tools(
 
     @app.tool(
         title="File Connectivity",
-        output_schema=_tool_output_schema(FILE_CONNECTIVITY_OUTPUT_SCHEMA),
-        meta=_tool_meta("retrieval", True),
+        output_schema=tool_output_schema(FILE_CONNECTIVITY_OUTPUT_SCHEMA),
+        meta=tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def file_connectivity(
@@ -4320,26 +3669,26 @@ def register_tools(
             response_format: 'concise' (default), 'detailed'.
             max_tokens: Maximum tokens for content field. Default: 25000.
         """
-        _role_mask, validation_err = _validate_rel_filters(None, min_confidence, direction)
+        _role_mask, validation_err = validate_rel_filters(None, min_confidence, direction)
         if validation_err is not None:
             return validation_err
         try:
-            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = app_context.resolve_repo(repo)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
         _artifact_entry = registry.get(repo_name) if registry else None
-        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        artifact_error = artifact_error_for_resolution(repo_name, _artifact_entry)
         if artifact_error is not None:
             return artifact_error
 
-        norm_fp = _canonicalize_untrusted_path(str(file_path))
+        norm_fp = canonicalize_input_path(str(file_path))
         fid = reader.file_id_for_path(norm_fp)
         if fid is None:
             return err(f"File not indexed: {norm_fp}",
                          error_type=CLIENT_ERROR, hint="Use graph_overview to see all indexed files.")
 
         resolver = get_resolver(reader)
-        gen = _manifest_gen(reader)
+        gen = manifest_gen(reader)
 
         outgoing_rows = [(rel, sf, tf) for rel, sf, tf in resolver.cross_file_edges() if sf == fid]
         incoming_rows = [(rel, sf, tf) for rel, sf, tf in resolver.cross_file_edges() if tf == fid]
@@ -4449,8 +3798,8 @@ def register_tools(
 
     @app.tool(
         title="Search Entities",
-        output_schema=_tool_output_schema(SEARCH_ENTITIES_OUTPUT_SCHEMA),
-        meta=_tool_meta("retrieval", True),
+        output_schema=tool_output_schema(SEARCH_ENTITIES_OUTPUT_SCHEMA),
+        meta=tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def search_entities(
@@ -4525,27 +3874,27 @@ def register_tools(
             metadata_filters = validate_metadata_filters(
                 metadata_filters, max_filters=limits_obj.max_filter_list
             )
-            projection, eff_include_metadata, eff_metadata_keys = _resolve_field_projection(
+            projection, eff_include_metadata, eff_metadata_keys = resolve_field_projection(
                 fields, include_metadata, metadata_keys
             )
         except (ValueError, MetadataFilterError) as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Check metadata_keys/metadata_filters/fields format; allowed ops: eq, neq, exists, missing, in, not_in, contains, contains_any, contains_all; allowed fields: id, type, name, file, start_line, end_line, signature, is_exported, fqn, parent_id, start_byte, end_byte, metadata, metadata_truncated or metadata.<key>.")
-        role_mask, validation_err = _validate_rel_filters(symbol_roles, None, "both")
+        role_mask, validation_err = validate_rel_filters(symbol_roles, None, "both")
         if validation_err is not None:
             return validation_err
-        merged_types, cat_err = _expand_entity_categories(entity_categories, entity_types)
+        merged_types, cat_err = expand_entity_categories(entity_categories, entity_types)
         if cat_err is not None:
             return cat_err
         try:
-            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = app_context.resolve_repo(repo)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
         _artifact_entry = registry.get(repo_name) if registry else None
-        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        artifact_error = artifact_error_for_resolution(repo_name, _artifact_entry)
         if artifact_error is not None:
             return artifact_error
 
-        column_err = _check_rel_filter_columns(reader, role_mask, None)
+        column_err = check_rel_filter_columns(reader, role_mask, None)
         if column_err is not None:
             return column_err
 
@@ -4610,7 +3959,7 @@ def register_tools(
         # bsg.quarantined) suppressed by default, reported for transparency.
         quarantined_suppressed = 0
         if not include_quarantined:
-            quarantined_ids = _quarantined_entity_ids(table)
+            quarantined_ids = quarantined_entity_ids(table)
             quarantined_suppressed = len(quarantined_ids)
             if quarantined_ids:
                 table = table.filter(
@@ -4623,12 +3972,12 @@ def register_tools(
                 )
 
         if metadata_filters:
-            table = _filter_table_by_metadata(table, metadata_filters)
+            table = filter_table_by_metadata(table, metadata_filters)
 
         total = table.num_rows
 
-        file_paths = _file_paths_map(reader)
-        gen = _manifest_gen(reader)
+        file_paths = file_paths_map(reader)
+        gen = manifest_gen(reader)
 
         # T8: deterministic kind-aware ranking — reorders only, recall
         # unchanged. Full match set is scored before the limit slice so
@@ -4705,7 +4054,7 @@ def register_tools(
                 "total_matches": total,
                 "returned": len(rows),
                 "artifact_generation": gen,
-                "pagination": _pagination_block(
+                "pagination": pagination_block(
                     limit=limit, offset=0, total=total, returned=len(rows)
                 ),
             },
@@ -4725,8 +4074,8 @@ def register_tools(
 
     @app.tool(
         title="Get Communities",
-        output_schema=_tool_output_schema(GET_COMMUNITIES_OUTPUT_SCHEMA),
-        meta=_tool_meta("refinement", True),
+        output_schema=tool_output_schema(GET_COMMUNITIES_OUTPUT_SCHEMA),
+        meta=tool_meta("refinement", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def get_communities(
@@ -4763,16 +4112,16 @@ def register_tools(
                 hint=f"Allowed details: {list(allowed_details)}.",
             )
         try:
-            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = app_context.resolve_repo(repo)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
         _artifact_entry = registry.get(repo_name) if registry else None
-        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        artifact_error = artifact_error_for_resolution(repo_name, _artifact_entry)
         if artifact_error is not None:
             return artifact_error
         entry = registry.get(repo_name) if registry else None
         if entry:
-            artifact_err = _check_artifact_for_repo(entry)
+            artifact_err = check_artifact_for_repo(entry)
             if artifact_err:
                 return err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
         root = Path(entry.path).resolve() if entry else Path(repo_name)
@@ -4918,7 +4267,7 @@ def register_tools(
                 "meta": {
                     **meta_block,
                     "section": "summary",
-                    "pagination": _pagination_block(
+                    "pagination": pagination_block(
                         limit=len(summary_rows),
                         offset=0,
                         total=len(summary_rows),
@@ -4969,7 +4318,7 @@ def register_tools(
                 "meta": {
                     **meta_block,
                     "section": "cards",
-                    "pagination": _pagination_block(
+                    "pagination": pagination_block(
                         limit=len(selected) if truncated else matched_total,
                         offset=0,
                         total=matched_total,
@@ -4990,7 +4339,7 @@ def register_tools(
                 "meta": {
                     **meta_block,
                     "section": "candidates",
-                    "pagination": _pagination_block(
+                    "pagination": pagination_block(
                         limit=candidate_count,
                         offset=0,
                         total=candidate_count,
@@ -5032,7 +4381,7 @@ def register_tools(
             "meta": {
                 **meta_block,
                 "section": "members",
-                "pagination": _pagination_block(
+                "pagination": pagination_block(
                     limit=len(member_rows) if truncated else member_total,
                     offset=0,
                     total=member_total,
@@ -5049,8 +4398,8 @@ def register_tools(
 
     @app.tool(
         title="Profile Entities",
-        output_schema=_tool_output_schema(PROFILE_ENTITIES_OUTPUT_SCHEMA),
-        meta=_tool_meta("refinement", True),
+        output_schema=tool_output_schema(PROFILE_ENTITIES_OUTPUT_SCHEMA),
+        meta=tool_meta("refinement", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def profile_entities(
@@ -5175,16 +4524,16 @@ def register_tools(
             )
 
         try:
-            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = app_context.resolve_repo(repo)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
         _artifact_entry = registry.get(repo_name) if registry else None
-        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        artifact_error = artifact_error_for_resolution(repo_name, _artifact_entry)
         if artifact_error is not None:
             return artifact_error
         entry = registry.get(repo_name) if registry else None
         if entry:
-            artifact_err = _check_artifact_for_repo(entry)
+            artifact_err = check_artifact_for_repo(entry)
             if artifact_err:
                 return err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
 
@@ -5211,7 +4560,7 @@ def register_tools(
             return [lowered]
 
         import fnmatch as _fnmatch
-        quarantined_ids = set() if include_quarantined else _quarantined_entity_ids(table)
+        quarantined_ids = set() if include_quarantined else quarantined_entity_ids(table)
 
         # One parameterized walk + one grouping helper serve the single-call,
         # multi-group_by, and preset shapes with identical engine semantics.
@@ -5538,8 +4887,8 @@ def register_tools(
 
     @app.tool(
         title="Refine Report",
-        output_schema=_tool_output_schema(REFINE_REPORT_OUTPUT_SCHEMA),
-        meta=_tool_meta("refinement", True),
+        output_schema=tool_output_schema(REFINE_REPORT_OUTPUT_SCHEMA),
+        meta=tool_meta("refinement", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def refine_report(repo: str | None = None, section: str = "summary") -> ToolResult:
@@ -5567,16 +4916,16 @@ def register_tools(
                 hint=f"Allowed sections: {list(allowed_sections)}.",
             )
         try:
-            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = app_context.resolve_repo(repo)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
         _artifact_entry = registry.get(repo_name) if registry else None
-        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        artifact_error = artifact_error_for_resolution(repo_name, _artifact_entry)
         if artifact_error is not None:
             return artifact_error
         entry = registry.get(repo_name) if registry else None
         if entry:
-            artifact_err = _check_artifact_for_repo(entry)
+            artifact_err = check_artifact_for_repo(entry)
             if artifact_err:
                 return err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
         root = str(Path(entry.path).resolve()) if entry else repo_name
@@ -5675,7 +5024,7 @@ def register_tools(
         bundle_hash = (community_review or {}).get("bundle_hash")
         meta_block = {
             "repo": repo_name,
-            "artifact_generation": _manifest_gen(reader),
+            "artifact_generation": manifest_gen(reader),
             "latest_run_uuid": latest_run_uuid,
             "reported_run_uuid": reported_run_uuid,
             "enrich_artifacts_available": enrich_artifacts_available,
@@ -5892,8 +5241,8 @@ def register_tools(
 
     @app.tool(
         title="Get Delta",
-        output_schema=_tool_output_schema(GET_DELTA_OUTPUT_SCHEMA),
-        meta=_tool_meta("retrieval", True),
+        output_schema=tool_output_schema(GET_DELTA_OUTPUT_SCHEMA),
+        meta=tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def get_delta(
@@ -5925,11 +5274,11 @@ def register_tools(
             response_format: 'concise' (default), 'detailed'.
         """
         try:
-            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = app_context.resolve_repo(repo)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
         _artifact_entry = registry.get(repo_name) if registry else None
-        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        artifact_error = artifact_error_for_resolution(repo_name, _artifact_entry)
         if artifact_error is not None:
             return artifact_error
 
@@ -5948,7 +5297,7 @@ def register_tools(
         _delta_total = delta_stats.get("_total_changes", len(changes))
         _delta_offset = delta_stats.get("_offset", offset)
         _delta_limit = delta_stats.get("_limit", limit)
-        structured["meta"]["pagination"] = _pagination_block(
+        structured["meta"]["pagination"] = pagination_block(
             limit=_delta_limit if isinstance(_delta_limit, int) else limit,
             offset=_delta_offset if isinstance(_delta_offset, int) else offset,
             total=_delta_total if isinstance(_delta_total, int) else len(changes),
@@ -5959,8 +5308,8 @@ def register_tools(
 
     @app.tool(
         title="Refine Trial",
-        output_schema=_tool_output_schema(REFINE_TRIAL_OUTPUT_SCHEMA),
-        meta=_tool_meta("refinement", False),
+        output_schema=tool_output_schema(REFINE_TRIAL_OUTPUT_SCHEMA),
+        meta=tool_meta("refinement", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True, idempotentHint=False),
     )
     def refine_trial(
@@ -5988,16 +5337,16 @@ def register_tools(
             budget_minutes: Wall-clock budget override for this trial's gate (default: refinement_loop.budget_minutes=45, cumulative over the journal).
         """
         try:
-            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = app_context.resolve_repo(repo)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
         _artifact_entry = registry.get(repo_name) if registry else None
-        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        artifact_error = artifact_error_for_resolution(repo_name, _artifact_entry)
         if artifact_error is not None:
             return artifact_error
         entry = registry.get(repo_name) if registry else None
         if entry:
-            artifact_err = _check_artifact_for_repo(entry)
+            artifact_err = check_artifact_for_repo(entry)
             if artifact_err:
                 return err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
         root = Path(entry.path).resolve() if entry else Path(repo_name).resolve()
@@ -6072,8 +5421,8 @@ def register_tools(
 
     @app.tool(
         title="Refine Apply",
-        output_schema=_tool_output_schema(REFINE_APPLY_OUTPUT_SCHEMA),
-        meta=_tool_meta("refinement", False),
+        output_schema=tool_output_schema(REFINE_APPLY_OUTPUT_SCHEMA),
+        meta=tool_meta("refinement", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True, idempotentHint=True),
     )
     def refine_apply(
@@ -6116,16 +5465,16 @@ def register_tools(
             model: Model tag for label_model (free form).
         """
         try:
-            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = app_context.resolve_repo(repo)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
         _artifact_entry = registry.get(repo_name) if registry else None
-        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        artifact_error = artifact_error_for_resolution(repo_name, _artifact_entry)
         if artifact_error is not None:
             return artifact_error
         entry = registry.get(repo_name) if registry else None
         if entry:
-            artifact_err = _check_artifact_for_repo(entry)
+            artifact_err = check_artifact_for_repo(entry)
             if artifact_err:
                 return err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
         root = Path(entry.path).resolve() if entry else Path(repo_name).resolve()
@@ -6264,8 +5613,8 @@ def register_tools(
 
     @app.tool(
         title="Read Artifact Table",
-        output_schema=_tool_output_schema(READ_ARTIFACT_TABLE_OUTPUT_SCHEMA),
-        meta=_tool_meta("refinement", True),
+        output_schema=tool_output_schema(READ_ARTIFACT_TABLE_OUTPUT_SCHEMA),
+        meta=tool_meta("refinement", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def read_artifact_table(
@@ -6320,16 +5669,16 @@ def register_tools(
                          "(value not required for is_null/not_null).",
                 )
         try:
-            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = app_context.resolve_repo(repo)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
         _artifact_entry = registry.get(repo_name) if registry else None
-        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        artifact_error = artifact_error_for_resolution(repo_name, _artifact_entry)
         if artifact_error is not None:
             return artifact_error
         entry = registry.get(repo_name) if registry else None
         if entry:
-            artifact_err = _check_artifact_for_repo(entry)
+            artifact_err = check_artifact_for_repo(entry)
             if artifact_err:
                 return err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
 
@@ -6367,7 +5716,7 @@ def register_tools(
                     "repo": repo_name,
                     "resolved_via": resolved_via,
                     "describe": True,
-                    "pagination": _pagination_block(
+                    "pagination": pagination_block(
                         limit=len(sections),
                         offset=0,
                         total=len(sections),
@@ -6404,7 +5753,7 @@ def register_tools(
                     "table": table,
                     "offset": empty_offset,
                     "limit": empty_limit,
-                    "pagination": _pagination_block(
+                    "pagination": pagination_block(
                         limit=empty_limit,
                         offset=empty_offset,
                         total=0,
@@ -6511,7 +5860,7 @@ def register_tools(
                 parsed.append(r)
             rows = parsed
 
-        pagination = _pagination_block(
+        pagination = pagination_block(
             limit=limit_clamped,
             offset=offset_clamped,
             total=total_unfiltered,
@@ -6566,8 +5915,8 @@ def register_tools(
 
     @app.tool(
         title="Batho Status",
-        output_schema=_tool_output_schema(BATHO_STATUS_OUTPUT_SCHEMA),
-        meta=_tool_meta("diagnostics", True),
+        output_schema=tool_output_schema(BATHO_STATUS_OUTPUT_SCHEMA),
+        meta=tool_meta("diagnostics", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def batho_status(repo: str | None = None) -> ToolResult:
@@ -6626,7 +5975,7 @@ def register_tools(
             dangling_edges = None
             if has_art:
                 try:
-                    r = _pool.get_by_repo(entry.name) if registry and registry.get(entry.name) else _pool.get_by_root(entry.path)
+                    r = reader_pool.get_by_repo(entry.name) if registry and registry.get(entry.name) else reader_pool.get_by_root(entry.path)
                     if is_primary:
                         health_reader = r
                     runs = r.get_all_runs()
@@ -6708,9 +6057,9 @@ def register_tools(
         if health_reader is None and primary_entry is not None and RepoRegistry.has_artifact(primary_entry):
             try:
                 health_reader = (
-                    _pool.get_by_repo(primary_entry.name)
+                    reader_pool.get_by_repo(primary_entry.name)
                     if registry and registry.get(primary_entry.name)
-                    else _pool.get_by_root(primary_entry.path)
+                    else reader_pool.get_by_root(primary_entry.path)
                 )
             except Exception:
                 health_reader = None
@@ -6742,8 +6091,8 @@ def register_tools(
 
     @app.tool(
         title="Batho List Runs",
-        output_schema=_tool_output_schema(BATHO_LIST_RUNS_OUTPUT_SCHEMA),
-        meta=_tool_meta("diagnostics", True),
+        output_schema=tool_output_schema(BATHO_LIST_RUNS_OUTPUT_SCHEMA),
+        meta=tool_meta("diagnostics", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def batho_list_runs(
@@ -6763,11 +6112,11 @@ def register_tools(
             limit: Maximum runs to return. Default: 20.
         """
         try:
-            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = app_context.resolve_repo(repo)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
         _artifact_entry = registry.get(repo_name) if registry else None
-        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        artifact_error = artifact_error_for_resolution(repo_name, _artifact_entry)
         if artifact_error is not None:
             return artifact_error
 
@@ -6803,7 +6152,7 @@ def register_tools(
             "total_runs": len(runs),
             "resolved_via": resolved_via,
             "meta": {
-                "pagination": _pagination_block(
+                "pagination": pagination_block(
                     limit=limit,
                     offset=0,
                     total=len(runs),
@@ -6820,8 +6169,8 @@ def register_tools(
 
     @app.tool(
         title="Batho Build",
-        output_schema=_tool_output_schema(BATHO_BUILD_OUTPUT_SCHEMA),
-        meta=_tool_meta("admin", False),
+        output_schema=tool_output_schema(BATHO_BUILD_OUTPUT_SCHEMA),
+        meta=tool_meta("admin", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=True, destructiveHint=True),
     )
     async def batho_build(
@@ -6848,7 +6197,7 @@ def register_tools(
             graph_backend: Graph engine backend ('networkx').
         """
         try:
-            root_path, repo_name, _resolved_via = _resolve_lifecycle_target(repo, default_root, registry)
+            root_path, repo_name, _resolved_via = resolve_lifecycle_target(repo, default_root, registry)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Specify a repo parameter or start server with --root.")
 
@@ -6865,7 +6214,7 @@ def register_tools(
             # run_build already acquires InterProcessLock internally on
             # <root>/.batho/batho.lock, so no outer lock is needed here.
             res = await asyncio.to_thread(run_build, options)
-            _pool.invalidate(repo_name, root_path=root_path)
+            reader_pool.invalidate(repo_name, root_path=root_path)
             res_dict = _as_dict(res)
 
             if not res_dict.get("success", False):
@@ -6898,8 +6247,8 @@ def register_tools(
 
     @app.tool(
         title="Batho Patch",
-        output_schema=_tool_output_schema(BATHO_PATCH_OUTPUT_SCHEMA),
-        meta=_tool_meta("admin", False),
+        output_schema=tool_output_schema(BATHO_PATCH_OUTPUT_SCHEMA),
+        meta=tool_meta("admin", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=True, destructiveHint=True, idempotentHint=True),
     )
     async def batho_patch(
@@ -6927,7 +6276,7 @@ def register_tools(
             graph_backend: Graph engine backend.
         """
         try:
-            root_path, repo_name, _resolved_via = _resolve_lifecycle_target(repo, default_root, registry)
+            root_path, repo_name, _resolved_via = resolve_lifecycle_target(repo, default_root, registry)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Specify a repo parameter or start server with --root.")
 
@@ -6954,7 +6303,7 @@ def register_tools(
             # run_patch already acquires InterProcessLock internally on
             # <root>/.batho/batho.lock, so no outer lock is needed here.
             res = await asyncio.to_thread(run_patch, options)
-            _pool.invalidate(repo_name, root_path=root_path)
+            reader_pool.invalidate(repo_name, root_path=root_path)
             res_dict = _as_dict(res)
 
             if not res_dict.get("success", False):
@@ -6995,8 +6344,8 @@ def register_tools(
 
     @app.tool(
         title="Batho Export",
-        output_schema=_tool_output_schema(BATHO_EXPORT_OUTPUT_SCHEMA),
-        meta=_tool_meta("admin", False),
+        output_schema=tool_output_schema(BATHO_EXPORT_OUTPUT_SCHEMA),
+        meta=tool_meta("admin", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=True, destructiveHint=True),
     )
     async def batho_export(
@@ -7033,7 +6382,7 @@ def register_tools(
             return err(f"Invalid view '{view}'. Must be one of {sorted(VALID_EXPORT_VIEWS)}.", error_type=CLIENT_ERROR)
 
         try:
-            root_path, repo_name, _resolved_via = _resolve_lifecycle_target(repo, default_root, registry)
+            root_path, repo_name, _resolved_via = resolve_lifecycle_target(repo, default_root, registry)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Specify a repo parameter or start server with --root.")
 
@@ -7099,8 +6448,8 @@ def register_tools(
 
     @app.tool(
         title="Batho History",
-        output_schema=_tool_output_schema(BATHO_HISTORY_OUTPUT_SCHEMA),
-        meta=_tool_meta("diagnostics", True),
+        output_schema=tool_output_schema(BATHO_HISTORY_OUTPUT_SCHEMA),
+        meta=tool_meta("diagnostics", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
     def batho_history(
@@ -7132,11 +6481,11 @@ def register_tools(
             return err("Parameter 'since' can only be used with 'entity_id'.", error_type=CLIENT_ERROR, hint="Remove 'since' or use it with 'entity_id'.")
 
         try:
-            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = app_context.resolve_repo(repo)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
         _artifact_entry = registry.get(repo_name) if registry else None
-        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        artifact_error = artifact_error_for_resolution(repo_name, _artifact_entry)
         if artifact_error is not None:
             return artifact_error
 
@@ -7184,7 +6533,7 @@ def register_tools(
             structured = {"entity_id": entity_id, "history": history}
 
         else:  # file_path
-            norm_fp = _canonicalize_untrusted_path(str(file_path))
+            norm_fp = canonicalize_input_path(str(file_path))
             results = _changelog_with_paths(reader, reader.get_file_changelog_raw(rel_path=norm_fp))
             lines = [f"## Node Changes for File `{norm_fp}`", ""]
             if not results:
@@ -7200,7 +6549,7 @@ def register_tools(
         history_total = len(history_items)
         structured["meta"] = {
             "resolved_via": resolved_via,
-            "pagination": _pagination_block(
+            "pagination": pagination_block(
                 limit=history_total,
                 offset=0,
                 total=history_total,
@@ -7211,8 +6560,8 @@ def register_tools(
 
     @app.tool(
         title="Batho GC",
-        output_schema=_tool_output_schema(BATHO_GC_OUTPUT_SCHEMA),
-        meta=_tool_meta("admin", False),
+        output_schema=tool_output_schema(BATHO_GC_OUTPUT_SCHEMA),
+        meta=tool_meta("admin", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True),
     )
     async def batho_gc(
@@ -7245,7 +6594,7 @@ def register_tools(
             return err("subcommand='runs' requires older_than parameter.", error_type=CLIENT_ERROR)
 
         try:
-            root_path, repo_name, _resolved_via = _resolve_lifecycle_target(repo, default_root, registry)
+            root_path, repo_name, _resolved_via = resolve_lifecycle_target(repo, default_root, registry)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Specify a repo parameter or start server with --root.")
 
@@ -7259,7 +6608,7 @@ def register_tools(
                 older_than=older_than,
             )
             res = await asyncio.to_thread(_with_repo_lock, root_path, lambda: run_gc(options))
-            _pool.invalidate(repo_name, root_path=root_path)
+            reader_pool.invalidate(repo_name, root_path=root_path)
             res_dict = _as_dict(res)
 
             msg = res_dict.get("message", f"GC {subcommand} completed successfully.")
@@ -7272,8 +6621,8 @@ def register_tools(
 
     @app.tool(
         title="Batho Fix",
-        output_schema=_tool_output_schema(BATHO_FIX_OUTPUT_SCHEMA),
-        meta=_tool_meta("admin", False),
+        output_schema=tool_output_schema(BATHO_FIX_OUTPUT_SCHEMA),
+        meta=tool_meta("admin", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True),
     )
     async def batho_fix(
@@ -7308,7 +6657,7 @@ def register_tools(
             )
 
         try:
-            root_path, repo_name, _resolved_via = _resolve_lifecycle_target(repo, default_root, registry)
+            root_path, repo_name, _resolved_via = resolve_lifecycle_target(repo, default_root, registry)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Specify a repo parameter or start server with --root.")
 
@@ -7347,7 +6696,7 @@ def register_tools(
 
         try:
             result, markdown_report = await asyncio.to_thread(_run_fix_locked)
-            _pool.invalidate(repo_name, root_path=root_path)
+            reader_pool.invalidate(repo_name, root_path=root_path)
 
             summary = getattr(result, "summary", None)
             repairs = getattr(result, "repairs", []) or []
@@ -7371,8 +6720,8 @@ def register_tools(
 
     @app.tool(
         title="Batho Load",
-        output_schema=_tool_output_schema(BATHO_LOAD_OUTPUT_SCHEMA),
-        meta=_tool_meta("admin", False),
+        output_schema=tool_output_schema(BATHO_LOAD_OUTPUT_SCHEMA),
+        meta=tool_meta("admin", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True),
     )
     async def batho_load(
@@ -7397,7 +6746,7 @@ def register_tools(
             force: Overwrite existing artifact without prompting.
         """
         try:
-            root_path, repo_name, _resolved_via = _resolve_lifecycle_target(repo, default_root, registry)
+            root_path, repo_name, _resolved_via = resolve_lifecycle_target(repo, default_root, registry)
         except ValueError as e:
             return err(str(e), error_type=CLIENT_ERROR, hint="Specify a repo parameter or start server with --root.")
 
@@ -7419,7 +6768,7 @@ def register_tools(
                 force=force,
             )
             res = await asyncio.to_thread(_with_repo_lock, root_path, lambda: run_load(options))
-            _pool.invalidate(repo_name, root_path=root_path)
+            reader_pool.invalidate(repo_name, root_path=root_path)
             res_dict = _as_dict(res)
 
             if not res_dict.get("success", False):
@@ -7453,6 +6802,7 @@ def register_tools(
             default_root=default_root,
             config=sessions_cfg_obj,
             bindings=session_bindings,
+            app_context=app_context,
         )
 
     # -------------------------------------------------------------------
@@ -7462,12 +6812,7 @@ def register_tools(
     # each function definition, to avoid re-indenting 19 multi-line bodies.
     # -------------------------------------------------------------------
     def _remove_tool(tool_name: str) -> None:
-        try:
-            app.local_provider.remove_tool(tool_name)
-            LOGGER.info("mcp_tool_disabled", tool=tool_name)
-        except Exception:
-            # Tool may not exist if it was never registered; safe to skip.
-            pass
+        mcp_framework.remove_app_tool(app, tool_name)
 
     if effective_profile == "default":
         for tool_name in _tools_to_remove():
@@ -7488,26 +6833,24 @@ def register_tools(
             profile=effective_profile,
             allowed_names=allowed_names,
             app=app,
+            app_context=app_context,
             _tool_names_getter=_app_tool_names,
         )
         register_merged_tools(app, merged_ctx)
         for tool_name in sorted(_app_tool_names() - set(allowed_names)):
             _remove_tool(tool_name)
 
-    try:
+    components = mcp_framework.try_enumerate_app_components(app)
+    if components is not None:
         status_server_state["tool_count"] = sum(
-            1 for component in app.local_provider._components.values()
-            if isinstance(component, Tool)
+            1 for component in components if isinstance(component, Tool)
         )
-    except Exception:
-        if effective_profile == "default":
-            status_server_state["tool_count"] = len(
-                _ALL_TOOL_NAMES - _tools_to_remove()
-            )
-        else:
-            status_server_state["tool_count"] = len(
-                _app_tool_names() & set(allowed_names)
-            )
+    elif effective_profile == "default":
+        status_server_state["tool_count"] = len(
+            _ALL_TOOL_NAMES - _tools_to_remove()
+        )
+    else:
+        status_server_state["tool_count"] = len(allowed_names)
 
     if session_service_obj is not None:
         app.add_middleware(
@@ -7525,6 +6868,7 @@ def register_tools(
         bindings=session_bindings,
         registry=registry,
         default_root=default_root,
+        app_context=app_context,
     )
 
 

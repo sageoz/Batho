@@ -12,28 +12,28 @@ import json
 from pathlib import Path
 from typing import Any
 
-import pyarrow as pa
 from fastmcp import FastMCP
 from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
+from batho.mcp._support import (
+    PAGINATION_SCHEMA,
+    artifact_preflight_error,
+    file_paths_map,
+    manifest_gen,
+    mark_schema,
+    normalize_repo_path,
+    pagination_block,
+    resolve_repo_for_ctx,
+    result_meta,
+    safe_int,
+    safe_table,
+    tool_meta,
+    tool_output_schema,
+)
 from batho.mcp.community_summaries import load_communities
 from batho.mcp.delta_reader import find_latest_patch_run
-from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
-from batho.mcp.tools import (
-    _PAGINATION_SCHEMA,
-    _check_artifact_for_repo,
-    _file_paths_map,
-    _manifest_gen,
-    _mark_schema,
-    _pagination_block,
-    _resolve_repo,
-    _resolve_repo_target,
-    _tool_meta,
-    _tool_output_schema,
-)
-from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
-from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
+from batho.mcp.errors import CLIENT_ERROR, err
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="mcp.merged.changes")
@@ -142,7 +142,7 @@ _SCHEMA_COMMUNITY: dict[str, Any] = {
 }
 
 _SCHEMA_PAGINATION_NULLABLE: dict[str, Any] = {
-    "anyOf": [_PAGINATION_SCHEMA, {"type": "null"}],
+    "anyOf": [PAGINATION_SCHEMA, {"type": "null"}],
 }
 
 _SCHEMA_META: dict[str, Any] = {
@@ -167,7 +167,7 @@ _SCHEMA_META: dict[str, Any] = {
     "additionalProperties": True,
 }
 
-SCHEMA: dict[str, Any] = _mark_schema({
+SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "artifact_generation": {"type": "integer"},
@@ -195,57 +195,12 @@ SCHEMA: dict[str, Any] = _mark_schema({
 CHANGES_OUTPUT_SCHEMA = SCHEMA
 
 
-def _safe_table(reader: Any, logical_name: str) -> pa.Table:
-    try:
-        table = reader.read_table(logical_name)
-    except Exception as exc:
-        LOGGER.warning(
-            "changes_table_read_failed",
-            table=logical_name,
-            error_type=type(exc).__name__,
-        )
-        return pa.table({})
-    if not isinstance(table, pa.Table):
-        return pa.table({})
-    return table
 
 
-def _resolve_repo_for_ctx(
-    repo: str | None,
-    ctx: Any,
-) -> tuple[str, BathoBundleReader, str]:
-    try:
-        return _resolve_repo(repo, ctx.default_root)
-    except ValueError:
-        registry = getattr(ctx, "registry", None)
-        if registry is None:
-            raise
-        target, resolved_via = _resolve_repo_target(
-            repo, registry, ctx.default_root
-        )
-        entry = registry.get(target)
-        if entry is not None:
-            return target, BathoBundleReader(entry.artifact_dir), resolved_via
-        artifact_dir = resolve_bundle_dir(target)
-        return target, BathoBundleReader(artifact_dir), resolved_via
 
 
-def _safe_int(value: Any, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
 
 
-def _normalize_path(path: Any) -> str:
-    if path is None:
-        return ""
-    normalized = str(path).replace("\\", "/").strip()
-    while normalized.startswith("./"):
-        normalized = normalized[2:]
-    while "//" in normalized:
-        normalized = normalized.replace("//", "/")
-    return normalized
 
 
 def _normalize_changed_fields(value: Any) -> list[str]:
@@ -307,16 +262,16 @@ def _normalize_run(row: dict[str, Any]) -> dict[str, Any]:
         "status": str(row.get("status") or ""),
         "git_commit": None if commit is None else str(commit),
         "git_branch": None if branch is None else str(branch),
-        "entity_count": _safe_int(row.get("entity_count"), 0),
-        "rel_count": _safe_int(row.get("rel_count"), 0),
-        "file_count": _safe_int(row.get("file_count"), 0),
+        "entity_count": safe_int(row.get("entity_count"), 0),
+        "rel_count": safe_int(row.get("rel_count"), 0),
+        "file_count": safe_int(row.get("file_count"), 0),
     }
 
 
 def _load_runs(
     reader: Any,
 ) -> tuple[list[dict[str, Any]], bool]:
-    table = _safe_table(reader, "runs")
+    table = safe_table(reader, "runs")
     if not table.schema.names:
         return [], False
     try:
@@ -424,7 +379,7 @@ def _select_runs(
 def _load_changelog(
     reader: Any,
 ) -> tuple[list[dict[str, Any]], bool]:
-    table = _safe_table(reader, "file_changelog")
+    table = safe_table(reader, "file_changelog")
     names = set(table.schema.names)
     if not names or not _CHANGELOG_REQUIRED_COLUMNS.issubset(names):
         return [], False
@@ -445,7 +400,7 @@ def _load_changelog(
 
 def _load_file_paths(reader: Any) -> dict[Any, str]:
     try:
-        return _file_paths_map(reader)
+        return file_paths_map(reader)
     except Exception as exc:
         LOGGER.warning(
             "changes_file_paths_unavailable",
@@ -503,7 +458,7 @@ def _change_sort_key(
 
 
 def _load_communities(reader: Any) -> list[dict[str, Any]] | None:
-    table = _safe_table(reader, "communities")
+    table = safe_table(reader, "communities")
     if table.schema.names:
         try:
             return [
@@ -708,8 +663,8 @@ def register(app: FastMCP, ctx: Any) -> None:
 
     @app.tool(
         title="Batho Changes",
-        output_schema=_tool_output_schema(SCHEMA),
-        meta=_tool_meta("retrieval", True),
+        output_schema=tool_output_schema(SCHEMA),
+        meta=tool_meta("retrieval", True),
         annotations=ToolAnnotations(
             readOnlyHint=True,
             openWorldHint=False,
@@ -857,7 +812,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                     error_type=CLIENT_ERROR,
                     hint="Pass a repo-relative path like 'src/app.py'.",
                 )
-            normalized_file_path = _normalize_path(file_path)
+            normalized_file_path = normalize_repo_path(file_path)
             if not normalized_file_path:
                 return err(
                     "file_path must be a non-empty repo-relative path.",
@@ -866,7 +821,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                 )
 
         try:
-            repo_name, reader, resolved_via = _resolve_repo_for_ctx(repo, ctx)
+            repo_name, reader, resolved_via = resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
             return err(
                 str(exc),
@@ -879,24 +834,11 @@ def register(app: FastMCP, ctx: Any) -> None:
             if getattr(ctx, "registry", None)
             else None
         )
-        if entry is not None:
-            artifact_err = _check_artifact_for_repo(entry)
-            if artifact_err:
-                return err(
-                    artifact_err,
-                    error_type=EXTERNAL_ERROR,
-                    hint="Run 'batho build' first to create the artifact.",
-                )
-        root = str(Path(entry.path).resolve()) if entry is not None else repo_name
-        manifest_path = resolve_bundle_dir(root) / "meta.json"
-        if not manifest_path.exists():
-            return err(
-                f"No Batho artifact found at {manifest_path.parent}.",
-                error_type=EXTERNAL_ERROR,
-                hint="Run 'batho build' first to create the artifact.",
-            )
+        artifact_err = artifact_preflight_error(repo_name, entry)
+        if artifact_err is not None:
+            return artifact_err
 
-        generation = _manifest_gen(reader)
+        generation = manifest_gen(reader)
         runs_raw, runs_available = _load_runs(reader)
         selected_run_rows, select_err = _select_runs(
             reader=reader,
@@ -939,7 +881,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                     ):
                         continue
                 if normalized_file_path is not None:
-                    row_path = _normalize_path(
+                    row_path = normalize_repo_path(
                         _change_path(row, file_paths)
                     )
                     if row_path != normalized_file_path:
@@ -978,7 +920,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             page_changes: list[dict[str, Any]] = []
         else:
             page_changes = filtered_changes[offset : offset + limit]
-            pagination = _pagination_block(
+            pagination = pagination_block(
                 limit=limit,
                 offset=offset,
                 total=len(filtered_changes),
@@ -1040,4 +982,5 @@ def register(app: FastMCP, ctx: Any) -> None:
         return ToolResult(
             content=[TextContent(type="text", text=markdown)],
             structured_content=structured,
+            meta=result_meta(structured),
         )

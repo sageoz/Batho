@@ -476,7 +476,7 @@ def test_err_sanitizes_traceback_and_raw_exception_repr():
 async def test_internal_exception_returns_clean_server_error_envelope(
     tmp_path: Path, built_artifact: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    import batho.mcp.tools as tools_mod
+    from batho.mcp._support import McpAppContext
 
     def _boom(*_a, **_k):
         raise RuntimeError(
@@ -486,7 +486,7 @@ async def test_internal_exception_returns_clean_server_error_envelope(
             "ValueError('raw secret')"
         )
 
-    monkeypatch.setattr(tools_mod, "_resolve_repo", _boom)
+    monkeypatch.setattr(McpAppContext, "resolve_repo", _boom)
     app = _make_export_app(tmp_path, built_artifact)
     res = await app.call_tool("graph_query", {"repo": "sample"})
     assert res.is_error

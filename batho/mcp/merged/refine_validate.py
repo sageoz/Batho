@@ -18,29 +18,26 @@ from fastmcp import FastMCP
 from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
+from batho.mcp._support import (
+    REPO_META_SCHEMA,
+    artifact_preflight_error,
+    mark_schema,
+    resolve_repo_for_ctx,
+    result_meta,
+    tool_meta,
+    tool_output_schema,
+)
 from batho.mcp.status import (
-    _read_table,
-    _table_rows,
+    read_table_or_none,
+    table_rows,
     artifact_identity,
 )
-from batho.mcp.errors import err
-from batho.mcp.tools import (
-    CLIENT_ERROR,
-    EXTERNAL_ERROR,
-    _check_artifact_for_repo,
-    _mark_schema,
-    _resolve_repo,
-    _resolve_repo_target,
-    _tool_meta,
-    _tool_output_schema,
-)
+from batho.mcp.errors import CLIENT_ERROR, err
 from batho.modules.agent_layer.decision_fragments import (
     merge_and_validate_documents,
 )
 from batho.modules.enrich.plugin_validation import validate_plugin_contents
 from batho.modules.graph.community_decisions import validate_decisions_document
-from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
-from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="mcp.merged.refine_validate")
@@ -140,18 +137,8 @@ _FILE_RESULT_SCHEMA: dict[str, Any] = {
     "additionalProperties": True,
 }
 
-_META_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "repo": {"type": "string"},
-        "resolved_via": {"type": "string"},
-        "artifact_generation": {"type": "integer"},
-    },
-    "required": ["repo", "resolved_via", "artifact_generation"],
-    "additionalProperties": True,
-}
 
-SCHEMA: dict[str, Any] = _mark_schema({
+SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "artifact_generation": {"type": "integer"},
@@ -159,7 +146,7 @@ SCHEMA: dict[str, Any] = _mark_schema({
         "file_results": {"type": "array", "items": _FILE_RESULT_SCHEMA},
         "journal_written": {"type": "boolean", "const": False},
         "published": {"type": "boolean", "const": False},
-        "meta": _META_SCHEMA,
+        "meta": REPO_META_SCHEMA,
     },
     "required": [
         "artifact_generation",
@@ -173,24 +160,6 @@ SCHEMA: dict[str, Any] = _mark_schema({
 })
 
 
-def _resolve_repo_for_ctx(
-    repo: str | None,
-    ctx: Any,
-) -> tuple[str, Any, str]:
-    try:
-        return _resolve_repo(repo, ctx.default_root)
-    except ValueError:
-        registry = getattr(ctx, "registry", None)
-        if registry is None:
-            raise
-        target, resolved_via = _resolve_repo_target(
-            repo, registry, ctx.default_root
-        )
-        entry = registry.get(target)
-        if entry is not None:
-            return target, BathoBundleReader(entry.artifact_dir), resolved_via
-        artifact_dir = resolve_bundle_dir(target)
-        return target, BathoBundleReader(artifact_dir), resolved_via
 
 
 def _validate_path_identifier(path: Any, index: int) -> str | None:
@@ -390,11 +359,11 @@ def _is_fragment_document(doc: Any) -> bool:
 
 
 def _load_adjacency(reader: Any) -> dict[str, dict[str, float]] | None:
-    table, _err_reason = _read_table(reader, "rels_views")
+    table, _err_reason = read_table_or_none(reader, "rels_views")
     if table is None:
         return None
     try:
-        rows = _table_rows(table)
+        rows = table_rows(table)
     except Exception:
         return None
     from batho.modules.graph.community import _CLUSTERING_RELATIONS
@@ -569,8 +538,8 @@ def register(app: FastMCP, ctx: Any) -> None:
 
     @app.tool(
         title="Batho Refine Validate",
-        output_schema=_tool_output_schema(SCHEMA),
-        meta=_tool_meta("refinement", True),
+        output_schema=tool_output_schema(SCHEMA),
+        meta=tool_meta("refinement", True),
         annotations=ToolAnnotations(
             readOnlyHint=True,
             destructiveHint=False,
@@ -617,7 +586,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             )
 
         try:
-            repo_name, reader, resolved_via = _resolve_repo_for_ctx(repo, ctx)
+            repo_name, reader, resolved_via = resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
             return err(
                 str(exc),
@@ -627,26 +596,14 @@ def register(app: FastMCP, ctx: Any) -> None:
 
         registry = getattr(ctx, "registry", None)
         entry = registry.get(repo_name) if registry else None
-        if entry is not None:
-            artifact_err = _check_artifact_for_repo(entry)
-            if artifact_err:
-                return err(
-                    artifact_err,
-                    error_type=EXTERNAL_ERROR,
-                    hint="Run 'batho build' first to create the artifact.",
-                )
+        artifact_err = artifact_preflight_error(repo_name, entry)
+        if artifact_err is not None:
+            return artifact_err
         root_path = (
             str(Path(entry.path).resolve())
             if entry is not None
             else str(Path(repo_name).resolve())
         )
-        manifest_path = resolve_bundle_dir(root_path) / "meta.json"
-        if entry is None and not manifest_path.exists():
-            return err(
-                f"No Batho artifact found at {manifest_path.parent}.",
-                error_type=EXTERNAL_ERROR,
-                hint="Run 'batho build' first to create the artifact.",
-            )
 
         identity = artifact_identity(reader)
         try:
@@ -704,9 +661,9 @@ def register(app: FastMCP, ctx: Any) -> None:
         community_rows: list[dict[str, Any]] | None = None
         adjacency: dict[str, dict[str, float]] | None = None
         if decisions_present:
-            communities_table, _comm_err = _read_table(reader, "communities")
+            communities_table, _comm_err = read_table_or_none(reader, "communities")
             if communities_table is not None:
-                community_rows = _table_rows(communities_table)
+                community_rows = table_rows(communities_table)
             adjacency = _load_adjacency(reader)
 
         file_results: list[dict[str, Any]] = []
@@ -746,4 +703,5 @@ def register(app: FastMCP, ctx: Any) -> None:
         return ToolResult(
             content=[TextContent(type="text", text=markdown)],
             structured_content=structured,
+            meta=result_meta(structured),
         )

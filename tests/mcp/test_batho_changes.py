@@ -18,7 +18,7 @@ from batho.mcp.merged import MergedToolContext
 from batho.mcp.merged import changes as changes_module
 from batho.mcp.registry import RepoRegistry
 from batho.mcp.server import create_app
-from batho.mcp.tools import _get_reader
+from batho.mcp._support import reader_for_root as _get_reader
 from batho.modules.storage.arrow_bundle.schemas import (
     ALL_SCHEMAS,
     BUNDLE_SCHEMA_VERSION,

@@ -5,7 +5,6 @@ from __future__ import annotations
 import difflib
 import json
 import re
-from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
@@ -13,9 +12,26 @@ import pyarrow.compute as pc
 from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
-from batho.core.schemas import INVERSE_TO_FORWARD
-from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
-from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
+from batho.mcp._support import (
+    SCHEMA_CITATION,
+    SCHEMA_EDGE,
+    SCHEMA_NODE,
+    artifact_preflight_error,
+    candidate_dict,
+    candidate_sort_key,
+    coerce_limits,
+    file_paths_map,
+    manifest_gen,
+    mark_schema,
+    normalize_file_path,
+    resolve_repo_for_ctx,
+    result_meta,
+    safe_table,
+    tool_meta,
+    tool_output_schema,
+    validate_rel_filters,
+    validate_relation_types,
+)
 from batho.mcp.community_summaries import load_communities
 from batho.mcp.delta_reader import find_latest_patch_run
 from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
@@ -28,17 +44,6 @@ from batho.mcp.graph_builder import (
 )
 from batho.mcp.metadata import validate_metadata_keys
 from batho.mcp.search_ranking import score_hit
-from batho.mcp.tools import (
-    _coerce_limits,
-    _file_paths_map,
-    _manifest_gen,
-    _mark_schema,
-    _resolve_repo,
-    _resolve_repo_target,
-    _tool_meta,
-    _tool_output_schema,
-    _validate_rel_filters,
-)
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="mcp.merged.entity")
@@ -53,64 +58,8 @@ MAX_DELTA = 10
 _NEAREST_CUTOFF = 0.45
 _TOKEN_SPLIT_RE = re.compile(r"[^A-Za-z0-9_]+")
 
-_SCHEMA_SOURCE: dict[str, Any] = {
-    "type": ["object", "null"],
-    "properties": {
-        "raw_content": {"type": "string"},
-        "original_chars": {"type": "integer"},
-        "truncated": {"type": "boolean"},
-        "raw_bytes": {"type": ["integer", "null"]},
-        "leading_ws": {"type": ["string", "null"]},
-        "trailing_ws": {"type": ["string", "null"]},
-        "ast_node_type": {"type": ["string", "null"]},
-        "parent_id": {"type": ["string", "null"]},
-        "start_byte": {"type": ["integer", "null"]},
-        "end_byte": {"type": ["integer", "null"]},
-    },
-    "required": ["raw_content", "original_chars", "truncated"],
-    "additionalProperties": True,
-}
 
-_SCHEMA_NODE: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "id": {"type": "string"},
-        "type": {"type": "string"},
-        "name": {"type": "string"},
-        "file": {"type": "string"},
-        "start_line": {"type": ["integer", "null"]},
-        "end_line": {"type": ["integer", "null"]},
-        "signature": {"type": ["string", "null"]},
-        "is_exported": {"type": "boolean"},
-        "fqn": {"type": ["string", "null"]},
-        "parent_id": {"type": ["string", "null"]},
-        "start_byte": {"type": ["integer", "null"]},
-        "end_byte": {"type": ["integer", "null"]},
-        "metadata": {"type": "object"},
-        "metadata_truncated": {"type": "array", "items": {"type": "string"}},
-        "source": _SCHEMA_SOURCE,
-    },
-    # fields projection may omit node fields; no node field is required
-    "additionalProperties": True,
-}
 
-_SCHEMA_EDGE: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "id": {"type": "string"},
-        "source": {"type": "string"},
-        "target": {"type": "string"},
-        "relation_type": {"type": "string"},
-        "metadata": {"type": "object"},
-        "roles": {"type": ["integer", "null"]},
-        "confidence": {"type": ["number", "null"]},
-        "source_file": {"type": "string"},
-        "target_file": {"type": "string"},
-        "resolution": {"type": "string"},
-    },
-    "required": ["source", "target", "relation_type"],
-    "additionalProperties": True,
-}
 
 _SCHEMA_COMMUNITY: dict[str, Any] = {
     "type": ["object", "null"],
@@ -135,17 +84,6 @@ _SCHEMA_COMMUNITY: dict[str, Any] = {
     "additionalProperties": True,
 }
 
-_SCHEMA_CITATION: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "entity_id": {"type": "string"},
-        "file": {"type": "string"},
-        "start_line": {"type": ["integer", "null"]},
-        "end_line": {"type": ["integer", "null"]},
-    },
-    "required": ["entity_id", "file", "start_line", "end_line"],
-    "additionalProperties": True,
-}
 
 _SCHEMA_META: dict[str, Any] = {
     "type": "object",
@@ -162,16 +100,16 @@ _SCHEMA_META: dict[str, Any] = {
     "additionalProperties": True,
 }
 
-SCHEMA: dict[str, Any] = _mark_schema({
+SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
-        "node": _SCHEMA_NODE,
-        "edges": {"type": "array", "items": _SCHEMA_EDGE},
+        "node": SCHEMA_NODE,
+        "edges": {"type": "array", "items": SCHEMA_EDGE},
         "edges_truncated": {"type": "boolean"},
         "community": _SCHEMA_COMMUNITY,
         "history": {"type": "array", "items": {"type": "object"}},
         "delta": {"type": "array", "items": {"type": "object"}},
-        "citations": {"type": "array", "items": _SCHEMA_CITATION},
+        "citations": {"type": "array", "items": SCHEMA_CITATION},
         "meta": _SCHEMA_META,
     },
     "required": [
@@ -190,69 +128,14 @@ SCHEMA: dict[str, Any] = _mark_schema({
 ENTITY_OUTPUT_SCHEMA = SCHEMA
 
 
-def _safe_table(reader: Any, logical_name: str) -> pa.Table:
-    try:
-        table = reader.read_table(logical_name)
-    except Exception as exc:
-        LOGGER.warning(
-            "entity_table_read_failed",
-            table=logical_name,
-            error_type=type(exc).__name__,
-        )
-        return pa.table({})
-    if not isinstance(table, pa.Table):
-        return pa.table({})
-    return table
 
 
-def _resolve_repo_for_ctx(
-    repo: str | None,
-    ctx: Any,
-) -> tuple[str, BathoBundleReader, str]:
-    try:
-        return _resolve_repo(repo, ctx.default_root)
-    except ValueError:
-        registry = getattr(ctx, "registry", None)
-        if registry is None:
-            raise
-        target, resolved_via = _resolve_repo_target(
-            repo, registry, ctx.default_root
-        )
-        entry = registry.get(target)
-        if entry is not None:
-            return target, BathoBundleReader(entry.artifact_dir), resolved_via
-        artifact_dir = resolve_bundle_dir(target)
-        return target, BathoBundleReader(artifact_dir), resolved_via
 
 
-def _normalize_file_path(path: str | None) -> str | None:
-    if path is None:
-        return None
-    normalized = str(path).replace("\\", "/").strip()
-    while normalized.startswith("./"):
-        normalized = normalized[2:]
-    return normalized
 
 
-def _candidate_dict(row: dict[str, Any], file_paths: dict[int, str]) -> dict[str, Any]:
-    file_id = row.get("file_id", -1)
-    return {
-        "entity_id": str(row.get("entity_id") or ""),
-        "entity_type": str(row.get("entity_type") or ""),
-        "file": file_paths.get(file_id, ""),
-        "start_line": row.get("start_line"),
-        "end_line": row.get("end_line"),
-    }
 
 
-def _candidate_sort_key(candidate: dict[str, Any]) -> tuple[Any, ...]:
-    start_line = candidate.get("start_line")
-    return (
-        str(candidate.get("file") or ""),
-        start_line is None,
-        start_line if start_line is not None else 0,
-        str(candidate.get("entity_id") or ""),
-    )
 
 
 def _rank_nearest(
@@ -366,7 +249,7 @@ def _rank_nearest(
     seen: set[str] = set()
     nearest: list[dict[str, Any]] = []
     for _score, row in scored:
-        candidate = _candidate_dict(row, file_paths)
+        candidate = candidate_dict(row, file_paths)
         if candidate["entity_id"] in seen:
             continue
         seen.add(candidate["entity_id"])
@@ -424,12 +307,12 @@ def _resolve_entity_row(
     except Exception:
         exact = []
 
-    scope = _normalize_file_path(file_path)
+    scope = normalize_file_path(file_path)
     if scope is not None:
         exact = [
             row
             for row in exact
-            if _normalize_file_path(file_paths.get(row.get("file_id", -1), ""))
+            if normalize_file_path(file_paths.get(row.get("file_id", -1), ""))
             == scope
         ]
 
@@ -443,8 +326,8 @@ def _resolve_entity_row(
         return pool[0], None
     if len(pool) > 1:
         candidates = sorted(
-            (_candidate_dict(row, file_paths) for row in pool),
-            key=_candidate_sort_key,
+            (candidate_dict(row, file_paths) for row in pool),
+            key=candidate_sort_key,
         )[:MAX_CANDIDATES]
         return None, err(
             f"AMBIGUOUS_ENTITY: multiple entities named '{name}' found.",
@@ -478,7 +361,7 @@ def _collect_edges(
     relation_direction: str,
     relation_types: list[str] | None,
 ) -> tuple[list[dict[str, Any]], bool, int]:
-    rels_table = _safe_table(reader, "rels_views")
+    rels_table = safe_table(reader, "rels_views")
     if rels_table.num_rows == 0:
         return [], False, 0
     names = set(rels_table.schema.names)
@@ -556,7 +439,7 @@ def _collect_edges(
 
 
 def _lookup_community(reader: Any, entity_id: str) -> dict[str, Any] | None:
-    table = _safe_table(reader, "communities")
+    table = safe_table(reader, "communities")
     rows: list[dict[str, Any]] = []
     if table.num_rows > 0:
         try:
@@ -640,7 +523,7 @@ def _history_rows(
             "entity_history_read_failed",
             error_type=type(exc).__name__,
         )
-        table = _safe_table(reader, "file_changelog")
+        table = safe_table(reader, "file_changelog")
         if table.num_rows > 0 and "entity_id" in table.schema.names:
             try:
                 rows = table.filter(
@@ -818,27 +701,6 @@ def _render_markdown(
     return "\n".join(lines)
 
 
-def _validate_relation_types(relation_types: Any) -> tuple[list[str] | None, ToolResult | None]:
-    if relation_types is None:
-        return None, None
-    if not isinstance(relation_types, (list, tuple)):
-        return None, err(
-            "relation_types must be a list of strings.",
-            error_type=CLIENT_ERROR,
-            hint="Pass relation type names like ['CALLS', 'IMPORTS'].",
-        )
-    normalized: list[str] = []
-    for item in relation_types:
-        if not isinstance(item, str) or not item.strip():
-            return None, err(
-                "relation_types must contain only non-empty strings.",
-                error_type=CLIENT_ERROR,
-                hint="Pass relation type names like ['CALLS', 'IMPORTS'].",
-            )
-        upper = item.strip().upper()
-        inverse = INVERSE_TO_FORWARD.get(upper)
-        normalized.append(inverse.name if inverse is not None else upper)
-    return sorted(set(normalized)), None
 
 
 def register(app: Any, ctx: Any) -> None:
@@ -847,8 +709,8 @@ def register(app: Any, ctx: Any) -> None:
 
     @app.tool(
         title="Batho Entity",
-        output_schema=_tool_output_schema(SCHEMA),
-        meta=_tool_meta("retrieval", True),
+        output_schema=tool_output_schema(SCHEMA),
+        meta=tool_meta("retrieval", True),
         annotations=ToolAnnotations(
             readOnlyHint=True,
             openWorldHint=False,
@@ -903,7 +765,7 @@ def register(app: Any, ctx: Any) -> None:
             response_format: 'detailed' (default) or 'concise'.
             max_tokens: Maximum tokens for the markdown content. Default 25000.
         """
-        limits_obj = _coerce_limits(ctx.limits)
+        limits_obj = coerce_limits(ctx.limits)
 
         if (entity_id is None) == (name is None):
             return err(
@@ -949,17 +811,17 @@ def register(app: Any, ctx: Any) -> None:
                 error_type=CLIENT_ERROR,
                 hint="metadata_keys must be a list of non-empty strings.",
             )
-        _role_mask, direction_err = _validate_rel_filters(None, None, relation_direction)
+        _role_mask, direction_err = validate_rel_filters(None, None, relation_direction)
         if direction_err is not None:
             return direction_err
-        clean_relation_types, rel_err = _validate_relation_types(relation_types)
+        clean_relation_types, rel_err = validate_relation_types(relation_types)
         if rel_err is not None:
             return rel_err
 
         max_source_chars = min(max_source_chars, limits_obj.max_source_chars)
 
         try:
-            repo_name, reader, resolved_via = _resolve_repo_for_ctx(repo, ctx)
+            repo_name, reader, resolved_via = resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
             return err(
                 str(exc),
@@ -967,7 +829,13 @@ def register(app: Any, ctx: Any) -> None:
                 hint="Call list_repos to see available repos.",
             )
 
-        agent_table = _safe_table(reader, "agent_views")
+        registry = getattr(ctx, "registry", None)
+        entry = registry.get(repo_name) if registry else None
+        artifact_err = artifact_preflight_error(repo_name, entry)
+        if artifact_err is not None:
+            return artifact_err
+
+        agent_table = safe_table(reader, "agent_views")
         if agent_table.num_rows == 0:
             return err(
                 "No entities found.",
@@ -975,7 +843,7 @@ def register(app: Any, ctx: Any) -> None:
                 hint="Run 'batho build' to populate the artifact with entities.",
             )
 
-        file_paths = _file_paths_map(reader)
+        file_paths = file_paths_map(reader)
         entity_row, resolve_err = _resolve_entity_row(
             agent_table,
             file_paths,
@@ -990,7 +858,7 @@ def register(app: Any, ctx: Any) -> None:
 
         storage_row = None
         if include_source:
-            storage_table = _safe_table(reader, "storage_views")
+            storage_table = safe_table(reader, "storage_views")
             if storage_table.num_rows > 0 and "entity_id" in storage_table.schema.names:
                 try:
                     storage_rows = storage_table.filter(
@@ -1051,7 +919,7 @@ def register(app: Any, ctx: Any) -> None:
         meta: dict[str, Any] = {
             "repo": repo_name,
             "resolved_via": resolved_via,
-            "artifact_generation": _manifest_gen(reader),
+            "artifact_generation": manifest_gen(reader),
             "edges_total": edges_total,
             "edges_truncated": edges_truncated,
         }
@@ -1071,4 +939,5 @@ def register(app: Any, ctx: Any) -> None:
         return ToolResult(
             content=[TextContent(type="text", text=markdown)],
             structured_content=structured,
+            meta=result_meta(structured),
         )

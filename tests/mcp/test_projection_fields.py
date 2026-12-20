@@ -9,7 +9,7 @@ import pytest
 
 from batho.mcp.metadata import ALLOWED_NODE_FIELDS, parse_fields
 from batho.mcp.server import create_app
-from batho.mcp.tools import _get_reader
+from batho.mcp._support import reader_for_root as _get_reader
 
 
 def _make_app(built_artifact: Path):

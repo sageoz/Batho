@@ -21,7 +21,7 @@ from jsonschema import Draft202012Validator
 
 from batho.mcp.registry import RepoRegistry
 from batho.mcp.server import create_app
-from batho.mcp.tools import _pagination_block
+from batho.mcp._support import pagination_block as _pagination_block
 from batho.orchestrator.patch import PatchOptions, run_patch
 
 EXISTING_TOOLS = {

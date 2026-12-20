@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from batho.mcp._support import McpAppContext
 from batho.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -42,6 +43,29 @@ class MergedToolContext:
     _tool_names_getter: Callable[[], Iterable[str]] | None = field(
         default=None, repr=False, compare=False
     )
+    app_context: McpAppContext | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    def __post_init__(self) -> None:
+        if self.app_context is None:
+            context = McpAppContext(
+                registry=self.registry,
+                default_root=self.default_root,
+                session_service=self.session_service,
+                session_bindings=self.session_bindings,
+                sessions_config=self.config,
+                limits=self.limits,
+                profile=self.profile,
+            )
+            object.__setattr__(self, "app_context", context)
+
+    def resolve_repo(self, repo: str | None) -> tuple[str, Any, str]:
+        """Resolve repo to (repo_name, reader, resolved_via) via app context."""
+        context = self.app_context
+        if context is None:
+            raise RuntimeError("MergedToolContext has no application context")
+        return context.resolve_repo(repo)
 
     def effective_tool_names(self) -> tuple[str, ...]:
         """Sorted tool names currently registered on the app (for capabilities)."""

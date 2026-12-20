@@ -497,7 +497,7 @@ def test_doc_bare_substring_never_links(tmp_path: Path):
 
 
 def test_rationale_not_traversable(tmp_path: Path):
-    from batho.mcp.tools import TRACE_TRAVERSABLE_RELATIONS
+    from batho.mcp._support import TRACE_TRAVERSABLE_RELATIONS
 
     assert "RATIONALE_FOR" not in TRACE_TRAVERSABLE_RELATIONS
 

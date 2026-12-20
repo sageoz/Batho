@@ -20,6 +20,7 @@ from mcp.types import TextContent, ToolAnnotations
 
 from batho import __version__ as BATHO_VERSION
 from batho.core.config.models import McpSessionsConfig
+from batho.mcp._support import mark_schema, tool_meta, tool_output_schema
 from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
 from batho.mcp.sessions import (
     MAX_EVENTS_RETURNED,
@@ -38,8 +39,6 @@ from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="mcp_session_tools")
 
-SCHEMA_MARKER_KEY = "x-batho-schema-version"
-SCHEMA_MARKER_VERSION = 1
 MCP_TOOLSET = "session"
 TRANSPORT = "stdio"
 
@@ -55,69 +54,10 @@ UNREGISTERED_WARNING = (
 _SESSION_ERROR_TYPES = frozenset({CLIENT_ERROR, EXTERNAL_ERROR})
 
 
-def _mark_schema(schema: dict[str, Any]) -> dict[str, Any]:
-    """Stamp the Batho schema version marker recursively on a JSON Schema."""
-    schema[SCHEMA_MARKER_KEY] = SCHEMA_MARKER_VERSION
-    properties = schema.get("properties")
-    if isinstance(properties, dict):
-        for sub in properties.values():
-            if isinstance(sub, dict):
-                _mark_schema(sub)
-    items = schema.get("items")
-    if isinstance(items, dict):
-        _mark_schema(items)
-    additional = schema.get("additionalProperties")
-    if isinstance(additional, dict):
-        _mark_schema(additional)
-    for keyword in ("anyOf", "oneOf", "allOf"):
-        branches = schema.get(keyword)
-        if isinstance(branches, list):
-            for sub in branches:
-                if isinstance(sub, dict):
-                    _mark_schema(sub)
-    defs = schema.get("$defs")
-    if isinstance(defs, dict):
-        for sub in defs.values():
-            if isinstance(sub, dict):
-                _mark_schema(sub)
-    return schema
 
 
-_ERROR_OUTPUT_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "error": {"const": True},
-        "error_type": {"type": "string"},
-        "message": {"type": "string"},
-        "retryable": {"type": "boolean"},
-        "hint": {"type": "string"},
-        "details": {"type": "object"},
-    },
-    "required": ["error", "error_type", "message", "retryable"],
-    "additionalProperties": True,
-}
 
 
-def _tool_output_schema(schema: dict[str, Any]) -> dict[str, Any]:
-    """Mark a success output schema and allow the standard error envelope.
-
-    MCP hosts validate structuredContent against outputSchema even for
-    isError results. Error ToolResults carry ``{error, error_type, message,
-    retryable, hint?, details?}``, so every tool output schema must accept
-    either the success shape or the shared error envelope (anyOf).
-    """
-    success = _mark_schema(schema)
-    error = _mark_schema({
-        "type": "object",
-        "properties": dict(_ERROR_OUTPUT_SCHEMA["properties"]),
-        "required": list(_ERROR_OUTPUT_SCHEMA["required"]),
-        "additionalProperties": True,
-    })
-    return {
-        "type": "object",
-        SCHEMA_MARKER_KEY: SCHEMA_MARKER_VERSION,
-        "anyOf": [success, error],
-    }
 
 
 def _session_stats_schema() -> dict[str, Any]:
@@ -230,7 +170,7 @@ def _session_snapshot_schema(*, include_events: bool = False) -> dict[str, Any]:
     }
 
 
-SESSION_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema(
+SESSION_OUTPUT_SCHEMA: dict[str, Any] = mark_schema(
     {
         "type": "object",
         "properties": {
@@ -263,7 +203,7 @@ SESSION_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema(
 )
 
 
-SESSION_STATUS_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema(
+SESSION_STATUS_OUTPUT_SCHEMA: dict[str, Any] = mark_schema(
     {
         "type": "object",
         "properties": {
@@ -357,12 +297,6 @@ SESSION_STATUS_OUTPUT_SCHEMA: dict[str, Any] = _mark_schema(
 )
 
 
-def _tool_meta(read_only: bool) -> dict[str, Any]:
-    return {
-        "batho.toolset": MCP_TOOLSET,
-        "batho.read_only": bool(read_only),
-        "batho.output_schema": True,
-    }
 
 
 def _session_error_result(exc: SessionError) -> ToolResult:
@@ -405,13 +339,18 @@ def _repo_artifact_info(
     return True, None
 
 
-def _generation_for_artifact_dir(artifact_dir: Path) -> int | None:
+def _generation_for_artifact_dir(
+    artifact_dir: Path, reader_pool: Any = None
+) -> int | None:
     try:
         if not artifact_dir.exists():
             return None
-        from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
+        if reader_pool is not None:
+            manifest = reader_pool.get_by_artifact_dir(artifact_dir).get_manifest()
+        else:
+            from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
 
-        manifest = BathoBundleReader(artifact_dir).get_manifest()
+            manifest = BathoBundleReader(artifact_dir).get_manifest()
         if not isinstance(manifest, dict):
             return None
         value = manifest.get("generation")
@@ -423,9 +362,11 @@ def _generation_for_artifact_dir(artifact_dir: Path) -> int | None:
         return None
 
 
-def _generation_for_entry(entry: Any) -> int | None:
+def _generation_for_entry(entry: Any, reader_pool: Any = None) -> int | None:
     try:
-        return _generation_for_artifact_dir(Path(entry.artifact_dir))
+        return _generation_for_artifact_dir(
+            Path(entry.artifact_dir), reader_pool=reader_pool
+        )
     except Exception as exc:
         LOGGER.debug("session_artifact_generation_unavailable", error=str(exc))
         return None
@@ -492,6 +433,8 @@ def _effective_resolution(
     registry: RepoRegistry | None,
     default_root: str | None,
     snapshot: SessionSnapshot | None = None,
+    *,
+    reader_pool: Any = None,
 ) -> dict[str, Any]:
     if snapshot is not None and snapshot.state == "active" and snapshot.active_repo:
         entry = registry.get(snapshot.active_repo) if registry is not None else None
@@ -499,7 +442,7 @@ def _effective_resolution(
             return {
                 "repo": snapshot.active_repo,
                 "resolved_via": "session",
-                "artifact_generation": _generation_for_entry(entry),
+                "artifact_generation": _generation_for_entry(entry, reader_pool),
                 "ladder_entries": _ladder_entries(registry, default_root, "session"),
             }
     resolved_entry = None
@@ -508,7 +451,7 @@ def _effective_resolution(
         resolved_entry, via = registry.resolve_default()
     if resolved_entry is not None:
         repo_name: str | None = resolved_entry.name
-        generation = _generation_for_entry(resolved_entry)
+        generation = _generation_for_entry(resolved_entry, reader_pool)
         effective_via = via
     elif default_root:
         try:
@@ -519,7 +462,9 @@ def _effective_resolution(
         if repo_name:
             from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
 
-            generation = _generation_for_artifact_dir(resolve_bundle_dir(repo_name))
+            generation = _generation_for_artifact_dir(
+                resolve_bundle_dir(repo_name), reader_pool=reader_pool
+            )
         else:
             generation = None
     else:
@@ -540,8 +485,11 @@ def _serialize_session(
     registry: RepoRegistry | None,
     default_root: str | None,
     include_events: bool = False,
+    reader_pool: Any = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    effective = _effective_resolution(registry, default_root, snapshot)
+    effective = _effective_resolution(
+        registry, default_root, snapshot, reader_pool=reader_pool
+    )
     has_artifact, warning = _repo_artifact_info(registry, snapshot.active_repo)
     generation = effective.get("artifact_generation")
     if generation is None:
@@ -670,6 +618,7 @@ def build_session_resource_payload(
     default_root: str | None = None,
     sessions_config: McpSessionsConfig | None = None,
     bindings: SessionBindingStore | None = None,
+    reader_pool: Any = None,
 ) -> dict[str, Any]:
     """Build the read-only ``batho://session`` JSON payload.
 
@@ -772,6 +721,7 @@ def build_session_resource_payload(
         registry=registry,
         default_root=default_root,
         include_events=True,
+        reader_pool=reader_pool,
     )
     return {
         "ok": True,
@@ -807,11 +757,13 @@ class _SessionToolRuntime:
         default_root: str | None,
         *,
         bindings: SessionBindingStore | None = None,
+        reader_pool: Any = None,
     ) -> None:
         self.service = service
         self.registry = registry
         self.default_root = default_root
         self.bindings = bindings if bindings is not None else SessionBindingStore()
+        self.reader_pool = reader_pool
         self._runtime_id = f"runtime-{id(self):x}"
 
     def call_context(self) -> tuple[dict[str, Any], tuple[str, str]]:
@@ -862,17 +814,32 @@ def register_session_tools(
     default_root: str | None = None,
     config: McpSessionsConfig | None = None,
     bindings: SessionBindingStore | None = None,
+    app_context: Any = None,
 ) -> None:
     """Register ``batho_session`` and ``batho_session_status`` on the app."""
+    if app_context is not None:
+        if registry is None:
+            registry = getattr(app_context, "registry", None)
+        if default_root is None:
+            default_root = getattr(app_context, "default_root", None)
+    reader_pool = (
+        getattr(app_context, "reader_pool", None)
+        if app_context is not None
+        else None
+    )
     runtime = _SessionToolRuntime(
-        session_service, registry, default_root, bindings=bindings
+        session_service,
+        registry,
+        default_root,
+        bindings=bindings,
+        reader_pool=reader_pool,
     )
     service = session_service
 
     @app.tool(
         title="Batho Session",
-        output_schema=_tool_output_schema(SESSION_OUTPUT_SCHEMA),
-        meta=_tool_meta(False),
+        output_schema=tool_output_schema(SESSION_OUTPUT_SCHEMA),
+        meta=tool_meta(MCP_TOOLSET, False),
         annotations=ToolAnnotations(
             readOnlyHint=False,
             destructiveHint=False,
@@ -1000,6 +967,7 @@ def register_session_tools(
                 snapshot,
                 registry=runtime.registry,
                 default_root=runtime.default_root,
+                reader_pool=runtime.reader_pool,
             )
             if result.idempotent_replay:
                 heading = f"Session already exists — {snapshot.session_id}"
@@ -1048,6 +1016,7 @@ def register_session_tools(
                 snapshot,
                 registry=runtime.registry,
                 default_root=runtime.default_root,
+                reader_pool=runtime.reader_pool,
             )
             heading = f"Session resumed — {snapshot.session_id}"
             if snapshot.active_repo:
@@ -1084,6 +1053,7 @@ def register_session_tools(
                 snapshot,
                 registry=runtime.registry,
                 default_root=runtime.default_root,
+                reader_pool=runtime.reader_pool,
             )
             if snapshot.active_repo is not None:
                 lines = [
@@ -1123,6 +1093,7 @@ def register_session_tools(
             snapshot,
             registry=runtime.registry,
             default_root=runtime.default_root,
+            reader_pool=runtime.reader_pool,
         )
         if result.already_closed:
             heading = f"Session already closed — {snapshot.session_id}"
@@ -1147,8 +1118,8 @@ def register_session_tools(
 
     @app.tool(
         title="Batho Session Status",
-        output_schema=_tool_output_schema(SESSION_STATUS_OUTPUT_SCHEMA),
-        meta=_tool_meta(True),
+        output_schema=tool_output_schema(SESSION_STATUS_OUTPUT_SCHEMA),
+        meta=tool_meta(MCP_TOOLSET, True),
         annotations=ToolAnnotations(
             readOnlyHint=True,
             destructiveHint=False,
@@ -1270,6 +1241,7 @@ def register_session_tools(
             registry=runtime.registry,
             default_root=runtime.default_root,
             include_events=True,
+            reader_pool=runtime.reader_pool,
         )
         payload = {
             "ok": True,

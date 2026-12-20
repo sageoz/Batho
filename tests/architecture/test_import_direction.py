@@ -131,7 +131,6 @@ def test_adapter_to_adapter_private_imports_are_tracked() -> None:
         if ref.source_file.startswith("batho/mcp/merged/")
         and ref.target_module.startswith("batho.mcp.")
     ]
-    assert adapter_private, "scanner must see merged-adapter cooperative imports"
     allowlist = _load_allowlist(PRIVATE_ALLOWLIST)
     missing = sorted(
         (ref.source_file, ref.target_module, ref.imported_name)

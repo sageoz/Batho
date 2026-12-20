@@ -213,7 +213,7 @@ class TestBuildPersistsStubResolution:
         result = run_build(BuildOptions(root=root, force_full=True))
         assert result.success, f"build failed: {result.warnings}"
 
-        from batho.mcp.tools import _get_reader
+        from batho.mcp._support import reader_for_root as _get_reader
         reader = _get_reader(str(root))
         rels = reader._get_table("rels_views").to_pylist()
         resolved = [
@@ -237,7 +237,7 @@ class TestBuildPersistsStubResolution:
         result = run_build(BuildOptions(root=root, force_full=True))
         assert result.success, f"build failed: {result.warnings}"
 
-        from batho.mcp.tools import _get_reader
+        from batho.mcp._support import reader_for_root as _get_reader
         reader = _get_reader(str(root))
         stub_rows = _agent_stub_rows(reader)
         resolved_rows = [
@@ -271,7 +271,7 @@ class TestBuildPersistsStubResolution:
         patch_result = run_patch(PatchOptions(root=root))
         assert patch_result.success, f"patch failed"
 
-        from batho.mcp.tools import _get_reader
+        from batho.mcp._support import reader_for_root as _get_reader
         reader = _get_reader(str(root))
         rels = reader._get_table("rels_views").to_pylist()
         resolved = [

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from batho.mcp.tools import _get_reader, _parse_symbol_roles
+from batho.mcp._support import reader_for_root as _get_reader, parse_symbol_roles as _parse_symbol_roles
 from batho.core.schemas import SymbolRole
 import pyarrow.compute as pc
 

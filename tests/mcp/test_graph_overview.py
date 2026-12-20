@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from batho.mcp.tools import _get_reader, _check_artifact
+from batho.mcp._support import reader_for_root as _get_reader, check_artifact as _check_artifact
 
 
 def test_graph_overview_stats(built_artifact: Path):

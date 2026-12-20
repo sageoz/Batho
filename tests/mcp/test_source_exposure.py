@@ -8,7 +8,7 @@ import pytest
 
 from batho.mcp.graph_builder import build_source_dict, select_storage_row
 from batho.mcp.server import create_app
-from batho.mcp.tools import _get_reader, _NODE_OUTPUT_SCHEMA
+from batho.mcp._support import reader_for_root as _get_reader, NODE_OUTPUT_SCHEMA as _NODE_OUTPUT_SCHEMA
 
 
 def _make_app(built_artifact: Path):

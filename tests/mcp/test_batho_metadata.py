@@ -17,7 +17,7 @@ from jsonschema import Draft202012Validator
 from batho.mcp.merged import MergedToolContext
 from batho.mcp.merged import metadata as metadata_module
 from batho.mcp.server import create_app
-from batho.mcp.tools import _get_reader
+from batho.mcp._support import reader_for_root as _get_reader
 from batho.orchestrator.build import BuildOptions, run_build
 
 
@@ -187,8 +187,12 @@ def _synthetic_table() -> pa.Table:
 def synthetic_env(
     sample_artifact: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[FastMCP, Path]:
+    from batho.mcp._support import app_context_for
+
     app = _make_app(sample_artifact, profile="all")
-    reader = _get_reader(str(sample_artifact))
+    ctx = app_context_for(app)
+    assert ctx is not None
+    reader = ctx.reader_pool.get_by_root(str(sample_artifact))
     table = _synthetic_table()
     original_get_table = reader._get_table
 

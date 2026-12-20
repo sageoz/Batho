@@ -20,7 +20,7 @@ from batho.core.schemas import (
     entity_is_quarantined,
     metadata_is_quarantined,
 )
-from batho.mcp.tools import _quarantined_entity_ids
+from batho.mcp._support import quarantined_entity_ids as _quarantined_entity_ids
 from batho.modules.graph.community import detect_communities
 from batho.modules.storage.arrow_bundle.writer import BathoBundleWriter
 

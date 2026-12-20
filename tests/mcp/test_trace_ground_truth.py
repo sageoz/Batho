@@ -29,7 +29,7 @@ import yaml
 from fastmcp import FastMCP
 
 from batho.mcp.server import create_app
-from batho.mcp.tools import TRACE_TRAVERSABLE_RELATIONS
+from batho.mcp._support import TRACE_TRAVERSABLE_RELATIONS
 from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
 from batho.orchestrator.build import BuildOptions, run_build
 

@@ -5,11 +5,30 @@ from __future__ import annotations
 import json
 from typing import Any
 
-import pyarrow as pa
 from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
-from batho.core.schemas import INVERSE_TO_FORWARD
+from batho.mcp._support import (
+    SCHEMA_CITATION,
+    SCHEMA_EDGE,
+    SCHEMA_NODE,
+    artifact_preflight_error,
+    canonicalize_input_path,
+    coerce_limits,
+    load_tracking,
+    manifest_gen,
+    mark_schema,
+    normalize_repo_path,
+    pagination_block,
+    resolve_field_projection,
+    resolve_repo_for_ctx,
+    result_meta,
+    safe_table,
+    suffix_matches,
+    tool_meta,
+    tool_output_schema,
+    validate_relation_types,
+)
 from batho.mcp.entity_resolution import (
     KIND_EXTERNAL_PACKAGE,
     KIND_EXTERNAL_STDLIB,
@@ -34,18 +53,8 @@ from batho.mcp.metadata import (
     validate_metadata_keys,
 )
 from batho.mcp.search_ranking import language_for_path
-from batho.mcp.tools import (
-    _coerce_limits,
-    _manifest_gen,
-    _mark_schema,
-    _pagination_block,
-    _resolve_field_projection,
-    _resolve_repo,
-    _tool_meta,
-    _tool_output_schema,
-)
 from batho.utils.logging import get_logger
-from batho.utils.path_sanitizer import PathSecurityError, _canonicalize_untrusted_path
+from batho.utils.path_sanitizer import PathSecurityError
 
 LOGGER = get_logger(__name__, component="mcp.merged.file")
 
@@ -66,63 +75,8 @@ _MANIFEST_KEYS: tuple[str, ...] = (
     "language",
 )
 
-_SCHEMA_SOURCE: dict[str, Any] = {
-    "type": ["object", "null"],
-    "properties": {
-        "raw_content": {"type": "string"},
-        "original_chars": {"type": "integer"},
-        "truncated": {"type": "boolean"},
-        "raw_bytes": {"type": ["integer", "null"]},
-        "leading_ws": {"type": ["string", "null"]},
-        "trailing_ws": {"type": ["string", "null"]},
-        "ast_node_type": {"type": ["string", "null"]},
-        "parent_id": {"type": ["string", "null"]},
-        "start_byte": {"type": ["integer", "null"]},
-        "end_byte": {"type": ["integer", "null"]},
-    },
-    "required": ["raw_content", "original_chars", "truncated"],
-    "additionalProperties": True,
-}
 
-_SCHEMA_NODE: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "id": {"type": "string"},
-        "type": {"type": "string"},
-        "name": {"type": "string"},
-        "file": {"type": "string"},
-        "start_line": {"type": ["integer", "null"]},
-        "end_line": {"type": ["integer", "null"]},
-        "signature": {"type": ["string", "null"]},
-        "is_exported": {"type": "boolean"},
-        "fqn": {"type": ["string", "null"]},
-        "parent_id": {"type": ["string", "null"]},
-        "start_byte": {"type": ["integer", "null"]},
-        "end_byte": {"type": ["integer", "null"]},
-        "metadata": {"type": "object"},
-        "metadata_truncated": {"type": "array", "items": {"type": "string"}},
-        "source": _SCHEMA_SOURCE,
-    },
-    "additionalProperties": True,
-}
 
-_SCHEMA_EDGE: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "id": {"type": "string"},
-        "source": {"type": "string"},
-        "target": {"type": "string"},
-        "relation_type": {"type": "string"},
-        "metadata": {"type": "object"},
-        "roles": {"type": ["integer", "null"]},
-        "confidence": {"type": ["number", "null"]},
-        "source_file": {"type": "string"},
-        "target_file": {"type": "string"},
-        "resolution": {"type": "string"},
-    },
-    "required": ["source", "target", "relation_type"],
-    "additionalProperties": True,
-}
 
 _SCHEMA_FILE_INFO: dict[str, Any] = {
     "anyOf": [
@@ -194,17 +148,6 @@ _SCHEMA_MANIFEST: dict[str, Any] = {
     "additionalProperties": True,
 }
 
-_SCHEMA_CITATION: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "entity_id": {"type": "string"},
-        "file": {"type": "string"},
-        "start_line": {"type": ["integer", "null"]},
-        "end_line": {"type": ["integer", "null"]},
-    },
-    "required": ["entity_id", "file", "start_line", "end_line"],
-    "additionalProperties": True,
-}
 
 _SCHEMA_META: dict[str, Any] = {
     "type": "object",
@@ -225,23 +168,23 @@ _SCHEMA_META: dict[str, Any] = {
     "additionalProperties": True,
 }
 
-SCHEMA: dict[str, Any] = _mark_schema({
+SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "file": _SCHEMA_FILE_INFO,
-        "entities": {"type": "array", "items": _SCHEMA_NODE},
+        "entities": {"type": "array", "items": SCHEMA_NODE},
         "entities_truncated": {"type": "boolean"},
-        "internal_edges": {"type": "array", "items": _SCHEMA_EDGE},
+        "internal_edges": {"type": "array", "items": SCHEMA_EDGE},
         "cross_file_refs": {
             "type": ["array", "null"],
-            "items": _SCHEMA_EDGE,
+            "items": SCHEMA_EDGE,
         },
         "connectivity": _SCHEMA_CONNECTIVITY,
         "manifest_context": {
             "type": ["array", "null"],
             "items": _SCHEMA_MANIFEST,
         },
-        "citations": {"type": "array", "items": _SCHEMA_CITATION},
+        "citations": {"type": "array", "items": SCHEMA_CITATION},
         "meta": _SCHEMA_META,
     },
     "required": [
@@ -261,92 +204,12 @@ SCHEMA: dict[str, Any] = _mark_schema({
 FILE_OUTPUT_SCHEMA = SCHEMA
 
 
-def _safe_table(reader: Any, logical_name: str) -> pa.Table:
-    try:
-        table = reader.read_table(logical_name)
-    except Exception as exc:
-        LOGGER.warning(
-            "file_table_read_failed",
-            table=logical_name,
-            error_type=type(exc).__name__,
-        )
-        return pa.table({})
-    if not isinstance(table, pa.Table):
-        return pa.table({})
-    return table
 
 
-def _normalize_tracking_path(path: str | None) -> str:
-    if path is None:
-        return ""
-    normalized = str(path).replace("\\", "/").strip()
-    while normalized.startswith("./"):
-        normalized = normalized[2:]
-    while "//" in normalized:
-        normalized = normalized.replace("//", "/")
-    return normalized
 
 
-def _load_tracking(reader: Any) -> dict[str, dict[str, Any]]:
-    try:
-        raw = reader.get_all_file_tracking()
-    except Exception as exc:
-        LOGGER.warning(
-            "file_tracking_read_failed",
-            error_type=type(exc).__name__,
-        )
-        raw = {}
-    normalized: dict[str, dict[str, Any]] = {}
-    if isinstance(raw, dict):
-        for path, row in raw.items():
-            if not isinstance(row, dict):
-                continue
-            key = _normalize_tracking_path(str(path))
-            if key:
-                normalized.setdefault(key, row)
-    if normalized:
-        return normalized
-    table = _safe_table(reader, "file_tracking")
-    if table.num_rows == 0:
-        return {}
-    try:
-        rows = table.to_pylist()
-    except Exception:
-        return {}
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        key = _normalize_tracking_path(str(row.get("file_path") or ""))
-        if key:
-            normalized[key] = row
-    return normalized
 
 
-def _suffix_matches(target: str, candidates: list[str]) -> list[str]:
-    target_norm = _normalize_tracking_path(target)
-    if not target_norm:
-        return []
-    target_lower = target_norm.lower()
-    target_base = target_lower.rsplit("/", 1)[-1]
-    scored: list[tuple[int, str]] = []
-    for candidate in sorted(set(candidates)):
-        cand_lower = candidate.lower()
-        cand_base = cand_lower.rsplit("/", 1)[-1]
-        if cand_lower == target_lower:
-            score = 4
-        elif cand_lower.endswith("/" + target_lower) or target_lower.endswith(
-            "/" + cand_lower
-        ):
-            score = 3
-        elif cand_base == target_base:
-            score = 2
-        elif cand_lower.endswith(target_lower) or target_lower.endswith(cand_lower):
-            score = 1
-        else:
-            continue
-        scored.append((-score, candidate))
-    scored.sort()
-    return [candidate for _score, candidate in scored[:MAX_SUFFIX_MATCHES]]
 
 
 def _file_artifacts(
@@ -370,7 +233,7 @@ def _file_artifacts(
         )
 
     def _filtered(logical_name: str) -> list[dict[str, Any]]:
-        table = _safe_table(reader, logical_name)
+        table = safe_table(reader, logical_name)
         if table.num_rows == 0 or "file_id" not in table.schema.names:
             return []
         try:
@@ -390,7 +253,7 @@ def _file_artifacts(
 
 
 def _manifest_context(reader: Any, file_path: str) -> list[dict[str, Any]] | None:
-    table = _safe_table(reader, "workspace_manifests")
+    table = safe_table(reader, "workspace_manifests")
     if not table.schema.names:
         return None
     try:
@@ -402,7 +265,7 @@ def _manifest_context(reader: Any, file_path: str) -> list[dict[str, Any]] | Non
         )
         return None
     file_dir = (
-        _normalize_tracking_path(file_path.rsplit("/", 1)[0])
+        normalize_repo_path(file_path.rsplit("/", 1)[0])
         if "/" in file_path
         else "."
     )
@@ -413,7 +276,7 @@ def _manifest_context(reader: Any, file_path: str) -> list[dict[str, Any]] | Non
             continue
         raw_dir = row.get("manifest_dir")
         manifest_dir = (
-            _normalize_tracking_path(str(raw_dir)) if raw_dir is not None else "."
+            normalize_repo_path(str(raw_dir)) if raw_dir is not None else "."
         )
         manifest_dir = manifest_dir or "."
         if (
@@ -426,7 +289,7 @@ def _manifest_context(reader: Any, file_path: str) -> list[dict[str, Any]] | Non
     matches.sort(
         key=lambda item: (
             -len(
-                _normalize_tracking_path(str(item.get("manifest_dir") or "."))
+                normalize_repo_path(str(item.get("manifest_dir") or "."))
                 or "."
             ),
             str(item.get("source_file") or ""),
@@ -441,29 +304,6 @@ def _manifest_context(reader: Any, file_path: str) -> list[dict[str, Any]] | Non
     return matches
 
 
-def _validate_relation_types(
-    relation_types: Any,
-) -> tuple[list[str] | None, ToolResult | None]:
-    if relation_types is None:
-        return None, None
-    if not isinstance(relation_types, (list, tuple)):
-        return None, err(
-            "relation_types must be a list of strings.",
-            error_type=CLIENT_ERROR,
-            hint="Pass relation type names like ['CALLS', 'IMPORTS'].",
-        )
-    normalized: list[str] = []
-    for item in relation_types:
-        if not isinstance(item, str) or not item.strip():
-            return None, err(
-                "relation_types must contain only non-empty strings.",
-                error_type=CLIENT_ERROR,
-                hint="Pass relation type names like ['CALLS', 'IMPORTS'].",
-            )
-        upper = item.strip().upper()
-        inverse = INVERSE_TO_FORWARD.get(upper)
-        normalized.append(inverse.name if inverse is not None else upper)
-    return sorted(set(normalized)), None
 
 
 def _collect_edges(
@@ -807,8 +647,8 @@ def register(app: Any, ctx: Any) -> None:
 
     @app.tool(
         title="Batho File",
-        output_schema=_tool_output_schema(SCHEMA),
-        meta=_tool_meta("retrieval", True),
+        output_schema=tool_output_schema(SCHEMA),
+        meta=tool_meta("retrieval", True),
         annotations=ToolAnnotations(
             readOnlyHint=True,
             openWorldHint=False,
@@ -864,7 +704,7 @@ def register(app: Any, ctx: Any) -> None:
             response_format: 'concise' (default) or 'detailed'.
             max_tokens: Maximum tokens for the markdown content. Default 25000.
         """
-        limits_obj = _coerce_limits(ctx.limits)
+        limits_obj = coerce_limits(ctx.limits)
 
         if not isinstance(file_path, str) or not file_path.strip():
             return err(
@@ -918,7 +758,7 @@ def register(app: Any, ctx: Any) -> None:
         try:
             metadata_keys = validate_metadata_keys(metadata_keys)
             projection, eff_include_metadata, eff_metadata_keys = (
-                _resolve_field_projection(fields, include_metadata, metadata_keys)
+                resolve_field_projection(fields, include_metadata, metadata_keys)
             )
         except (ValueError, MetadataFilterError) as exc:
             return err(
@@ -926,12 +766,12 @@ def register(app: Any, ctx: Any) -> None:
                 error_type=CLIENT_ERROR,
                 hint="metadata_keys must be a list of strings; fields must be valid node fields or metadata.<key>.",
             )
-        clean_relation_types, rel_err = _validate_relation_types(relation_types)
+        clean_relation_types, rel_err = validate_relation_types(relation_types)
         if rel_err is not None:
             return rel_err
 
         try:
-            norm_fp = _canonicalize_untrusted_path(str(file_path))
+            norm_fp = canonicalize_input_path(str(file_path))
             while norm_fp.startswith("./"):
                 norm_fp = norm_fp[2:]
         except PathSecurityError as exc:
@@ -951,7 +791,7 @@ def register(app: Any, ctx: Any) -> None:
         max_source_chars = min(max_source_chars, limits_obj.max_source_chars)
 
         try:
-            repo_name, reader, resolved_via = _resolve_repo(repo, ctx.default_root)
+            repo_name, reader, resolved_via = resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
             return err(
                 str(exc),
@@ -959,17 +799,23 @@ def register(app: Any, ctx: Any) -> None:
                 hint="Call list_repos to see available repos.",
             )
 
-        tracking_table = _safe_table(reader, "file_tracking")
+        registry = getattr(ctx, "registry", None)
+        entry = registry.get(repo_name) if registry else None
+        artifact_err = artifact_preflight_error(repo_name, entry)
+        if artifact_err is not None:
+            return artifact_err
+
+        tracking_table = safe_table(reader, "file_tracking")
         if not tracking_table.schema.names:
             return err(
                 "No file tracking data found in artifact.",
                 error_type=EXTERNAL_ERROR,
                 hint="Run 'batho build' to populate the artifact with tracked files.",
             )
-        tracking = _load_tracking(reader)
+        tracking = load_tracking(reader)
         file_row = tracking.get(norm_fp)
         if file_row is None:
-            matches = _suffix_matches(norm_fp, list(tracking.keys()))
+            matches = suffix_matches(norm_fp, list(tracking.keys()))
             return err(
                 f"FILE_NOT_FOUND: no tracked file '{norm_fp}'.",
                 error_type=CLIENT_ERROR,
@@ -992,8 +838,8 @@ def register(app: Any, ctx: Any) -> None:
                     "code": "FILE_NOT_FOUND",
                     "error_code": "FILE_NOT_FOUND",
                     "file_path": norm_fp,
-                    "matches": _suffix_matches(norm_fp, list(tracking.keys())),
-                    "nearest_matches": _suffix_matches(norm_fp, list(tracking.keys())),
+                    "matches": suffix_matches(norm_fp, list(tracking.keys())),
+                    "nearest_matches": suffix_matches(norm_fp, list(tracking.keys())),
                 },
             )
         try:
@@ -1005,7 +851,7 @@ def register(app: Any, ctx: Any) -> None:
                 hint="Rebuild the artifact with 'batho build'.",
             )
 
-        gen = _manifest_gen(reader)
+        gen = manifest_gen(reader)
         agent_rows, rels_rows, storage_rows = _file_artifacts(
             reader, fid, include_storage=include_source
         )
@@ -1138,7 +984,7 @@ def register(app: Any, ctx: Any) -> None:
             "cross_file_refs_count": (
                 len(cross_file_refs) if cross_file_refs is not None else None
             ),
-            "pagination": _pagination_block(
+            "pagination": pagination_block(
                 limit=MAX_ENTITIES,
                 offset=0,
                 total=entities_total,
@@ -1162,4 +1008,5 @@ def register(app: Any, ctx: Any) -> None:
         return ToolResult(
             content=[TextContent(type="text", text=markdown)],
             structured_content=structured,
+            meta=result_meta(structured),
         )

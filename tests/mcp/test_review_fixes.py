@@ -79,7 +79,7 @@ class TestParsingConfigPropagation:
         result = run_build(BuildOptions(root=root, force_full=True))
         assert result.success, f"Build failed: {result.warnings}"
 
-        from batho.mcp.tools import _get_reader
+        from batho.mcp._support import reader_for_root as _get_reader
         reader = _get_reader(str(root))
         table = reader._get_table("agent_views")
         types = set(table.column("entity_type").to_pylist())
@@ -99,7 +99,7 @@ class TestParsingConfigPropagation:
         result = run_build(BuildOptions(root=root, force_full=True))
         assert result.success, f"Build failed: {result.warnings}"
 
-        from batho.mcp.tools import _get_reader
+        from batho.mcp._support import reader_for_root as _get_reader
         reader = _get_reader(str(root))
         table = reader._get_table("agent_views")
         types = set(table.column("entity_type").to_pylist())

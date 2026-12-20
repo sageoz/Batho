@@ -34,20 +34,22 @@ def _env(tmp_path: Path) -> tuple[Path, Path, RepoRegistry]:
 
 @pytest.mark.asyncio
 async def test_arch_mcp_012_implicit_lifecycle_uses_sticky_target(tmp_path: Path) -> None:
-    import batho.mcp.tools as tools_mod
+    from batho.mcp._support import app_context_for
 
     _alpha, beta, registry = _env(tmp_path)
     app = create_app(registry_path=registry.config_path, disabled_tools=set())
+    ctx = app_context_for(app)
+    assert ctx is not None
 
     warm = await app.call_tool("search_entities", {"query": "beta"})
     assert not warm.is_error, warm.content[0].text
-    assert "beta" in tools_mod._pool._readers
+    assert ctx.reader_pool.reader_count_for_repo("beta") == 1
 
     res = await app.call_tool("batho_fix", {"dry_run": True})
 
     assert not res.is_error, res.content[0].text
     assert res.structured_content["repo"] == "beta"
-    assert "beta" not in tools_mod._pool._readers
+    assert ctx.reader_pool.reader_count_for_repo("beta") == 0
 
 
 @pytest.mark.asyncio

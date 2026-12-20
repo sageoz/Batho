@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from batho.mcp.tools import _get_reader
+from batho.mcp._support import reader_for_root as _get_reader
 
 
 def _run_tool(built_artifact: Path, tmp_path: Path, tool: str, args: dict):

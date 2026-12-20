@@ -15,7 +15,7 @@ import json
 import pyarrow as pa
 
 from batho.mcp.entity_resolution import EndpointResolver
-from batho.mcp.tools import _expand_entity_categories
+from batho.mcp._support import expand_entity_categories as _expand_entity_categories
 
 
 AGENT_SCHEMA = pa.schema([

@@ -15,6 +15,20 @@ from typing import TYPE_CHECKING, Any
 from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
+from batho.mcp._support import (
+    PAGINATION_SCHEMA,
+    artifact_preflight_error,
+    coerce_limits,
+    manifest_gen,
+    pagination_block,
+    quarantined_entity_ids,
+    resolve_repo_for_ctx,
+    resolve_value_type,
+    result_meta,
+    tool_meta,
+    tool_output_schema,
+    value_type_of,
+)
 from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
 from batho.mcp.metadata import (
     MetadataFilterError,
@@ -22,17 +36,6 @@ from batho.mcp.metadata import (
     parse_metadata,
     validate_metadata_filters,
     validate_metadata_keys,
-)
-from batho.mcp.tools import (
-    _PAGINATION_SCHEMA,
-    _check_artifact_for_repo,
-    _coerce_limits,
-    _manifest_gen,
-    _pagination_block,
-    _quarantined_entity_ids,
-    _resolve_repo,
-    _tool_meta,
-    _tool_output_schema,
 )
 from batho.mcp.status import file_paths_by_id
 from batho.utils.logging import get_logger
@@ -142,7 +145,7 @@ _SECTION_SCHEMA: dict[str, Any] = {
         "groups": {"type": "array", "items": _GROUP_ENTRY_SCHEMA},
         "distinct_groups": {"type": "integer"},
         "truncated": {"type": "boolean"},
-        "pagination": _PAGINATION_SCHEMA,
+        "pagination": PAGINATION_SCHEMA,
         "filters_applied": {"type": "object"},
     },
     "required": ["group_by", "total_matched", "groups", "distinct_groups", "truncated"],
@@ -153,7 +156,7 @@ _META_SECTION_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "group_by": {"type": "string"},
-        "pagination": _PAGINATION_SCHEMA,
+        "pagination": PAGINATION_SCHEMA,
     },
     "required": ["group_by", "pagination"],
     "additionalProperties": True,
@@ -182,7 +185,7 @@ SCHEMA: dict[str, Any] = {
                 "filters_applied": {"type": "object"},
                 "samples_requested": {"type": "integer"},
                 "key_top_values": {"type": "integer"},
-                "pagination": _PAGINATION_SCHEMA,
+                "pagination": PAGINATION_SCHEMA,
                 "sections": {
                     "type": "array",
                     "items": _META_SECTION_SCHEMA,
@@ -215,24 +218,8 @@ def _json_identity(value: Any) -> str:
         return str(value)
 
 
-def _value_type_of(value: Any) -> str:
-    if isinstance(value, bool):
-        return "bool"
-    if isinstance(value, (int, float)):
-        return "number"
-    if isinstance(value, str):
-        return "string"
-    if isinstance(value, list):
-        return "list"
-    return "mixed"
 
 
-def _resolve_value_type(type_seen: set[str]) -> str:
-    if not type_seen:
-        return "mixed"
-    if len(type_seen) == 1:
-        return next(iter(type_seen))
-    return "mixed"
 
 
 def _flatten_value(value: Any) -> tuple[Any, ...]:
@@ -298,7 +285,7 @@ def _build_section(
     ordered = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
     distinct_groups = len(ordered)
     page = ordered[offset : offset + limit]
-    pagination = _pagination_block(
+    pagination = pagination_block(
         limit=limit,
         offset=offset,
         total=distinct_groups,
@@ -373,12 +360,12 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
 
     registry = ctx.registry
     default_root = ctx.default_root
-    limits_obj = _coerce_limits(ctx.limits)
+    limits_obj = coerce_limits(ctx.limits)
 
     @app.tool(
         title="Batho Metadata",
-        output_schema=_tool_output_schema(SCHEMA),
-        meta=_tool_meta("refinement", True),
+        output_schema=tool_output_schema(SCHEMA),
+        meta=tool_meta("refinement", True),
         annotations=ToolAnnotations(
             readOnlyHint=True,
             openWorldHint=False,
@@ -508,7 +495,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             )
 
         try:
-            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
+            repo_name, reader, resolved_via = resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
             return err(
                 str(exc),
@@ -516,14 +503,9 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
                 hint="Call list_repos to see available repos.",
             )
         entry = registry.get(repo_name) if registry else None
-        if entry:
-            artifact_err = _check_artifact_for_repo(entry)
-            if artifact_err:
-                return err(
-                    artifact_err,
-                    error_type=EXTERNAL_ERROR,
-                    hint="Run 'batho build' first to create the artifact.",
-                )
+        artifact_err = artifact_preflight_error(repo_name, entry)
+        if artifact_err is not None:
+            return artifact_err
 
         table = reader.read_table("agent_views")
         if table.num_rows == 0:
@@ -534,7 +516,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             )
         rows_total = int(table.num_rows)
         try:
-            artifact_generation = int(_manifest_gen(reader))
+            artifact_generation = int(manifest_gen(reader))
         except (TypeError, ValueError):
             artifact_generation = 0
 
@@ -545,7 +527,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         )
         file_by_id = file_paths_by_id(reader, root_path)
         quarantined_ids = (
-            set() if include_quarantined else _quarantined_entity_ids(table)
+            set() if include_quarantined else quarantined_entity_ids(table)
         )
 
         wanted_keys = set(keys) if keys is not None else None
@@ -607,7 +589,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
                     continue
                 stats = _ensure_key(key)
                 stats["count"] += 1
-                stats["types"].add(_value_type_of(value))
+                stats["types"].add(value_type_of(value))
                 for element in _flatten_value(value):
                     identity = _json_identity(element)
                     stats["top"][identity] = stats["top"].get(identity, 0) + 1
@@ -635,7 +617,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             distinct_count = len(stats["top"])
             entry_out: dict[str, Any] = {
                 "key": key,
-                "value_type": _resolve_value_type(stats["types"]),
+                "value_type": resolve_value_type(stats["types"]),
                 "count": count,
                 "coverage_pct": coverage_pct,
                 "distinct_count": distinct_count,
@@ -685,7 +667,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             catalog_total = len(all_catalog_entries)
             catalog_page = all_catalog_entries[offset : offset + limit]
             structured["key_catalog"] = catalog_page
-            meta["pagination"] = _pagination_block(
+            meta["pagination"] = pagination_block(
                 limit=limit,
                 offset=offset,
                 total=catalog_total,
@@ -702,7 +684,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
                 filters_applied=filters_applied,
                 include_pagination=False,
             )
-            pagination = _pagination_block(
+            pagination = pagination_block(
                 limit=limit,
                 offset=offset,
                 total=section["distinct_groups"],
@@ -745,5 +727,6 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         result = ToolResult(
             content=[TextContent(type="text", text=_markdown_summary(structured))],
             structured_content=structured,
+            meta=result_meta(structured),
         )
         return result

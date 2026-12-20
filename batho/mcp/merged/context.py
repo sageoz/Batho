@@ -5,7 +5,6 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
-from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
@@ -14,6 +13,24 @@ from fastmcp import FastMCP
 from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
+from batho.mcp._support import (
+    SCHEMA_CITATION,
+    artifact_preflight_error,
+    candidate_dict,
+    candidate_sort_key,
+    canonicalize_input_path,
+    coerce_limits,
+    file_paths_map,
+    load_tracking,
+    mark_schema,
+    quarantined_entity_ids,
+    resolve_repo_for_ctx,
+    result_meta,
+    safe_table,
+    suffix_matches,
+    tool_meta,
+    tool_output_schema,
+)
 from batho.mcp.community_summaries import load_communities
 from batho.mcp.entity_resolution import (
     KIND_EXTERNAL_PACKAGE,
@@ -36,19 +53,6 @@ from batho.mcp.graph_builder import (
 from batho.mcp.metadata import validate_metadata_keys
 from batho.mcp.search_ranking import language_for_path, rank_hits
 from batho.mcp.status import artifact_identity
-from batho.mcp.tools import (
-    _canonicalize_untrusted_path,
-    _coerce_limits,
-    _file_paths_map,
-    _mark_schema,
-    _quarantined_entity_ids,
-    _resolve_repo,
-    _resolve_repo_target,
-    _tool_meta,
-    _tool_output_schema,
-)
-from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
-from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
 from batho.utils.logging import get_logger
 from batho.utils.path_sanitizer import PathSecurityError
 
@@ -85,17 +89,6 @@ KIND_PRIORITY: dict[str, int] = {
     "source": 4,
 }
 
-_SCHEMA_CITATION: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "entity_id": {"type": "string"},
-        "file": {"type": "string"},
-        "start_line": {"type": ["integer", "null"]},
-        "end_line": {"type": ["integer", "null"]},
-    },
-    "required": ["entity_id", "file", "start_line", "end_line"],
-    "additionalProperties": True,
-}
 
 _SCHEMA_SCOPE: dict[str, Any] = {
     "type": "object",
@@ -118,7 +111,7 @@ _SCHEMA_EVIDENCE_ITEM: dict[str, Any] = {
         },
         "ref": {"type": ["string", "integer"]},
         "data": {"type": "object"},
-        "citations": {"type": "array", "items": _SCHEMA_CITATION},
+        "citations": {"type": "array", "items": SCHEMA_CITATION},
     },
     "required": ["evidence_id", "kind", "ref", "data", "citations"],
     "additionalProperties": True,
@@ -154,13 +147,13 @@ _SCHEMA_META: dict[str, Any] = {
     "additionalProperties": True,
 }
 
-SCHEMA: dict[str, Any] = _mark_schema({
+SCHEMA: dict[str, Any] = mark_schema({
     "type": "object",
     "properties": {
         "artifact_generation": {"type": "integer"},
         "scope": _SCHEMA_SCOPE,
         "evidence": {"type": "array", "items": _SCHEMA_EVIDENCE_ITEM},
-        "citations": {"type": "array", "items": _SCHEMA_CITATION},
+        "citations": {"type": "array", "items": SCHEMA_CITATION},
         "truncated": {"type": "boolean"},
         "next_offset": {"type": ["integer", "null"]},
         "ordering_digest": {
@@ -187,19 +180,6 @@ SCHEMA: dict[str, Any] = _mark_schema({
 CONTEXT_OUTPUT_SCHEMA = SCHEMA
 
 
-def _safe_table(reader: Any, logical_name: str) -> pa.Table:
-    try:
-        table = reader.read_table(logical_name)
-    except Exception as exc:
-        LOGGER.warning(
-            "context_table_read_failed",
-            table=logical_name,
-            error_type=type(exc).__name__,
-        )
-        return pa.table({})
-    if not isinstance(table, pa.Table):
-        return pa.table({})
-    return table
 
 
 def _canonical_json(value: Any) -> str:
@@ -212,97 +192,12 @@ def _canonical_json(value: Any) -> str:
     )
 
 
-def _resolve_repo_for_ctx(
-    repo: str | None,
-    ctx: Any,
-) -> tuple[str, BathoBundleReader, str]:
-    try:
-        return _resolve_repo(repo, ctx.default_root)
-    except ValueError:
-        registry = getattr(ctx, "registry", None)
-        if registry is None:
-            raise
-        target, resolved_via = _resolve_repo_target(
-            repo, registry, ctx.default_root
-        )
-        entry = registry.get(target)
-        if entry is not None:
-            return target, BathoBundleReader(entry.artifact_dir), resolved_via
-        artifact_dir = resolve_bundle_dir(target)
-        return target, BathoBundleReader(artifact_dir), resolved_via
 
 
-def _normalize_tracking_path(path: str | None) -> str:
-    if path is None:
-        return ""
-    normalized = str(path).replace("\\", "/").strip()
-    while normalized.startswith("./"):
-        normalized = normalized[2:]
-    while "//" in normalized:
-        normalized = normalized.replace("//", "/")
-    return normalized
 
 
-def _load_tracking(reader: Any) -> dict[str, dict[str, Any]]:
-    try:
-        raw = reader.get_all_file_tracking()
-    except Exception as exc:
-        LOGGER.warning(
-            "context_file_tracking_read_failed",
-            error_type=type(exc).__name__,
-        )
-        raw = {}
-    normalized: dict[str, dict[str, Any]] = {}
-    if isinstance(raw, dict):
-        for path, row in raw.items():
-            if not isinstance(row, dict):
-                continue
-            key = _normalize_tracking_path(str(path))
-            if key:
-                normalized.setdefault(key, row)
-    if normalized:
-        return normalized
-    table = _safe_table(reader, "file_tracking")
-    if table.num_rows == 0:
-        return {}
-    try:
-        rows = table.to_pylist()
-    except Exception:
-        return {}
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        key = _normalize_tracking_path(str(row.get("file_path") or ""))
-        if key:
-            normalized[key] = row
-    return normalized
 
 
-def _suffix_matches(target: str, candidates: list[str]) -> list[str]:
-    target_norm = _normalize_tracking_path(target)
-    if not target_norm:
-        return []
-    target_lower = target_norm.lower()
-    target_base = target_lower.rsplit("/", 1)[-1]
-    scored: list[tuple[int, str]] = []
-    for candidate in sorted(set(candidates)):
-        cand_lower = candidate.lower()
-        cand_base = cand_lower.rsplit("/", 1)[-1]
-        if cand_lower == target_lower:
-            score = 4
-        elif cand_lower.endswith("/" + target_lower) or target_lower.endswith(
-            "/" + cand_lower
-        ):
-            score = 3
-        elif cand_base == target_base:
-            score = 2
-        elif cand_lower.endswith(target_lower) or target_lower.endswith(cand_lower):
-            score = 1
-        else:
-            continue
-        scored.append((-score, candidate))
-    scored.sort()
-    return [candidate for _score, candidate in scored[:MAX_SUFFIX_MATCHES]]
 
 
 def _rows_for_ids(
@@ -332,7 +227,7 @@ def _rows_for_ids(
 def _fetch_rels_touching(reader: Any, ids: set[str]) -> list[dict[str, Any]]:
     if not ids:
         return []
-    table = _safe_table(reader, "rels_views")
+    table = safe_table(reader, "rels_views")
     names = set(table.schema.names)
     if table.num_rows == 0 or not {"source_id", "target_id", "relation_type"} <= names:
         return []
@@ -359,7 +254,7 @@ def _storage_map_for_ids(
 ) -> dict[str, dict[str, Any]]:
     if not ids:
         return {}
-    table = _safe_table(reader, "storage_views")
+    table = safe_table(reader, "storage_views")
     if table.num_rows == 0 or "entity_id" not in table.schema.names:
         return {}
     arr = pa.array(sorted(ids), type=pa.large_utf8())
@@ -466,27 +361,8 @@ def _make_relation_evidence(
     }
 
 
-def _candidate_dict(
-    row: dict[str, Any],
-    file_paths: dict[int, str],
-) -> dict[str, Any]:
-    return {
-        "entity_id": str(row.get("entity_id") or ""),
-        "entity_type": str(row.get("entity_type") or ""),
-        "file": file_paths.get(row.get("file_id", -1), ""),
-        "start_line": row.get("start_line"),
-        "end_line": row.get("end_line"),
-    }
 
 
-def _candidate_sort_key(candidate: dict[str, Any]) -> tuple[Any, ...]:
-    start_line = candidate.get("start_line")
-    return (
-        str(candidate.get("file") or ""),
-        start_line is None,
-        start_line if start_line is not None else 0,
-        str(candidate.get("entity_id") or ""),
-    )
 
 
 def _rank_nearest(
@@ -543,7 +419,7 @@ def _rank_nearest(
     nearest: list[dict[str, Any]] = []
     seen: set[str] = set()
     for _score, row in scored:
-        candidate = _candidate_dict(row, file_paths)
+        candidate = candidate_dict(row, file_paths)
         if candidate["entity_id"] in seen:
             continue
         seen.add(candidate["entity_id"])
@@ -598,8 +474,8 @@ def _resolve_entity_row(
         return pool[0], None
     if len(pool) > 1:
         candidates = sorted(
-            (_candidate_dict(row, file_paths) for row in pool),
-            key=_candidate_sort_key,
+            (candidate_dict(row, file_paths) for row in pool),
+            key=candidate_sort_key,
         )[:MAX_CANDIDATES]
         return None, err(
             f"AMBIGUOUS_ENTITY: multiple entities named '{value}' found.",
@@ -626,7 +502,7 @@ def _resolve_entity_row(
 
 
 def _load_community_rows(reader: Any) -> list[dict[str, Any]]:
-    table = _safe_table(reader, "communities")
+    table = safe_table(reader, "communities")
     rows: list[dict[str, Any]] = []
     if table.num_rows > 0:
         try:
@@ -806,7 +682,7 @@ def _collect_entity_scope(
     limits: Any,
     file_paths: dict[int, str],
 ) -> tuple[Any, list[dict[str, Any]] | None, ToolResult | None]:
-    agent_table = _safe_table(reader, "agent_views")
+    agent_table = safe_table(reader, "agent_views")
     if agent_table.num_rows == 0:
         return None, None, err(
             "No entities found in artifact.",
@@ -820,7 +696,7 @@ def _collect_entity_scope(
         return None, None, resolve_err
     assert row is not None
     seed_id = str(row.get("entity_id") or "")
-    quarantined_ids = _quarantined_entity_ids(agent_table)
+    quarantined_ids = quarantined_entity_ids(agent_table)
     rows_by_id: dict[str, dict[str, Any]] = {seed_id: row}
     neighbor_ids = _neighbors_for_entity(
         reader,
@@ -960,7 +836,7 @@ def _file_rows(
         pass
 
     def _filtered(logical_name: str) -> list[dict[str, Any]]:
-        table = _safe_table(reader, logical_name)
+        table = safe_table(reader, logical_name)
         if table.num_rows == 0 or "file_id" not in table.schema.names:
             return []
         try:
@@ -1099,7 +975,7 @@ def _collect_file_scope(
     generation: int,
 ) -> tuple[Any, list[dict[str, Any]] | None, ToolResult | None]:
     try:
-        norm_fp = _canonicalize_untrusted_path(str(value))
+        norm_fp = canonicalize_input_path(str(value))
         while norm_fp.startswith("./"):
             norm_fp = norm_fp[2:]
     except PathSecurityError as exc:
@@ -1116,7 +992,7 @@ def _collect_file_scope(
             hint="Pass a repo-relative tracked path like 'pkg/seed.py'.",
             details={"code": "INVALID_SCOPE"},
         )
-    tracking = _load_tracking(reader)
+    tracking = load_tracking(reader)
     file_row = tracking.get(norm_fp)
     if file_row is None:
         if not tracking:
@@ -1125,7 +1001,7 @@ def _collect_file_scope(
                 error_type=EXTERNAL_ERROR,
                 hint="Run 'batho build' to populate the artifact with tracked files.",
             )
-        matches = _suffix_matches(norm_fp, list(tracking.keys()))
+        matches = suffix_matches(norm_fp, list(tracking.keys()))
         return None, None, err(
             f"FILE_NOT_FOUND: no tracked file '{norm_fp}'.",
             error_type=CLIENT_ERROR,
@@ -1354,7 +1230,7 @@ def _collect_community_scope(
     capped_members = members[:MAX_COMMUNITY_MEMBERS]
     member_rows: dict[str, dict[str, Any]] = {}
     if capped_members:
-        agent_table = _safe_table(reader, "agent_views")
+        agent_table = safe_table(reader, "agent_views")
         rows_by_id = _rows_for_ids(agent_table, set(capped_members))
         for member_id in capped_members:
             row = rows_by_id.get(member_id)
@@ -1427,7 +1303,7 @@ def _collect_query_scope(
             hint="Use a shorter query value.",
             details={"code": "INVALID_SCOPE"},
         )
-    agent_table = _safe_table(reader, "agent_views")
+    agent_table = safe_table(reader, "agent_views")
     if agent_table.num_rows == 0:
         return None, None, err(
             "No entities found in artifact.",
@@ -1455,7 +1331,7 @@ def _collect_query_scope(
             table = table.filter(pc.invert(stub_mask))
         except Exception:
             pass
-    quarantined_ids = _quarantined_entity_ids(table)
+    quarantined_ids = quarantined_entity_ids(table)
     if quarantined_ids and "entity_id" in table.schema.names:
         try:
             table = table.filter(
@@ -1508,7 +1384,7 @@ def _collect_query_scope(
         )
 
     if include_relations and len(rows_by_id) > 1:
-        rels_table = _safe_table(reader, "rels_views")
+        rels_table = safe_table(reader, "rels_views")
         rel_names = set(rels_table.schema.names)
         if rels_table.num_rows > 0 and {
             "source_id",
@@ -1674,8 +1550,8 @@ def register(app: FastMCP, ctx: Any) -> None:
 
     @app.tool(
         title="Batho Context",
-        output_schema=_tool_output_schema(SCHEMA),
-        meta=_tool_meta("retrieval", True),
+        output_schema=tool_output_schema(SCHEMA),
+        meta=tool_meta("retrieval", True),
         annotations=ToolAnnotations(
             readOnlyHint=True,
             openWorldHint=False,
@@ -1718,7 +1594,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             include_community: Include community evidence for entity scope. Default True.
             offset: Zero-based evidence offset for continuation. Default 0.
         """
-        limits_obj = _coerce_limits(ctx.limits)
+        limits_obj = coerce_limits(ctx.limits)
 
         if not isinstance(scope, dict):
             return err(
@@ -1797,13 +1673,19 @@ def register(app: FastMCP, ctx: Any) -> None:
             )
 
         try:
-            repo_name, reader, resolved_via = _resolve_repo_for_ctx(repo, ctx)
+            repo_name, reader, resolved_via = resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
             return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
                 hint="Call list_repos to see available repos.",
             )
+
+        registry = getattr(ctx, "registry", None)
+        entry = registry.get(repo_name) if registry else None
+        artifact_err = artifact_preflight_error(repo_name, entry)
+        if artifact_err is not None:
+            return artifact_err
 
         try:
             generation = int(
@@ -1825,7 +1707,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             )
 
         try:
-            file_paths = _file_paths_map(reader)
+            file_paths = file_paths_map(reader)
             if kind == "entity":
                 resolved, evidence, bundle_err = _collect_entity_scope(
                     reader,
@@ -1953,11 +1835,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             return ToolResult(
                 content=[TextContent(type="text", text=markdown)],
                 structured_content=structured,
-                meta={
-                    "repo": repo_name,
-                    "resolved_via": resolved_via,
-                    "artifact_generation": generation,
-                },
+                meta=result_meta(structured),
             )
         except Exception as exc:
             LOGGER.warning(

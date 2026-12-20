@@ -15,7 +15,7 @@ from fastmcp import FastMCP
 
 from batho.mcp.registry import RepoRegistry, RepoEntry
 from batho.mcp.server import create_app
-from batho.mcp.tools import _resolve_repo_target, _resolve_root_path
+from batho.mcp._support import resolve_repo_target as _resolve_repo_target, resolve_root_path as _resolve_root_path
 from batho.orchestrator.build import run_build, BuildOptions
 
 

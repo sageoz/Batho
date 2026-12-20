@@ -26,6 +26,16 @@ from batho.core.schemas import (
     SymbolRole,
     metadata_is_quarantined,
 )
+from batho.mcp._support import (
+    resolve_repo_for_ctx,
+    resolve_repo_target,
+    try_enumerate_app_components,
+    resolve_value_type,
+    result_meta,
+    tool_meta,
+    tool_output_schema,
+    value_type_of,
+)
 from batho.mcp.metadata import METADATA_FILTER_OPS, parse_metadata
 from batho.mcp.profiles import (
     MERGED_TOOL_NAMES,
@@ -34,22 +44,16 @@ from batho.mcp.profiles import (
 )
 from batho.mcp.registry import RepoRegistry
 from batho.mcp.status import (
-    _read_table,
-    _table_rows,
+    read_table_or_none,
+    safe_manifest,
+    table_rows,
     active_tables,
     artifact_identity,
     metadata_coverage,
     reconcile_counts,
     refinement_status,
 )
-from batho.mcp.errors import err
-from batho.mcp.tools import (
-    _resolve_repo_target,
-    _tool_meta,
-    _tool_output_schema,
-)
 from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
-from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
 from batho.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -274,18 +278,11 @@ SCHEMA: dict[str, Any] = {
 def _components(app: Any) -> list[Any]:
     if app is None:
         return []
-    try:
-        provider = getattr(app, "local_provider", None)
-        components = getattr(provider, "_components", None)
-        if isinstance(components, dict):
-            return list(components.values())
-    except Exception as exc:
-        LOGGER.debug(
-            "capabilities_components_unavailable",
-            error_type=type(exc).__name__,
-            error=str(exc),
-        )
-    return []
+    components = try_enumerate_app_components(app)
+    if components is None:
+        LOGGER.debug("capabilities_components_unavailable")
+        return []
+    return list(components)
 
 
 def _component_maps(
@@ -317,45 +314,17 @@ def _component_maps(
     return tools, sorted(prompts), sorted(resources)
 
 
-def _value_type_of(value: Any) -> str:
-    if isinstance(value, bool):
-        return "bool"
-    if isinstance(value, (int, float)):
-        return "number"
-    if isinstance(value, str):
-        return "string"
-    if isinstance(value, list):
-        return "list"
-    return "mixed"
 
 
-def _resolve_value_type(types_seen: set[str]) -> str:
-    if len(types_seen) == 1:
-        return next(iter(types_seen))
-    return "mixed"
 
 
-def _safe_manifest(reader: Any) -> dict[str, Any]:
-    getter = getattr(reader, "get_manifest", None)
-    if getter is None:
-        return {}
-    try:
-        manifest = getter()
-    except Exception as exc:
-        LOGGER.debug(
-            "capabilities_manifest_unreadable",
-            error_type=type(exc).__name__,
-            error=str(exc),
-        )
-        return {}
-    return manifest if isinstance(manifest, dict) else {}
 
 
 def _target_root(repo: str | None, ctx: Any) -> tuple[str | None, str | None, str | None, str | None]:
     registry = getattr(ctx, "registry", None)
     default_root = getattr(ctx, "default_root", None)
     try:
-        target, resolved_via = _resolve_repo_target(repo, registry, default_root)
+        target, resolved_via = resolve_repo_target(repo, registry, default_root)
     except Exception as exc:
         LOGGER.debug(
             "capabilities_repo_unresolved",
@@ -381,14 +350,14 @@ def _metadata_key_summary(
         if isinstance(entry, dict) and isinstance(entry.get("key"), str)
     }
     types_by_key: dict[str, set[str]] = {key: set() for key in wanted}
-    table, error = _read_table(reader, "agent_views")
+    table, error = read_table_or_none(reader, "agent_views")
     if table is not None and error is None:
-        for row in _table_rows(table):
+        for row in table_rows(table):
             meta = parse_metadata(row.get("metadata_json"))
             if metadata_is_quarantined(meta):
                 continue
             for key in wanted.intersection(meta):
-                types_by_key[key].add(_value_type_of(meta[key]))
+                types_by_key[key].add(value_type_of(meta[key]))
     out: list[dict[str, Any]] = []
     for entry in entries:
         if not isinstance(entry, dict):
@@ -409,7 +378,7 @@ def _metadata_key_summary(
                 "key": key,
                 "count": count,
                 "coverage_pct": coverage_pct,
-                "value_type": _resolve_value_type(types_by_key.get(key, set())),
+                "value_type": resolve_value_type(types_by_key.get(key, set())),
             }
         )
     out.sort(key=lambda item: item["key"])
@@ -427,7 +396,7 @@ def _artifact_block(
         generation = int(identity.get("generation", 0))
     except (TypeError, ValueError):
         generation = 0
-    manifest = _safe_manifest(reader)
+    manifest = safe_manifest(reader)
     schema_version = identity.get("artifact_schema_version")
     if schema_version is not None and not isinstance(schema_version, str):
         schema_version = str(schema_version)
@@ -621,8 +590,8 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
 
     @app.tool(
         title="Batho Capabilities",
-        output_schema=_tool_output_schema(SCHEMA),
-        meta=_tool_meta("diagnostics", True),
+        output_schema=tool_output_schema(SCHEMA),
+        meta=tool_meta("diagnostics", True),
         annotations=ToolAnnotations(
             readOnlyHint=True,
             destructiveHint=False,
@@ -684,7 +653,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             )
             if artifact_present and (artifact_dir / "meta.json").exists():
                 try:
-                    reader = BathoBundleReader(artifact_dir)
+                    _resolved_repo, reader, _resolved_via = resolve_repo_for_ctx(repo, ctx)
                     artifact, metadata_keys, generation = _artifact_block(
                         reader, repo_name, resolved_via, root
                     )
@@ -745,4 +714,5 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         return ToolResult(
             content=[TextContent(type="text", text=_render_markdown(structured))],
             structured_content=structured,
+            meta=result_meta(structured),
         )

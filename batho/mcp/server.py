@@ -171,6 +171,7 @@ def create_app(
         session_bindings=surface_bindings,
         sessions_config=surface_config,
         default_root=root,
+        app_context=getattr(registered, "app_context", None),
     )
     return app
 

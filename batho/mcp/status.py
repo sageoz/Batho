@@ -46,7 +46,7 @@ def _is_missing_table(table: Any) -> bool:
     return not hasattr(table, "num_rows")
 
 
-def _read_table(reader: Any, table_name: str) -> tuple[Any | None, str | None]:
+def read_table_or_none(reader: Any, table_name: str) -> tuple[Any | None, str | None]:
     """Return (arrow_table, None) or (None, reason) — never raises."""
     if reader is None:
         return None, f"{table_name}: no reader"
@@ -65,7 +65,7 @@ def _read_table(reader: Any, table_name: str) -> tuple[Any | None, str | None]:
     return table, None
 
 
-def _table_rows(table: Any) -> list[dict[str, Any]]:
+def table_rows(table: Any) -> list[dict[str, Any]]:
     try:
         rows = table.to_pylist()
     except Exception as exc:
@@ -74,7 +74,7 @@ def _table_rows(table: Any) -> list[dict[str, Any]]:
     return rows if isinstance(rows, list) else []
 
 
-def _safe_manifest(reader: Any) -> dict[str, Any]:
+def safe_manifest(reader: Any) -> dict[str, Any]:
     getter = getattr(reader, "get_manifest", None)
     if getter is None:
         return {}
@@ -88,7 +88,7 @@ def _safe_manifest(reader: Any) -> dict[str, Any]:
 
 def artifact_identity(reader: Any) -> dict[str, Any]:
     """Return artifact schema version + generation (degraded on failure)."""
-    manifest = _safe_manifest(reader)
+    manifest = safe_manifest(reader)
     schema_version = manifest.get("schema_version")
     if schema_version is not None and not isinstance(schema_version, str):
         schema_version = str(schema_version)
@@ -105,7 +105,7 @@ def artifact_identity(reader: Any) -> dict[str, Any]:
 
 def active_tables(reader: Any) -> list[dict[str, Any]]:
     """Row counts for artifact tables present in the active bundle, sorted."""
-    manifest = _safe_manifest(reader)
+    manifest = safe_manifest(reader)
     active_files = manifest.get("active_files")
     manifest_names = (
         set(str(k) for k in active_files)
@@ -115,7 +115,7 @@ def active_tables(reader: Any) -> list[dict[str, Any]]:
     candidate_names = sorted(set(ALL_SCHEMAS) | manifest_names)
     out: list[dict[str, Any]] = []
     for table_name in candidate_names:
-        table, error = _read_table(reader, table_name)
+        table, error = read_table_or_none(reader, table_name)
         if error is not None:
             if table_name in manifest_names:
                 out.append({
@@ -176,13 +176,13 @@ def reconcile_counts(reader: Any) -> dict[str, Any]:
     (the delta is surfaced, never zeroed), or ``"unverifiable"`` when the
     runs/views tables are missing, unreadable, and/or lack a completed run.
     """
-    runs_table, runs_error = _read_table(reader, "runs")
+    runs_table, runs_error = read_table_or_none(reader, "runs")
 
     views: dict[str, int | None] = {}
     view_tables: dict[str, Any] = {}
     view_errors: list[str] = []
     for table_name in RECONCILE_VIEW_TABLES:
-        table, error = _read_table(reader, table_name)
+        table, error = read_table_or_none(reader, table_name)
         if error is not None:
             views[table_name] = None
             view_errors.append(error)
@@ -210,7 +210,7 @@ def reconcile_counts(reader: Any) -> dict[str, Any]:
     runs_row: dict[str, Any] | None = None
     runs_row_error: str | None = runs_error
     if runs_table is not None:
-        rows = _table_rows(runs_table)
+        rows = table_rows(runs_table)
         schema_names = list(getattr(runs_table.schema, "names", ()) or ())
         if "status" in schema_names:
             completed = [
@@ -322,9 +322,9 @@ def file_paths_by_id(reader: Any, root: str | Path | None) -> dict[int, str]:
         except Exception as exc:
             LOGGER.debug("status_file_tracking_unavailable", error=str(exc))
     if not tracking:
-        table, error = _read_table(reader, "file_tracking")
+        table, error = read_table_or_none(reader, "file_tracking")
         if table is not None and error is None:
-            for row in _table_rows(table):
+            for row in table_rows(table):
                 path = row.get("file_path")
                 if isinstance(path, str):
                     tracking[path] = row
@@ -378,11 +378,11 @@ def metadata_coverage(
     ``graph_overview.stub_states.pending``; the actionable non-quarantined
     subset is exposed as ``gaps.pending_stubs_unquarantined``.
     """
-    table, error = _read_table(reader, "agent_views")
+    table, error = read_table_or_none(reader, "agent_views")
     if table is None or error is not None:
         return _empty_metadata_coverage()
 
-    rows = _table_rows(table)
+    rows = table_rows(table)
     rows_total = len(rows)
     file_paths = file_paths_by_id(reader, root)
     noise_markers, noise_suffixes = _noise_matchers()
@@ -460,7 +460,7 @@ def metadata_coverage(
     }
 
 
-def _raw_refinement_config(root: Path) -> dict[str, Any]:
+def raw_refinement_config(root: Path) -> dict[str, Any]:
     try:
         import yaml
 
@@ -497,7 +497,7 @@ def refinement_status(root: str | Path | None) -> dict[str, Any]:
                 root=str(root),
                 error=str(exc),
             )
-            cfg = _raw_refinement_config(Path(root))
+            cfg = raw_refinement_config(Path(root))
 
     journal_head = 0
     if root is not None:

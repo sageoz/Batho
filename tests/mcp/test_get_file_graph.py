@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from batho.mcp.tools import _get_reader
+from batho.mcp._support import reader_for_root as _get_reader
 
 
 def test_get_file_graph_basic(built_artifact: Path):
