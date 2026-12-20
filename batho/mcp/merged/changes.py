@@ -19,11 +19,10 @@ from mcp.types import TextContent, ToolAnnotations
 
 from batho.mcp.community_summaries import load_communities
 from batho.mcp.delta_reader import find_latest_patch_run
-from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR
+from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
 from batho.mcp.tools import (
     _PAGINATION_SCHEMA,
     _check_artifact_for_repo,
-    _err,
     _file_paths_map,
     _manifest_gen,
     _mark_schema,
@@ -33,6 +32,7 @@ from batho.mcp.tools import (
     _tool_meta,
     _tool_output_schema,
 )
+from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
 from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
 from batho.utils.logging import get_logger
 
@@ -197,7 +197,7 @@ CHANGES_OUTPUT_SCHEMA = SCHEMA
 
 def _safe_table(reader: Any, logical_name: str) -> pa.Table:
     try:
-        table = reader._get_table(logical_name)
+        table = reader.read_table(logical_name)
     except Exception as exc:
         LOGGER.warning(
             "changes_table_read_failed",
@@ -226,7 +226,7 @@ def _resolve_repo_for_ctx(
         entry = registry.get(target)
         if entry is not None:
             return target, BathoBundleReader(entry.artifact_dir), resolved_via
-        artifact_dir = Path(target) / ".batho" / "artifact"
+        artifact_dir = resolve_bundle_dir(target)
         return target, BathoBundleReader(artifact_dir), resolved_via
 
 
@@ -349,7 +349,7 @@ def _unknown_run_error(
     recent: list[str],
 ) -> ToolResult:
     recent_text = ", ".join(recent) if recent else "(none)"
-    return _err(
+    return err(
         f"Unknown {param}: run '{value}' was not found in the artifact runs table.",
         error_type=CLIENT_ERROR,
         hint=(
@@ -400,7 +400,7 @@ def _select_runs(
             else len(runs_raw) - 1
         )
         if start > end:
-            return [], _err(
+            return [], err(
                 (
                     f"Empty run range: since '{since}' comes after "
                     f"to_run_id '{to_run_id}' in runs order."
@@ -758,32 +758,32 @@ def register(app: FastMCP, ctx: Any) -> None:
             response_format: 'concise' (default) or 'detailed'.
         """
         if response_format not in VALID_RESPONSE_FORMATS:
-            return _err(
+            return err(
                 f"Invalid response_format: '{response_format}'. Valid values: ['concise', 'detailed'].",
                 error_type=CLIENT_ERROR,
                 hint="Use 'concise' (default) or 'detailed'.",
             )
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
-            return _err(
+            return err(
                 f"limit must be an integer between 1 and {MAX_LIMIT}.",
                 error_type=CLIENT_ERROR,
                 hint=f"Use limit={DEFAULT_LIMIT} (default, capped at {MAX_LIMIT}).",
             )
         limit = min(limit, MAX_LIMIT)
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
-            return _err(
+            return err(
                 "offset must be a non-negative integer.",
                 error_type=CLIENT_ERROR,
                 hint="Use offset=0 for the first page.",
             )
         if not isinstance(include_community_impact, bool):
-            return _err(
+            return err(
                 "include_community_impact must be a boolean.",
                 error_type=CLIENT_ERROR,
                 hint="Use include_community_impact=true or false.",
             )
         if not isinstance(summary_only, bool):
-            return _err(
+            return err(
                 "summary_only must be a boolean.",
                 error_type=CLIENT_ERROR,
                 hint="Use summary_only=true or false.",
@@ -792,7 +792,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         normalized_run_id: str | None = None
         if run_id is not None:
             if not isinstance(run_id, str) or not run_id.strip():
-                return _err(
+                return err(
                     "run_id must be a non-empty string.",
                     error_type=CLIENT_ERROR,
                     hint="Pass a run id from the runs list or omit run_id.",
@@ -802,7 +802,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         normalized_since: str | None = None
         if since is not None:
             if not isinstance(since, str) or not since.strip():
-                return _err(
+                return err(
                     "since must be a non-empty string.",
                     error_type=CLIENT_ERROR,
                     hint="Pass a run id from the runs list or omit since.",
@@ -812,7 +812,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         normalized_to_run_id: str | None = None
         if to_run_id is not None:
             if not isinstance(to_run_id, str) or not to_run_id.strip():
-                return _err(
+                return err(
                     "to_run_id must be a non-empty string.",
                     error_type=CLIENT_ERROR,
                     hint="Pass a run id from the runs list or omit to_run_id.",
@@ -822,7 +822,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         if normalized_run_id is not None and (
             normalized_since is not None or normalized_to_run_id is not None
         ):
-            return _err(
+            return err(
                 "run_id is mutually exclusive with since/to_run_id.",
                 error_type=CLIENT_ERROR,
                 hint="Pass either run_id, or since and/or to_run_id, not both.",
@@ -833,7 +833,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                 not isinstance(change_kind, str)
                 or change_kind not in _VALID_CHANGE_KIND_SET
             ):
-                return _err(
+                return err(
                     f"Invalid change_kind: '{change_kind}'. Valid values: {list(VALID_CHANGE_KINDS)}.",
                     error_type=CLIENT_ERROR,
                     hint="Use 'added', 'removed', 'modified', or 'renamed'.",
@@ -842,7 +842,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         normalized_entity_type: str | None = None
         if entity_type is not None:
             if not isinstance(entity_type, str) or not entity_type.strip():
-                return _err(
+                return err(
                     "entity_type must be a non-empty string.",
                     error_type=CLIENT_ERROR,
                     hint="Pass an entity type like 'FUNCTION' or 'CLASS'.",
@@ -852,14 +852,14 @@ def register(app: FastMCP, ctx: Any) -> None:
         normalized_file_path: str | None = None
         if file_path is not None:
             if not isinstance(file_path, str) or not file_path.strip():
-                return _err(
+                return err(
                     "file_path must be a non-empty string.",
                     error_type=CLIENT_ERROR,
                     hint="Pass a repo-relative path like 'src/app.py'.",
                 )
             normalized_file_path = _normalize_path(file_path)
             if not normalized_file_path:
-                return _err(
+                return err(
                     "file_path must be a non-empty repo-relative path.",
                     error_type=CLIENT_ERROR,
                     hint="Pass a repo-relative path like 'src/app.py'.",
@@ -868,7 +868,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         try:
             repo_name, reader, resolved_via = _resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
-            return _err(
+            return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
                 hint="Call list_repos to see available repos.",
@@ -882,15 +882,15 @@ def register(app: FastMCP, ctx: Any) -> None:
         if entry is not None:
             artifact_err = _check_artifact_for_repo(entry)
             if artifact_err:
-                return _err(
+                return err(
                     artifact_err,
                     error_type=EXTERNAL_ERROR,
                     hint="Run 'batho build' first to create the artifact.",
                 )
         root = str(Path(entry.path).resolve()) if entry is not None else repo_name
-        manifest_path = Path(root) / ".batho" / "artifact" / "meta.json"
+        manifest_path = resolve_bundle_dir(root) / "meta.json"
         if not manifest_path.exists():
-            return _err(
+            return err(
                 f"No Batho artifact found at {manifest_path.parent}.",
                 error_type=EXTERNAL_ERROR,
                 hint="Run 'batho build' first to create the artifact.",

@@ -18,9 +18,14 @@ from typing import Any
 
 import structlog
 
+from batho.modules.storage.arrow_bundle.paths import (
+    default_mcp_registry_path,
+    resolve_bundle_dir,
+)
+
 LOGGER = structlog.get_logger(__name__)
 
-DEFAULT_CONFIG_PATH = Path.home() / ".batho" / "mcp-repos.json"
+DEFAULT_CONFIG_PATH = default_mcp_registry_path()
 
 REGISTRY_SCHEMA_VERSION = 4
 
@@ -76,7 +81,7 @@ class RepoEntry:
 
     @property
     def artifact_dir(self) -> Path:
-        return Path(self.path).resolve() / ".batho" / "artifact"
+        return resolve_bundle_dir(self.path)
 
 
 class RepoRegistry:
@@ -445,6 +450,6 @@ class RepoRegistry:
 
     @staticmethod
     def has_artifact(entry: RepoEntry) -> bool:
-        """Check if the repo has a .batho/artifact/ directory."""
+        """Check if the repo has a resolved artifact directory."""
         return entry.artifact_dir.exists()
 

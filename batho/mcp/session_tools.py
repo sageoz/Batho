@@ -20,7 +20,7 @@ from mcp.types import TextContent, ToolAnnotations
 
 from batho import __version__ as BATHO_VERSION
 from batho.core.config.models import McpSessionsConfig
-from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, _err
+from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
 from batho.mcp.sessions import (
     MAX_EVENTS_RETURNED,
     MAX_LIST_SESSIONS,
@@ -371,7 +371,7 @@ def _session_error_result(exc: SessionError) -> ToolResult:
         if exc.error_type in _SESSION_ERROR_TYPES
         else (EXTERNAL_ERROR if isinstance(exc, SessionStoreError) else CLIENT_ERROR)
     )
-    return _err(
+    return err(
         exc.message,
         error_type=error_type,
         retryable=False,
@@ -464,8 +464,10 @@ def _ladder_entries(
     root_has = False
     if default_root:
         try:
+            from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
+
             root_path = str(Path(default_root).expanduser().resolve())
-            root_has = (Path(root_path) / ".batho" / "artifact").exists()
+            root_has = resolve_bundle_dir(root_path).exists()
         except OSError:
             root_path = None
             root_has = False
@@ -514,11 +516,12 @@ def _effective_resolution(
         except OSError:
             repo_name = None
         effective_via = "root_fallback"
-        generation = (
-            _generation_for_artifact_dir(Path(repo_name) / ".batho" / "artifact")
-            if repo_name
-            else None
-        )
+        if repo_name:
+            from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
+
+            generation = _generation_for_artifact_dir(resolve_bundle_dir(repo_name))
+        else:
+            generation = None
     else:
         repo_name = None
         effective_via = "none"
@@ -787,7 +790,7 @@ def _unknown_repo_error(
         if registry is not None
         else []
     )
-    return _err(
+    return err(
         f"Repo '{repo}' not found in registry.",
         error_type=CLIENT_ERROR,
         hint=f"Available repos: {available}. Call list_repos first.",
@@ -913,56 +916,56 @@ def register_session_tools(
             reason: Optional audit reason for 'end' (<=200 chars).
         """
         if action not in VALID_ACTIONS:
-            return _err(
+            return err(
                 f"Unknown action '{action}'. Valid actions: {list(VALID_ACTIONS)}.",
                 error_type=CLIENT_ERROR,
                 hint="Use action='start', 'resume', 'set_repo', or 'end'.",
             )
         if action != "start":
             if label is not None:
-                return _err(
+                return err(
                     "label is only valid for action='start'.",
                     error_type=CLIENT_ERROR,
                     hint="Start a new session to set a label.",
                 )
             if context is not None:
-                return _err(
+                return err(
                     "context is only valid for action='start'.",
                     error_type=CLIENT_ERROR,
                     hint="Start a new session to set bounded context.",
                 )
             if idempotency_key is not None:
-                return _err(
+                return err(
                     "idempotency_key is only valid for action='start'.",
                     error_type=CLIENT_ERROR,
                     hint="Pass idempotency_key only with action='start'.",
                 )
         if action == "start" and session_id is not None:
-            return _err(
+            return err(
                 "session_id is not valid for action='start'.",
                 error_type=CLIENT_ERROR,
                 hint='Call action="start" without session_id, or use action="resume".',
             )
         if action == "resume" and session_id is None:
-            return _err(
+            return err(
                 "session_id is required for action='resume'.",
                 error_type=CLIENT_ERROR,
                 hint='Pass the session_id returned by action="start".',
             )
         if action not in ("start", "set_repo") and repo is not None:
-            return _err(
+            return err(
                 f"repo is only valid for action='start' or action='set_repo' (not '{action}').",
                 error_type=CLIENT_ERROR,
                 hint="Use action='start' or action='set_repo' to change the session repo.",
             )
         if action not in ("start", "resume") and ttl_seconds is not None:
-            return _err(
+            return err(
                 f"ttl_seconds is only valid for action='start' or action='resume' (not '{action}').",
                 error_type=CLIENT_ERROR,
                 hint="Pass ttl_seconds only with action='start' or action='resume'.",
             )
         if action != "end" and reason is not None:
-            return _err(
+            return err(
                 "reason is only valid for action='end'.",
                 error_type=CLIENT_ERROR,
                 hint="Pass reason only with action='end'.",
@@ -1178,7 +1181,7 @@ def register_session_tools(
             include_context: Include bounded context when true (default True).
         """
         if view not in VALID_VIEWS:
-            return _err(
+            return err(
                 f"Unknown view '{view}'. Valid views: {list(VALID_VIEWS)}.",
                 error_type=CLIENT_ERROR,
                 hint="Use view='current' for one session or view='all' for summaries.",
@@ -1189,18 +1192,18 @@ def register_session_tools(
             or include_events < 0
             or include_events > MAX_EVENTS_RETURNED
         ):
-            return _err(
+            return err(
                 f"include_events must be an integer between 0 and {MAX_EVENTS_RETURNED}.",
                 error_type=CLIENT_ERROR,
                 hint=f"Pass include_events=0..{MAX_EVENTS_RETURNED}.",
             )
         if not isinstance(include_stats, bool):
-            return _err(
+            return err(
                 "include_stats must be a boolean.",
                 error_type=CLIENT_ERROR,
             )
         if not isinstance(include_context, bool):
-            return _err(
+            return err(
                 "include_context must be a boolean.",
                 error_type=CLIENT_ERROR,
             )

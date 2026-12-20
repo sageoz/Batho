@@ -12,10 +12,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
-AGENT_DIRNAME = "agent"
-DECISIONS_DIRNAME = "decisions"
-PLUGINS_DIRNAME = "plugins"
-JOURNAL_FILENAME = "journal.jsonl"
+from batho.modules.storage.arrow_bundle.paths import (
+    AGENT_DIRNAME,
+    DECISIONS_DIRNAME,
+    JOURNAL_FILENAME,
+    PLUGINS_DIRNAME,
+    agent_dir,
+    decisions_dir,
+    journal_path,
+    plugin_files,
+    plugins_dir,
+)
+
 JOURNAL_SCHEMA = "batho.agent_journal.v1"
 
 # Journal op union (val_bpb spec PL-1). Community ops are replayed by
@@ -29,26 +37,6 @@ COMMUNITY_JOURNAL_OPS = frozenset({"label", "merge", "split"})
 PLUGIN_APPLY_OP = "plugin_apply"
 ATTEMPT_OP = "attempt"
 APPLY_PUBLISHED_OP = "apply_published"
-
-
-def agent_dir(root: Path | str) -> Path:
-    """The agent layer directory for a repo root — sibling of the artifact
-    dir so custom ``paths.artifact_dir`` layouts stay consistent."""
-    from batho.modules.storage.arrow_bundle.bundle import resolve_bundle_dir
-
-    return resolve_bundle_dir(root).parent / AGENT_DIRNAME
-
-
-def decisions_dir(root: Path | str) -> Path:
-    return agent_dir(root) / DECISIONS_DIRNAME
-
-
-def plugins_dir(root: Path | str) -> Path:
-    return agent_dir(root) / PLUGINS_DIRNAME
-
-
-def journal_path(root: Path | str) -> Path:
-    return agent_dir(root) / JOURNAL_FILENAME
 
 
 def ensure_agent_layout(root: Path | str) -> Path:

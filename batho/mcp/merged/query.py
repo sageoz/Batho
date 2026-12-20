@@ -12,7 +12,7 @@ from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
 from batho.mcp.entity_resolution import is_unresolved, redirect_endpoint
-from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR
+from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
 from batho.mcp.graph_builder import build_dual_output, normalize_legacy_rel_rows
 from batho.mcp.metadata import (
     MetadataFilterError,
@@ -28,7 +28,6 @@ from batho.mcp.tools import (
     _canonicalize_untrusted_path,
     _check_rel_filter_columns,
     _coerce_limits,
-    _err,
     _expand_entity_categories,
     _file_paths_map,
     _filter_table_by_metadata,
@@ -148,7 +147,7 @@ def _collect_relations(
     relation_types: list[str] | None,
     relation_direction: str,
 ) -> list[dict[str, Any]]:
-    rels_table = reader._get_table("rels_views")
+    rels_table = reader.read_table("rels_views")
     if rels_table.num_rows == 0 or not rows:
         return []
 
@@ -355,42 +354,42 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
             max_tokens: Token budget for markdown content. Default 25000.
         """
         if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= MAX_QUERY_LIMIT):
-            return _err(
+            return err(
                 f"limit must be an integer between 1 and {MAX_QUERY_LIMIT} (got {limit}).",
                 error_type=CLIENT_ERROR,
                 retryable=False,
                 hint=f"Use limit <= {MAX_QUERY_LIMIT} and paginate with offset.",
             )
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
-            return _err(
+            return err(
                 f"offset must be a non-negative integer (got {offset}).",
                 error_type=CLIENT_ERROR,
                 retryable=False,
                 hint="Use offset=0 for the first page and advance by returned node count.",
             )
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
-            return _err(
+            return err(
                 f"max_tokens must be a positive integer (got {max_tokens}).",
                 error_type=CLIENT_ERROR,
                 retryable=False,
                 hint="Use e.g. max_tokens=25000.",
             )
         if response_format not in VALID_RESPONSE_FORMATS:
-            return _err(
+            return err(
                 f"Invalid response_format '{response_format}'. Valid values: {sorted(VALID_RESPONSE_FORMATS)}.",
                 error_type=CLIENT_ERROR,
                 retryable=False,
                 hint="Use response_format='concise' or response_format='detailed'.",
             )
         if query is not None and len(query) > MAX_QUERY_CHARS:
-            return _err(
+            return err(
                 f"query too long (max {MAX_QUERY_CHARS} chars).",
                 error_type=CLIENT_ERROR,
                 retryable=False,
                 hint="Use a shorter search query.",
             )
         if name_pattern and len(name_pattern) > MAX_NAME_PATTERN_CHARS:
-            return _err(
+            return err(
                 f"name_pattern too long (max {MAX_NAME_PATTERN_CHARS} chars).",
                 error_type=CLIENT_ERROR,
                 retryable=False,
@@ -407,7 +406,7 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
                 projection, include_metadata, metadata_keys
             )
         except (ValueError, MetadataFilterError) as exc:
-            return _err(
+            return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
                 retryable=False,
@@ -438,7 +437,7 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as exc:
-            return _err(
+            return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
                 retryable=False,
@@ -449,9 +448,9 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
         if column_err is not None:
             return column_err
 
-        agent_table = reader._get_table("agent_views")
+        agent_table = reader.read_table("agent_views")
         if agent_table.num_rows == 0:
-            return _err(
+            return err(
                 "No entities found in artifact.",
                 error_type=EXTERNAL_ERROR,
                 retryable=False,
@@ -465,7 +464,7 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
             try:
                 norm_file_path = _canonicalize_untrusted_path(str(file_path))
             except PathSecurityError as exc:
-                return _err(
+                return err(
                     f"Invalid file_path: {exc}",
                     error_type=CLIENT_ERROR,
                     retryable=False,
@@ -473,7 +472,7 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
                 )
             fid = reader.file_id_for_path(norm_file_path)
             if fid is None:
-                return _err(
+                return err(
                     f"File not indexed: {norm_file_path}",
                     error_type=CLIENT_ERROR,
                     retryable=False,
@@ -506,7 +505,7 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
             table = table.filter(query_mask)
 
         if role_mask is not None:
-            rels_for_roles = reader._get_table("rels_views")
+            rels_for_roles = reader.read_table("rels_views")
             if rels_for_roles.num_rows == 0:
                 table = table.slice(0, 0)
             else:

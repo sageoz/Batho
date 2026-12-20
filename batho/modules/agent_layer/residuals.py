@@ -1,7 +1,7 @@
 """batho/modules/agent_layer/residuals — tolerant residual registry reader + shared schema.
 
-task-57 (ME-5): the residual registry lives at
-``<root>/.batho/agent/residuals.json`` and is agent-written. The engine/MCP
+task-57 (ME-5): the residual registry lives in the agent layer
+(``agent_dir(root)/residuals.json``) and is agent-written. The engine/MCP
 side only reads it, so this module defines the shared wire schema
 (``batho.refinement_residuals.v1``) and a tolerant, strictly read-only
 reader. Absent, legacy, malformed, wrong-typed, or oversized files never
@@ -14,10 +14,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+from batho.modules.agent_layer import agent_dir
+
 RESIDUALS_SCHEMA = "batho.refinement_residuals.v1"
 RESIDUALS_FILENAME = "residuals.json"
-AGENT_DIRNAME = "agent"
-BATHO_DIRNAME = ".batho"
 MAX_RESIDUALS_BYTES = 1024 * 1024
 
 RESIDUAL_KINDS: frozenset[str] = frozenset({
@@ -42,7 +42,7 @@ ENTRY_REQUIRED_FIELDS: tuple[str, ...] = (
 
 def residuals_path(root: Path | str) -> Path:
     """Path to the residual registry for a repo root."""
-    return Path(root) / BATHO_DIRNAME / AGENT_DIRNAME / RESIDUALS_FILENAME
+    return agent_dir(root) / RESIDUALS_FILENAME
 
 
 def _result(

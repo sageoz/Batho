@@ -20,6 +20,7 @@ from batho.mcp.tools import register_tools
 from batho.mcp.prompts import register_prompts
 from batho.mcp.resources import register_resources
 from batho.mcp.registry import RepoRegistry
+from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
 from batho.mcp.watcher import BathoWatcherEngine
 
 import structlog
@@ -202,7 +203,7 @@ def run_server(
         root = os.getcwd()
     root = str(Path(root).resolve())
 
-    artifact_dir = Path(root) / ".batho" / "artifact"
+    artifact_dir = resolve_bundle_dir(root)
     if not artifact_dir.exists():
         LOGGER.warning("batho_mcp_no_artifact", root=root, artifact_dir=str(artifact_dir))
     else:

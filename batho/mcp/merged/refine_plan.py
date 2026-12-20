@@ -19,9 +19,9 @@ from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
 from batho.core.schemas import metadata_is_quarantined
-from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, _err
+from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
 from batho.mcp.metadata import parse_metadata
-from batho.mcp.status import _file_paths_by_id, _read_table, _table_rows
+from batho.mcp.status import _read_table, _table_rows, file_paths_by_id
 from batho.mcp.tools import (
     _check_artifact_for_repo,
     _manifest_gen,
@@ -38,7 +38,9 @@ if TYPE_CHECKING:
     from fastmcp import FastMCP
 
     from batho.mcp.merged import MergedToolContext
-    from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
+
+from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir, review_dir
+from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
 
 LOGGER = get_logger(__name__, component="mcp.merged.refine_plan")
 
@@ -268,7 +270,7 @@ def _resolve_repo_for_ctx(
 
         if entry is not None:
             return target, BathoBundleReader(entry.artifact_dir), resolved_via
-        artifact_dir = Path(target) / ".batho" / "artifact"
+        artifact_dir = resolve_bundle_dir(target)
         return target, BathoBundleReader(artifact_dir), resolved_via
 
 
@@ -341,12 +343,7 @@ def _canonical_plugin_hash(plugin_hashes: dict[str, str]) -> str:
 
 
 def _review_dir(root: Path) -> Path:
-    try:
-        from batho.modules.storage.arrow_bundle.bundle import resolve_bundle_dir
-
-        return resolve_bundle_dir(root).parent / "review"
-    except Exception:
-        return root / ".batho" / "review"
+    return review_dir(root)
 
 
 def _bundle_file(root: Path, name: str) -> list[dict[str, Any]] | None:
@@ -455,7 +452,7 @@ def _entity_records(
     if table is None or error is not None:
         return False, []
     try:
-        file_by_id = _file_paths_by_id(reader, root)
+        file_by_id = file_paths_by_id(reader, root)
     except Exception:
         file_by_id = {}
     records: list[dict[str, Any]] = []
@@ -920,6 +917,15 @@ def _derive_candidates(
         return []
 
 
+def _plugin_dir_display(root: Path) -> str:
+    try:
+        from batho.modules.agent_layer import plugins_dir
+
+        return plugins_dir(root).relative_to(root.resolve()).as_posix()
+    except Exception:
+        return ""
+
+
 def _fitness_section(
     root: Path,
     enrich_score: dict[str, Any] | None,
@@ -934,17 +940,11 @@ def _fitness_section(
     )
     plugin_states: dict[str, str] = {}
     try:
-        from batho.modules.agent_layer import plugins_dir
-
-        plugins_path = plugins_dir(root)
-    except Exception:
-        plugins_path = root / ".batho" / "agent" / "plugins"
-    try:
+        from batho.modules.agent_layer import plugin_files
         from batho_plugin.rule_engine import _plugin_file_state
 
-        if plugins_path.is_dir():
-            for plugin_file in sorted(plugins_path.glob("*.yaml")):
-                plugin_states[plugin_file.name] = _plugin_file_state(plugin_file)
+        for plugin_file in plugin_files(root):
+            plugin_states[plugin_file.name] = _plugin_file_state(plugin_file)
     except Exception as exc:
         LOGGER.debug(
             "refine_plan_plugin_states_unavailable",
@@ -1157,7 +1157,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
             f"Allowed sections: {list(ALLOWED_SECTION_TOKENS)}."
         )
         if section is not None and not isinstance(section, str):
-            return _err(
+            return err(
                 "section must be a string.",
                 error_type=CLIENT_ERROR,
                 hint=allowed_hint,
@@ -1165,7 +1165,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
         raw_tokens: list[Any] = []
         if sections is not None:
             if not isinstance(sections, list):
-                return _err(
+                return err(
                     "sections must be a list of section strings.",
                     error_type=CLIENT_ERROR,
                     hint=allowed_hint,
@@ -1181,7 +1181,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
             if token is not None and str(token).strip()
         ]
         if not tokens:
-            return _err(
+            return err(
                 "No sections requested.",
                 error_type=CLIENT_ERROR,
                 hint=allowed_hint,
@@ -1194,7 +1194,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
             }
         )
         if unknown:
-            return _err(
+            return err(
                 f"Unknown section token(s): {unknown}.",
                 error_type=CLIENT_ERROR,
                 hint=allowed_hint,
@@ -1205,7 +1205,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
             requested = [name for name in ALL_SECTION_NAMES if name in tokens]
 
         if isinstance(include_samples, bool) is False:
-            return _err(
+            return err(
                 "include_samples must be a boolean.",
                 error_type=CLIENT_ERROR,
                 hint="Use include_samples=true or false.",
@@ -1216,7 +1216,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
             or sample_limit < 0
             or sample_limit > MAX_SAMPLE_LIMIT
         ):
-            return _err(
+            return err(
                 f"sample_limit must be an integer between 0 and {MAX_SAMPLE_LIMIT}.",
                 error_type=CLIENT_ERROR,
                 hint=f"Use sample_limit={DEFAULT_SAMPLE_LIMIT} (max {MAX_SAMPLE_LIMIT}).",
@@ -1227,7 +1227,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
             or community_limit < 0
             or community_limit > MAX_COMMUNITY_LIMIT
         ):
-            return _err(
+            return err(
                 "community_limit must be an integer between 0 and "
                 f"{MAX_COMMUNITY_LIMIT}.",
                 error_type=CLIENT_ERROR,
@@ -1236,7 +1236,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
         try:
             normalized_scope = _parse_scope(scope)
         except ValueError as exc:
-            return _err(
+            return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
                 hint="Pass scope as {'dir': 'src'} or {'file': 'src/app.py'} (repo-relative).",
@@ -1245,7 +1245,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
         try:
             repo_name, reader, resolved_via = _resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
-            return _err(
+            return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
                 hint="Call list_repos to see available repos.",
@@ -1255,7 +1255,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
         if entry is not None:
             artifact_err = _check_artifact_for_repo(entry)
             if artifact_err:
-                return _err(
+                return err(
                     artifact_err,
                     error_type=EXTERNAL_ERROR,
                     hint="Run 'batho build' first to create the artifact.",
@@ -1303,7 +1303,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
                 row.get("community_review_json")
             )
         if not runs:
-            return _err(
+            return err(
                 "No runs found in artifact.",
                 error_type=EXTERNAL_ERROR,
                 hint="Run 'batho build' first.",
@@ -1465,7 +1465,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
             candidate_detection = {
                 "pending_files": [],
                 "pending_hashes": {},
-                "plugin_dir": ".batho/agent/plugins",
+                "plugin_dir": _plugin_dir_display(root),
                 "baseline_source": {"kind": "none", "hash_count": 0},
                 "journal_available": False,
             }

@@ -23,7 +23,7 @@ from batho.mcp.entity_resolution import (
     get_resolver,
     is_unresolved,
 )
-from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, SERVER_ERROR
+from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, SERVER_ERROR, err
 from batho.mcp.graph_builder import (
     build_edge_dict,
     build_node_dict,
@@ -39,7 +39,6 @@ from batho.mcp.status import artifact_identity
 from batho.mcp.tools import (
     _canonicalize_untrusted_path,
     _coerce_limits,
-    _err,
     _file_paths_map,
     _mark_schema,
     _quarantined_entity_ids,
@@ -48,6 +47,7 @@ from batho.mcp.tools import (
     _tool_meta,
     _tool_output_schema,
 )
+from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
 from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
 from batho.utils.logging import get_logger
 from batho.utils.path_sanitizer import PathSecurityError
@@ -189,7 +189,7 @@ CONTEXT_OUTPUT_SCHEMA = SCHEMA
 
 def _safe_table(reader: Any, logical_name: str) -> pa.Table:
     try:
-        table = reader._get_table(logical_name)
+        table = reader.read_table(logical_name)
     except Exception as exc:
         LOGGER.warning(
             "context_table_read_failed",
@@ -228,7 +228,7 @@ def _resolve_repo_for_ctx(
         entry = registry.get(target)
         if entry is not None:
             return target, BathoBundleReader(entry.artifact_dir), resolved_via
-        artifact_dir = Path(target) / ".batho" / "artifact"
+        artifact_dir = resolve_bundle_dir(target)
         return target, BathoBundleReader(artifact_dir), resolved_via
 
 
@@ -560,7 +560,7 @@ def _resolve_entity_row(
 ) -> tuple[dict[str, Any] | None, ToolResult | None]:
     names = set(agent_table.schema.names)
     if "entity_id" not in names or "name" not in names:
-        return None, _err(
+        return None, err(
             "No entities found in artifact.",
             error_type=EXTERNAL_ERROR,
             hint="Run 'batho build' to populate the artifact with entities.",
@@ -601,7 +601,7 @@ def _resolve_entity_row(
             (_candidate_dict(row, file_paths) for row in pool),
             key=_candidate_sort_key,
         )[:MAX_CANDIDATES]
-        return None, _err(
+        return None, err(
             f"AMBIGUOUS_ENTITY: multiple entities named '{value}' found.",
             error_type=CLIENT_ERROR,
             hint="Pass an exact entity_id from candidates to disambiguate.",
@@ -612,7 +612,7 @@ def _resolve_entity_row(
             },
         )
     nearest = _rank_nearest(agent_table, value, file_paths)
-    return None, _err(
+    return None, err(
         f"ENTITY_NOT_FOUND: no entity '{value}' found.",
         error_type=CLIENT_ERROR,
         hint="Use search_entities or batho_query to find a valid entity id or name.",
@@ -808,7 +808,7 @@ def _collect_entity_scope(
 ) -> tuple[Any, list[dict[str, Any]] | None, ToolResult | None]:
     agent_table = _safe_table(reader, "agent_views")
     if agent_table.num_rows == 0:
-        return None, None, _err(
+        return None, None, err(
             "No entities found in artifact.",
             error_type=EXTERNAL_ERROR,
             hint="Run 'batho build' to populate the artifact with entities.",
@@ -1103,14 +1103,14 @@ def _collect_file_scope(
         while norm_fp.startswith("./"):
             norm_fp = norm_fp[2:]
     except PathSecurityError as exc:
-        return None, None, _err(
+        return None, None, err(
             f"Invalid file path: {exc}",
             error_type=CLIENT_ERROR,
             hint="scope.value must be a repo-relative path with forward slashes and no '..' components.",
             details={"code": "INVALID_SCOPE"},
         )
     if not norm_fp:
-        return None, None, _err(
+        return None, None, err(
             "scope.value must be a non-empty repo-relative path.",
             error_type=CLIENT_ERROR,
             hint="Pass a repo-relative tracked path like 'pkg/seed.py'.",
@@ -1120,13 +1120,13 @@ def _collect_file_scope(
     file_row = tracking.get(norm_fp)
     if file_row is None:
         if not tracking:
-            return None, None, _err(
+            return None, None, err(
                 "No file tracking data found in artifact.",
                 error_type=EXTERNAL_ERROR,
                 hint="Run 'batho build' to populate the artifact with tracked files.",
             )
         matches = _suffix_matches(norm_fp, list(tracking.keys()))
-        return None, None, _err(
+        return None, None, err(
             f"FILE_NOT_FOUND: no tracked file '{norm_fp}'.",
             error_type=CLIENT_ERROR,
             hint="Check the path or use one of the nearest matches.",
@@ -1142,7 +1142,7 @@ def _collect_file_scope(
     try:
         fid = int(fid_raw)
     except (TypeError, ValueError):
-        return None, None, _err(
+        return None, None, err(
             f"Tracked file '{norm_fp}' has an invalid file_id.",
             error_type=EXTERNAL_ERROR,
             hint="Rebuild the artifact with 'batho build'.",
@@ -1285,7 +1285,7 @@ def _collect_community_scope(
     file_paths: dict[int, str],
 ) -> tuple[Any, list[dict[str, Any]] | None, ToolResult | None]:
     if isinstance(value, bool):
-        return None, None, _err(
+        return None, None, err(
             "scope.value must be a community id.",
             error_type=CLIENT_ERROR,
             hint="Pass a numeric community_id from batho_communities or graph_overview.",
@@ -1294,7 +1294,7 @@ def _collect_community_scope(
     try:
         cid = int(str(value).strip())
     except (TypeError, ValueError):
-        return None, None, _err(
+        return None, None, err(
             f"INVALID_SCOPE: community id '{value}' is not an integer.",
             error_type=CLIENT_ERROR,
             hint="Pass a numeric community_id from batho_communities or graph_overview.",
@@ -1302,7 +1302,7 @@ def _collect_community_scope(
         )
     community_rows = _load_community_rows(reader)
     if not community_rows:
-        return None, None, _err(
+        return None, None, err(
             "No community data found in artifact.",
             error_type=EXTERNAL_ERROR,
             hint="Run 'batho build' to populate communities.",
@@ -1316,7 +1316,7 @@ def _collect_community_scope(
         except (TypeError, ValueError):
             continue
     if not matches:
-        return None, None, _err(
+        return None, None, err(
             f"COMMUNITY_NOT_FOUND: no community with id {cid}.",
             error_type=CLIENT_ERROR,
             hint="Use batho_communities or graph_overview to list valid community ids.",
@@ -1421,7 +1421,7 @@ def _collect_query_scope(
 ) -> tuple[Any, list[dict[str, Any]] | None, ToolResult | None]:
     query = str(value)
     if len(query) > MAX_QUERY_CHARS:
-        return None, None, _err(
+        return None, None, err(
             f"scope.value too long (max {MAX_QUERY_CHARS} chars).",
             error_type=CLIENT_ERROR,
             hint="Use a shorter query value.",
@@ -1429,13 +1429,13 @@ def _collect_query_scope(
         )
     agent_table = _safe_table(reader, "agent_views")
     if agent_table.num_rows == 0:
-        return None, None, _err(
+        return None, None, err(
             "No entities found in artifact.",
             error_type=EXTERNAL_ERROR,
             hint="Run 'batho build' to populate the artifact with entities.",
         )
     if "name" not in agent_table.schema.names:
-        return None, None, _err(
+        return None, None, err(
             "No entity names found in artifact.",
             error_type=EXTERNAL_ERROR,
             hint="Rebuild the artifact with 'batho build'.",
@@ -1721,7 +1721,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         limits_obj = _coerce_limits(ctx.limits)
 
         if not isinstance(scope, dict):
-            return _err(
+            return err(
                 "scope must be an object with kind and value.",
                 error_type=CLIENT_ERROR,
                 hint="Pass scope={'kind': 'entity', 'value': '<entity_id>'}.",
@@ -1730,7 +1730,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         kind = scope.get("kind")
         value = scope.get("value")
         if kind not in VALID_SCOPE_KINDS:
-            return _err(
+            return err(
                 f"INVALID_SCOPE: unknown scope kind '{kind}'. Valid kinds: {sorted(VALID_SCOPE_KINDS)}.",
                 error_type=CLIENT_ERROR,
                 hint="Use kind 'entity', 'file', 'community', or 'query'.",
@@ -1738,7 +1738,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             )
         if kind in ("entity", "file", "query"):
             if not isinstance(value, str) or not value.strip():
-                return _err(
+                return err(
                     "INVALID_SCOPE: scope.value must be a non-empty string.",
                     error_type=CLIENT_ERROR,
                     hint="Pass a non-empty scope.value for this scope kind.",
@@ -1746,7 +1746,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                 )
         else:
             if value is None or (isinstance(value, str) and not value.strip()):
-                return _err(
+                return err(
                     "INVALID_SCOPE: scope.value must be a community id.",
                     error_type=CLIENT_ERROR,
                     hint="Pass a numeric community_id as scope.value.",
@@ -1757,7 +1757,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             or not isinstance(depth, int)
             or not MIN_DEPTH <= depth <= MAX_DEPTH
         ):
-            return _err(
+            return err(
                 f"depth must be an integer between {MIN_DEPTH} and {MAX_DEPTH}.",
                 error_type=CLIENT_ERROR,
                 hint="Use depth=1 (default) or 0..3.",
@@ -1767,13 +1767,13 @@ def register(app: FastMCP, ctx: Any) -> None:
             or not isinstance(token_budget, int)
             or not MIN_TOKEN_BUDGET <= token_budget <= MAX_TOKEN_BUDGET
         ):
-            return _err(
+            return err(
                 f"token_budget must be an integer between {MIN_TOKEN_BUDGET} and {MAX_TOKEN_BUDGET}.",
                 error_type=CLIENT_ERROR,
                 hint="Use token_budget=8000 (default) or within 256..50000.",
             )
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
-            return _err(
+            return err(
                 "offset must be a non-negative integer.",
                 error_type=CLIENT_ERROR,
                 hint="Use offset=0 for the first page and next_offset for continuation.",
@@ -1782,7 +1782,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             isinstance(artifact_generation, bool)
             or not isinstance(artifact_generation, int)
         ):
-            return _err(
+            return err(
                 "artifact_generation must be an integer or null.",
                 error_type=CLIENT_ERROR,
                 hint="Pass the artifact_generation from a previous response.",
@@ -1790,7 +1790,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         try:
             metadata_keys = validate_metadata_keys(metadata_keys)
         except ValueError as exc:
-            return _err(
+            return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
                 hint="metadata_keys must be a list of non-empty strings.",
@@ -1799,7 +1799,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         try:
             repo_name, reader, resolved_via = _resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
-            return _err(
+            return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
                 hint="Call list_repos to see available repos.",
@@ -1812,7 +1812,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         except (TypeError, ValueError):
             generation = 0
         if artifact_generation is not None and artifact_generation != generation:
-            return _err(
+            return err(
                 f"STALE_GENERATION: requested artifact_generation {artifact_generation} does not match current generation {generation}.",
                 error_type=CLIENT_ERROR,
                 hint="Re-fetch the current context without artifact_generation or with the current generation.",
@@ -1964,7 +1964,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                 "context_bundle_failed",
                 error_type=type(exc).__name__,
             )
-            return _err(
+            return err(
                 "Context bundle failed due to an internal error.",
                 error_type=SERVER_ERROR,
                 retryable=True,

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
-from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, _err
+from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
 from batho.mcp.metadata import (
     MetadataFilterError,
     metadata_matches,
@@ -34,6 +34,7 @@ from batho.mcp.tools import (
     _tool_meta,
     _tool_output_schema,
 )
+from batho.mcp.status import file_paths_by_id
 from batho.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -240,50 +241,6 @@ def _flatten_value(value: Any) -> tuple[Any, ...]:
     return (value,)
 
 
-def _relative_file_paths(reader: Any, root: str) -> dict[int, str]:
-    tracking: dict[str, Any] = {}
-    try:
-        tracking = reader.get_all_file_tracking() or {}
-    except Exception as exc:
-        LOGGER.debug(
-            "metadata_file_tracking_unavailable",
-            error_type=type(exc).__name__,
-            error=str(exc),
-        )
-        tracking = {}
-    if not tracking:
-        try:
-            table = reader._get_table("file_tracking")
-            if table is not None and table.num_rows:
-                for row in table.to_pylist():
-                    path = row.get("file_path")
-                    if isinstance(path, str):
-                        tracking[path] = row
-        except Exception as exc:
-            LOGGER.debug(
-                "metadata_file_tracking_table_unavailable",
-                error_type=type(exc).__name__,
-                error=str(exc),
-            )
-    root_norm = str(root).replace("\\", "/")
-    out: dict[int, str] = {}
-    for file_path, row in tracking.items():
-        if not isinstance(row, dict):
-            continue
-        path = str(file_path).replace("\\", "/")
-        if root_norm:
-            if path == root_norm:
-                path = ""
-            elif path.startswith(root_norm + "/"):
-                path = path[len(root_norm) + 1:]
-        try:
-            file_id = int(row.get("file_id", -1))
-        except (TypeError, ValueError):
-            continue
-        out[file_id] = path
-    return out
-
-
 def _group_value(group_key: str, record: dict[str, Any]) -> str:
     name = record["name"]
     rel = record["file"]
@@ -451,7 +408,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         (get_entity), or graph traversal (graph_query).
         """
         if isinstance(samples, bool) or not isinstance(samples, int) or samples < 0 or samples > MAX_SAMPLES:
-            return _err(
+            return err(
                 "samples must be an integer between 0 and 25.",
                 error_type=CLIENT_ERROR,
                 hint="Use samples=3 (default 0 = no samples).",
@@ -462,20 +419,20 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             or key_top_values < 0
             or key_top_values > MAX_KEY_TOP_VALUES
         ):
-            return _err(
+            return err(
                 "key_top_values must be an integer between 0 and 20.",
                 error_type=CLIENT_ERROR,
                 hint="Use key_top_values=10 (default) or 0 to omit top values.",
             )
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
-            return _err(
+            return err(
                 "limit must be an integer between 1 and 1000.",
                 error_type=CLIENT_ERROR,
                 hint="Use limit=100 (default, max 1000).",
             )
         limit = min(limit, MAX_LIMIT)
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
-            return _err(
+            return err(
                 "offset must be a non-negative integer.",
                 error_type=CLIENT_ERROR,
                 hint="Use offset=0 for the first page.",
@@ -484,13 +441,13 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         try:
             keys = validate_metadata_keys(keys)
         except ValueError as exc:
-            return _err(
+            return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
                 hint="keys must be a list of non-empty metadata key strings.",
             )
         if keys is not None and len(keys) > limits_obj.max_filter_list:
-            return _err(
+            return err(
                 f"Parameter 'keys' exceeds max_filter_list cap of {limits_obj.max_filter_list} ({len(keys)} supplied).",
                 error_type=CLIENT_ERROR,
                 hint=f"Reduce 'keys' to at most {limits_obj.max_filter_list} entries (config: mcp.limits.max_filter_list).",
@@ -509,14 +466,14 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         if group_by is not None:
             if isinstance(group_by, list):
                 if not group_by or len(group_by) > 6:
-                    return _err(
+                    return err(
                         "group_by list must contain 1-6 keys.",
                         error_type=CLIENT_ERROR,
                         hint=f"Allowed keys: {list(valid_groups)} or 'metadata:<key>'.",
                     )
                 bad = [key for key in group_by if _bad_group_key(key)]
                 if bad:
-                    return _err(
+                    return err(
                         f"Unknown group_by keys: {bad}.",
                         error_type=CLIENT_ERROR,
                         hint=f"Allowed: {list(valid_groups)} or 'metadata:<key>'.",
@@ -524,14 +481,14 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
                 group_keys = list(group_by)
             elif isinstance(group_by, str):
                 if _bad_group_key(group_by):
-                    return _err(
+                    return err(
                         f"Unknown group_by '{group_by}'.",
                         error_type=CLIENT_ERROR,
                         hint=f"Allowed: {list(valid_groups)} or 'metadata:<key>'.",
                     )
                 group_keys = [group_by]
             else:
-                return _err(
+                return err(
                     "group_by must be a string or a list of 1-6 strings.",
                     error_type=CLIENT_ERROR,
                     hint=f"Allowed keys: {list(valid_groups)} or 'metadata:<key>'.",
@@ -542,7 +499,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
                 metadata_filters, max_filters=limits_obj.max_filter_list
             )
         except (ValueError, MetadataFilterError) as exc:
-            return _err(
+            return err(
                 f"Invalid metadata filter: {exc}.",
                 error_type=CLIENT_ERROR,
                 hint="Each filter needs {key, op, value} with op in "
@@ -553,7 +510,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as exc:
-            return _err(
+            return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
                 hint="Call list_repos to see available repos.",
@@ -562,15 +519,15 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         if entry:
             artifact_err = _check_artifact_for_repo(entry)
             if artifact_err:
-                return _err(
+                return err(
                     artifact_err,
                     error_type=EXTERNAL_ERROR,
                     hint="Run 'batho build' first to create the artifact.",
                 )
 
-        table = reader._get_table("agent_views")
+        table = reader.read_table("agent_views")
         if table.num_rows == 0:
-            return _err(
+            return err(
                 "No entities found in the artifact.",
                 error_type=EXTERNAL_ERROR,
                 hint="Run 'batho build --root <path>' first.",
@@ -586,7 +543,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             if entry
             else str(Path(repo_name).resolve())
         )
-        file_by_id = _relative_file_paths(reader, root_path)
+        file_by_id = file_paths_by_id(reader, root_path)
         quarantined_ids = (
             set() if include_quarantined else _quarantined_entity_ids(table)
         )

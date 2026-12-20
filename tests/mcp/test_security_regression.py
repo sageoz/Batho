@@ -235,7 +235,7 @@ def test_resolve_entity_id_prefers_exact_entity_id():
     )
 
     class FakeReader:
-        def _get_table(self, name):
+        def read_table(self, name):
             return table
 
         def get_all_file_tracking(self):
@@ -270,7 +270,7 @@ def test_resolve_entity_id_returns_empty_list_on_no_match():
     )
 
     class FakeReader:
-        def _get_table(self, name):
+        def read_table(self, name):
             return table
 
         def get_all_file_tracking(self):

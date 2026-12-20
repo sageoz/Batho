@@ -285,7 +285,7 @@ class EndpointResolver:
             stub_target: dict[str, str] = {}
             refs_by_target: dict[str, list[str]] = {}
             pending_stub_targets: list[tuple[str, str]] = []
-            agent = self._reader._get_table("agent_views")
+            agent = self._reader.read_table("agent_views")
             if agent.num_rows > 0:
                 # Project only the columns the indexes need — a full
                 # to_pylist() materializes every column of agent_views
@@ -571,7 +571,7 @@ class EndpointResolver:
         with self._lock:
             if self._cross_file_edges is not None:
                 return self._cross_file_edges
-            rels = self._reader._get_table("rels_views")
+            rels = self._reader.read_table("rels_views")
             out: list[tuple[dict, int, int]] = []
             if rels.num_rows > 0:
                 # Project only the columns consumers use (relation_type,

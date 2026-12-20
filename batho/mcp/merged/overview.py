@@ -15,6 +15,7 @@ from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
 from batho.core.schemas import metadata_is_quarantined
+from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
 from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
 from batho.mcp.graph_builder import estimate_tokens, truncate_to_budget
 from batho.mcp.metadata import parse_metadata
@@ -25,11 +26,11 @@ from batho.mcp.status import (
     metadata_coverage,
     reconcile_counts,
 )
+from batho.mcp.errors import err
 from batho.mcp.tools import (
     CLIENT_ERROR,
     EXTERNAL_ERROR,
     _check_artifact_for_repo,
-    _err,
     _mark_schema,
     _resolve_repo,
     _resolve_repo_target,
@@ -208,7 +209,7 @@ def _resolve_repo_for_ctx(
         entry = registry.get(target)
         if entry is not None:
             return target, BathoBundleReader(entry.artifact_dir), resolved_via
-        artifact_dir = Path(target) / ".batho" / "artifact"
+        artifact_dir = resolve_bundle_dir(target)
         return target, BathoBundleReader(artifact_dir), resolved_via
 
 
@@ -551,13 +552,13 @@ def register(app: FastMCP, ctx: Any) -> None:
             max_tokens: Maximum tokens for the content field. Default: 25000.
         """
         if response_format not in VALID_RESPONSE_FORMATS:
-            return _err(
+            return err(
                 f"Unknown response_format '{response_format}'.",
                 error_type=CLIENT_ERROR,
                 hint=f"Allowed response formats: {list(VALID_RESPONSE_FORMATS)}.",
             )
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
-            return _err(
+            return err(
                 "max_tokens must be a positive integer.",
                 error_type=CLIENT_ERROR,
                 hint="Use max_tokens=25000 (default) or a smaller positive budget.",
@@ -566,7 +567,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         try:
             repo_name, reader, resolved_via = _resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
-            return _err(
+            return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
                 hint="Call list_repos to see available repos.",
@@ -576,15 +577,15 @@ def register(app: FastMCP, ctx: Any) -> None:
         if entry is not None:
             artifact_err = _check_artifact_for_repo(entry)
             if artifact_err:
-                return _err(
+                return err(
                     artifact_err,
                     error_type=EXTERNAL_ERROR,
                     hint="Run 'batho build' first to create the artifact.",
                 )
         root = str(Path(entry.path).resolve()) if entry is not None else repo_name
-        manifest_path = Path(root) / ".batho" / "artifact" / "meta.json"
+        manifest_path = resolve_bundle_dir(root) / "meta.json"
         if not manifest_path.exists():
-            return _err(
+            return err(
                 f"No Batho artifact found at {manifest_path.parent}.",
                 error_type=EXTERNAL_ERROR,
                 hint="Run 'batho build' first to create the artifact.",

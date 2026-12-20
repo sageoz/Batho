@@ -442,6 +442,7 @@ class BathoWatcherEngine:
             watch = self._watches.pop(repo_name, None)
             if not watch:
                 return
+            self._repo_locks.pop(repo_name, None)
 
             for attr in ("debounce_timer", "staleness_timer", "settle_timer", "hold_timer"):
                 timer = getattr(watch, attr)
@@ -870,7 +871,7 @@ class BathoWatcherEngine:
         try:
             from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
             reader = BathoBundleReader(artifact_dir)
-            ft_table = reader._get_table("file_tracking")
+            ft_table = reader.read_table("file_tracking")
 
             repo_path = Path(entry.path).resolve()
             ignore_spec = _repo_ignore_spec(repo_path)

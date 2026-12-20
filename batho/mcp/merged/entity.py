@@ -14,10 +14,11 @@ from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
 from batho.core.schemas import INVERSE_TO_FORWARD
+from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
 from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
 from batho.mcp.community_summaries import load_communities
 from batho.mcp.delta_reader import find_latest_patch_run
-from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR
+from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
 from batho.mcp.graph_builder import (
     build_edge_dict,
     build_node_dict,
@@ -29,7 +30,6 @@ from batho.mcp.metadata import validate_metadata_keys
 from batho.mcp.search_ranking import score_hit
 from batho.mcp.tools import (
     _coerce_limits,
-    _err,
     _file_paths_map,
     _manifest_gen,
     _mark_schema,
@@ -192,7 +192,7 @@ ENTITY_OUTPUT_SCHEMA = SCHEMA
 
 def _safe_table(reader: Any, logical_name: str) -> pa.Table:
     try:
-        table = reader._get_table(logical_name)
+        table = reader.read_table(logical_name)
     except Exception as exc:
         LOGGER.warning(
             "entity_table_read_failed",
@@ -221,7 +221,7 @@ def _resolve_repo_for_ctx(
         entry = registry.get(target)
         if entry is not None:
             return target, BathoBundleReader(entry.artifact_dir), resolved_via
-        artifact_dir = Path(target) / ".batho" / "artifact"
+        artifact_dir = resolve_bundle_dir(target)
         return target, BathoBundleReader(artifact_dir), resolved_via
 
 
@@ -386,7 +386,7 @@ def _resolve_entity_row(
 ) -> tuple[dict[str, Any] | None, ToolResult | None]:
     names = set(agent_table.schema.names)
     if "entity_id" not in names or "name" not in names:
-        return None, _err(
+        return None, err(
             "No entities found in artifact.",
             error_type=EXTERNAL_ERROR,
             hint="Run 'batho build' to populate the artifact with entities.",
@@ -404,7 +404,7 @@ def _resolve_entity_row(
         nearest = _rank_nearest(
             agent_table, entity_id, file_paths, is_id=True
         )
-        return None, _err(
+        return None, err(
             f"ENTITY_NOT_FOUND: no entity with id '{entity_id}'.",
             error_type=CLIENT_ERROR,
             hint="Use search_entities or graph_query to find a valid entity_id.",
@@ -446,7 +446,7 @@ def _resolve_entity_row(
             (_candidate_dict(row, file_paths) for row in pool),
             key=_candidate_sort_key,
         )[:MAX_CANDIDATES]
-        return None, _err(
+        return None, err(
             f"AMBIGUOUS_ENTITY: multiple entities named '{name}' found.",
             error_type=CLIENT_ERROR,
             hint="Pass entity_id from candidates, or add file_path to narrow the match.",
@@ -457,7 +457,7 @@ def _resolve_entity_row(
             },
         )
     nearest = _rank_nearest(agent_table, name, file_paths)
-    return None, _err(
+    return None, err(
         f"ENTITY_NOT_FOUND: no entity named '{name}' found.",
         error_type=CLIENT_ERROR,
         hint="Use search_entities or graph_query to find the correct entity name or id.",
@@ -822,7 +822,7 @@ def _validate_relation_types(relation_types: Any) -> tuple[list[str] | None, Too
     if relation_types is None:
         return None, None
     if not isinstance(relation_types, (list, tuple)):
-        return None, _err(
+        return None, err(
             "relation_types must be a list of strings.",
             error_type=CLIENT_ERROR,
             hint="Pass relation type names like ['CALLS', 'IMPORTS'].",
@@ -830,7 +830,7 @@ def _validate_relation_types(relation_types: Any) -> tuple[list[str] | None, Too
     normalized: list[str] = []
     for item in relation_types:
         if not isinstance(item, str) or not item.strip():
-            return None, _err(
+            return None, err(
                 "relation_types must contain only non-empty strings.",
                 error_type=CLIENT_ERROR,
                 hint="Pass relation type names like ['CALLS', 'IMPORTS'].",
@@ -906,37 +906,37 @@ def register(app: Any, ctx: Any) -> None:
         limits_obj = _coerce_limits(ctx.limits)
 
         if (entity_id is None) == (name is None):
-            return _err(
+            return err(
                 "Provide exactly one of entity_id or name.",
                 error_type=CLIENT_ERROR,
                 hint="Pass entity_id for an exact id, or name for unique exact-name resolution.",
             )
         if entity_id is not None and (not isinstance(entity_id, str) or not entity_id.strip()):
-            return _err(
+            return err(
                 "entity_id must be a non-empty string.",
                 error_type=CLIENT_ERROR,
                 hint="Pass the exact entity id from search_entities/graph_query.",
             )
         if name is not None and (not isinstance(name, str) or not name.strip()):
-            return _err(
+            return err(
                 "name must be a non-empty string.",
                 error_type=CLIENT_ERROR,
                 hint="Pass the exact entity display name.",
             )
         if response_format not in ("detailed", "concise"):
-            return _err(
+            return err(
                 f"Invalid response_format: '{response_format}'. Valid values: ['detailed', 'concise'].",
                 error_type=CLIENT_ERROR,
                 hint="Use 'detailed' (default) or 'concise'.",
             )
         if isinstance(max_source_chars, bool) or not isinstance(max_source_chars, int) or max_source_chars < 0:
-            return _err(
+            return err(
                 "max_source_chars must be a non-negative integer.",
                 error_type=CLIENT_ERROR,
                 hint=f"Use e.g. max_source_chars=4000 (max {limits_obj.max_source_chars}).",
             )
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
-            return _err(
+            return err(
                 "max_tokens must be a positive integer.",
                 error_type=CLIENT_ERROR,
                 hint="Use e.g. max_tokens=25000.",
@@ -944,7 +944,7 @@ def register(app: Any, ctx: Any) -> None:
         try:
             metadata_keys = validate_metadata_keys(metadata_keys)
         except ValueError as exc:
-            return _err(
+            return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
                 hint="metadata_keys must be a list of non-empty strings.",
@@ -961,7 +961,7 @@ def register(app: Any, ctx: Any) -> None:
         try:
             repo_name, reader, resolved_via = _resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
-            return _err(
+            return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
                 hint="Call list_repos to see available repos.",
@@ -969,7 +969,7 @@ def register(app: Any, ctx: Any) -> None:
 
         agent_table = _safe_table(reader, "agent_views")
         if agent_table.num_rows == 0:
-            return _err(
+            return err(
                 "No entities found.",
                 error_type=EXTERNAL_ERROR,
                 hint="Run 'batho build' to populate the artifact with entities.",

@@ -28,7 +28,12 @@ from fastmcp.tools import Tool, ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
 from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
-from batho.modules.storage.arrow_bundle.bundle import BathoBundle
+from batho.modules.storage.arrow_bundle.paths import (
+    batho_lock_path,
+    plugin_files,
+    resolve_bundle_dir,
+    review_dir,
+)
 from batho.mcp.entity_resolution import (
     KIND_EXTERNAL_PACKAGE,
     KIND_EXTERNAL_STDLIB,
@@ -71,7 +76,7 @@ from batho.mcp.status import (
     refinement_status as status_refinement_status,
     server_status as status_server_status,
 )
-from batho.mcp.errors import _err, CLIENT_ERROR, EXTERNAL_ERROR, SERVER_ERROR, sanitize_error_text
+from batho.mcp.errors import err, CLIENT_ERROR, EXTERNAL_ERROR, SERVER_ERROR, sanitize_error_text
 from batho.mcp.sessions import (
     SessionBindingStore,
     SessionError,
@@ -340,7 +345,7 @@ def _validate_list_arg_caps(arguments: Any, max_filter_list: int) -> ToolResult 
     for param in _LIST_CAP_PARAMS:
         value = arguments.get(param)
         if isinstance(value, (list, tuple)) and len(value) > max_filter_list:
-            return _err(
+            return err(
                 f"Parameter '{param}' exceeds max_filter_list cap of {max_filter_list} ({len(value)} supplied).",
                 error_type=CLIENT_ERROR,
                 retryable=False,
@@ -446,7 +451,7 @@ def _collect_response_arrays(
 
 
 def _response_too_large_error(tool_name: str, size: int, max_bytes: int) -> ToolResult:
-    return _err(
+    return err(
         f"response_too_large: tool '{tool_name}' response is {size} bytes, exceeding max_response_bytes ({max_bytes}) after truncation.",
         error_type=CLIENT_ERROR,
         retryable=False,
@@ -973,7 +978,7 @@ class _SecurityLimitsMiddleware(Middleware):
             raise
         except ToolError as exc:
             LOGGER.error("mcp_tool_exception", tool=tool_name, error=str(exc), exc_info=True)
-            return _err(
+            return err(
                 f"Tool '{tool_name}' failed with an internal error.",
                 error_type=SERVER_ERROR,
                 retryable=False,
@@ -981,7 +986,7 @@ class _SecurityLimitsMiddleware(Middleware):
             )
         except Exception as exc:
             LOGGER.error("mcp_tool_exception", tool=tool_name, error=str(exc), exc_info=True)
-            return _err(
+            return err(
                 f"Tool '{tool_name}' failed with an internal error.",
                 error_type=SERVER_ERROR,
                 retryable=False,
@@ -1567,8 +1572,9 @@ _REFINE_META_SCHEMA: dict[str, Any] = {
     "properties": {
         "repo": {"type": "string"},
         "resolved_via": {"type": "string"},
-        "artifact_generation": {"type": ["string", "null"]},
-        "reported_generation": {"type": ["string", "null"]},
+        "artifact_generation": {"type": ["integer", "null"]},
+        "latest_run_uuid": {"type": ["string", "null"]},
+        "reported_run_uuid": {"type": ["string", "null"]},
         "enrich_artifacts_available": {"type": "boolean"},
         "bundle_hash": {"type": ["string", "null"]},
         "section": {"type": "string"},
@@ -2052,7 +2058,7 @@ def _parse_symbol_roles(role_names: list[str]) -> int | None:
 
 def _check_column_available(reader: BathoBundleReader, column_name: str) -> bool:
     """Return True if the rels_views table has the given column."""
-    rels_table = reader._get_table("rels_views")
+    rels_table = reader.read_table("rels_views")
     return column_name in rels_table.schema.names
 
 
@@ -2068,7 +2074,7 @@ def _validate_rel_filters(
     _VALID_DIRECTIONS = ("outgoing", "incoming", "both")
 
     if relation_direction not in _VALID_DIRECTIONS:
-        return None, _err(
+        return None, err(
             f"Invalid relation_direction: '{relation_direction}'. Valid values: {list(_VALID_DIRECTIONS)}",
             error_type=CLIENT_ERROR,
             hint="Use 'outgoing' (entity is source), 'incoming' (entity is target), or 'both'.",
@@ -2078,7 +2084,7 @@ def _validate_rel_filters(
     if symbol_roles:
         role_mask = _parse_symbol_roles(symbol_roles)
         if role_mask is None:
-            return None, _err(
+            return None, err(
                 f"Invalid symbol_roles value. Valid roles: {_VALID_SYMBOL_ROLES}",
                 error_type=CLIENT_ERROR,
                 hint="Use role names like 'WriteAccess', 'ReadAccess', 'Import', etc.",
@@ -2086,7 +2092,7 @@ def _validate_rel_filters(
 
     if confidence_threshold is not None:
         if not (0.0 <= confidence_threshold <= 1.0):
-            return None, _err(
+            return None, err(
                 f"confidence_threshold must be between 0.0 and 1.0 (got {confidence_threshold}).",
                 error_type=CLIENT_ERROR,
                 hint="Use a value like 0.85 for high-confidence edges, or 0.0 for all edges.",
@@ -2126,7 +2132,7 @@ def _expand_entity_categories(
         cat_lower = cat_name.lower()
         cat = valid_names.get(cat_lower)
         if cat is None:
-            return None, _err(
+            return None, err(
                 f"Invalid entity_category: '{cat_name}'. Valid categories: {sorted(valid_names.keys())}",
                 error_type=CLIENT_ERROR,
                 hint="Use category names like 'code', 'external', 'infrastructure', 'markup', 'structural'.",
@@ -2151,14 +2157,14 @@ def _check_rel_filter_columns(
     Returns None on success, or a ToolResult error if a column is missing.
     """
     if role_mask is not None and not _check_column_available(reader, "roles"):
-        return _err(
+        return err(
             "symbol_roles filter requires a rebuilt artifact with 'roles' column.",
             error_type=CLIENT_ERROR,
             hint="Run 'batho build --force-full' to rebuild the artifact with symbol role metadata.",
         )
 
     if confidence_threshold is not None and not _check_column_available(reader, "confidence"):
-        return _err(
+        return err(
             "confidence_threshold filter requires a rebuilt artifact with 'confidence' column.",
             error_type=CLIENT_ERROR,
             hint="Run 'batho build --force-full' to rebuild the artifact with confidence metadata.",
@@ -2209,7 +2215,7 @@ class _ReaderPool:
         """Get or create a reader for an explicit root path (backward compat)."""
         resolved = str(Path(root_path).resolve())
         if resolved not in self._root_readers:
-            artifact_dir = Path(resolved) / ".batho" / "artifact"
+            artifact_dir = resolve_bundle_dir(resolved)
             self._root_readers[resolved] = BathoBundleReader(artifact_dir)
         return self._root_readers[resolved]
 
@@ -2245,7 +2251,7 @@ def _get_reader(root_path: str) -> BathoBundleReader:
 def _check_artifact(root_path: str) -> str | None:
     """Check if root path has an artifact (backward compat helper)."""
     resolved = Path(root_path).resolve()
-    artifact_dir = resolved / ".batho" / "artifact"
+    artifact_dir = resolve_bundle_dir(resolved)
     if not artifact_dir.exists():
         return f"No Batho artifact found at {artifact_dir}."
     return None
@@ -2253,7 +2259,7 @@ def _check_artifact(root_path: str) -> str | None:
 
 def _repo_lock_path(root_path: str) -> Path:
     """Return the cross-process lock file path for a repo root."""
-    return Path(root_path).resolve() / ".batho" / "batho.lock"
+    return batho_lock_path(root_path)
 
 
 def _with_repo_lock(root_path: str, fn: Any) -> Any:
@@ -2378,9 +2384,47 @@ def _resolve_root_path(repo: str | None, default_root: str | None, registry: Rep
 
 
 
+def _resolve_lifecycle_target(
+    repo: str | None,
+    default_root: str | None,
+    registry: RepoRegistry | None,
+) -> tuple[str, str, str]:
+    """Resolve (root_path, canonical_repo_name, resolved_via) via the shared ladder."""
+    target, resolved_via = _resolve_repo_target(repo, registry, default_root)
+    if registry:
+        entry = registry.get(target)
+        if entry is not None:
+            try:
+                root_path = str(sanitize_path(entry.path, allow_absolute=True))
+            except PathSecurityError as exc:
+                raise ValueError(f"Invalid path: {exc}") from exc
+            return root_path, entry.name, resolved_via
+    try:
+        root_path = str(sanitize_path(target, allow_absolute=True))
+    except PathSecurityError as exc:
+        raise ValueError(f"Invalid path: {exc}") from exc
+    return root_path, target, resolved_via
+
+
 def _check_artifact_for_repo(entry: RepoEntry) -> str | None:
     if not RepoRegistry.has_artifact(entry):
         return f"No Batho artifact found at {entry.artifact_dir} for repo '{entry.name}'."
+    return None
+
+
+def _artifact_error_for_resolution(
+    repo_name: str, entry: RepoEntry | None
+) -> ToolResult | None:
+    if entry is not None:
+        message = _check_artifact_for_repo(entry)
+    else:
+        message = _check_artifact(repo_name)
+    if message:
+        return err(
+            message,
+            error_type=EXTERNAL_ERROR,
+            hint="Run 'batho build' first to create the artifact.",
+        )
     return None
 
 
@@ -2442,7 +2486,7 @@ def _resolve_entity_id(name_or_id: str, reader: BathoBundleReader) -> str | list
     dicts (with entity_id, name, type, file) for disambiguation if multiple
     name matches exist. Returns an empty list if no match.
     """
-    agent_table = reader._get_table("agent_views")
+    agent_table = reader.read_table("agent_views")
     if agent_table.num_rows == 0:
         return []
 
@@ -2539,6 +2583,24 @@ def _confine_decisions_path(root: Path, decisions_path: str) -> Path:
             "decisions_path must be inside .batho/agent/decisions/"
         ) from exc
     return resolved
+
+
+def _changelog_with_paths(
+    reader: BathoBundleReader, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    if not rows:
+        return rows
+    needs_join = [row for row in rows if not row.get("file_path")]
+    if not needs_join:
+        return rows
+    path_by_id: dict[int, str] = {
+        row.get("file_id"): path
+        for path, row in reader.get_all_file_tracking().items()
+        if row.get("file_id") is not None
+    }
+    for row in needs_join:
+        row["file_path"] = path_by_id.get(row.get("file_id"), "")
+    return rows
 
 
 def register_tools(
@@ -2710,11 +2772,11 @@ def register_tools(
         Returns repo names, paths, entity counts, artifact status, watch state.
         """
         if not registry:
-            return _err("No registry configured. Start server with a registry or use --root.",
+            return err("No registry configured. Start server with a registry or use --root.",
                          error_type=CLIENT_ERROR, hint="Start the server with 'batho mcp --root /path/to/repo' or register repos via add_repo.")
         entries = registry.list_all()
         if not entries:
-            return _err("No repos registered.",
+            return err("No repos registered.",
                          error_type=CLIENT_ERROR, hint="Call add_repo(name, path) to register a repo. The repo must have a .batho artifact (run 'batho build' first).")
         resolved_default, resolved_via = registry.resolve_default()
         sticky_default = registry.default_name()
@@ -2727,7 +2789,7 @@ def register_tools(
             if has_art:
                 try:
                     r = _pool.get_by_repo(entry.name)
-                    agent_table = r._get_table("agent_views")
+                    agent_table = r.read_table("agent_views")
                     entity_count = agent_table.num_rows
                 except Exception:
                     pass
@@ -2792,7 +2854,7 @@ def register_tools(
                 (default 300).
         """
         if not registry:
-            return _err("No registry configured. Cannot add repos.",
+            return err("No registry configured. Cannot add repos.",
                          error_type=CLIENT_ERROR, hint="Start the server with 'batho mcp --root /path/to/repo' instead.")
         # Canonicalize the untrusted path (rejects percent-encoded traversal,
         # Unicode homoglyphs, URI schemes, null bytes) before resolving. The
@@ -2801,14 +2863,14 @@ def register_tools(
         try:
             resolved = str(sanitize_path(path, allow_absolute=True))
         except PathSecurityError as exc:
-            return _err(f"Invalid repo path: {exc}",
+            return err(f"Invalid repo path: {exc}",
                          error_type=CLIENT_ERROR, hint="Provide a valid absolute filesystem path to the repo root.")
-        artifact_dir = Path(resolved) / ".batho" / "artifact"
+        artifact_dir = resolve_bundle_dir(resolved)
         if watch and not artifact_dir.exists():
-            return _err(f"Cannot watch repo without an artifact at {artifact_dir}.",
+            return err(f"Cannot watch repo without an artifact at {artifact_dir}.",
                          error_type=CLIENT_ERROR, hint=f"Run 'batho build --root {resolved}' first to create the artifact.")
         if not artifact_dir.exists():
-            return _err(f"No Batho artifact found at {artifact_dir}.",
+            return err(f"No Batho artifact found at {artifact_dir}.",
                          error_type=EXTERNAL_ERROR, hint=f"Run 'batho build --root {resolved}' first to create the artifact.")
         entry = registry.add(name=name, path=resolved, watch=watch, debounce_ms=debounce_ms, max_file_size_kb=max_file_size_kb, watch_mode=watch_mode, max_staleness_ms=max_staleness_ms, flush_threshold=flush_threshold)
         _pool.invalidate(name)
@@ -2818,7 +2880,7 @@ def register_tools(
 
         try:
             reader = _pool.get_by_repo(name)
-            agent_table = reader._get_table("agent_views")
+            agent_table = reader.read_table("agent_views")
             entity_count = agent_table.num_rows
         except Exception:
             entity_count = 0
@@ -2857,7 +2919,7 @@ def register_tools(
             name: Name of the repo to remove.
         """
         if not registry:
-            return _err("No registry configured.",
+            return err("No registry configured.",
                          error_type=CLIENT_ERROR, hint="Start the server with 'batho mcp --root /path/to/repo' instead.")
         # Registry removal comes FIRST: watch() re-checks registry.get() under
         # the engine lock before installing, so removing here makes a racing
@@ -2865,7 +2927,7 @@ def register_tools(
         # down any watch that did get registered.
         removed = registry.remove(name)
         if not removed:
-            return _err(f"Repo '{name}' not found in registry.",
+            return err(f"Repo '{name}' not found in registry.",
                          error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
         if watcher:
             watcher.unwatch(name)
@@ -2900,12 +2962,12 @@ def register_tools(
             name: Name of a registered repo (see list_repos).
         """
         if not registry:
-            return _err("No registry configured.",
+            return err("No registry configured.",
                          error_type=CLIENT_ERROR, hint="Start the server with 'batho mcp --root /path/to/repo' instead.")
         entry = registry.set_default(name)
         if entry is None:
             available = [e.name for e in registry.list_all()]
-            return _err(f"Repo '{name}' not found in registry.",
+            return err(f"Repo '{name}' not found in registry.",
                          error_type=CLIENT_ERROR,
                          hint=f"Available repos: {available}. Call list_repos first.")
         has_art = RepoRegistry.has_artifact(entry)
@@ -2953,22 +3015,26 @@ def register_tools(
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        _artifact_entry = registry.get(repo_name) if registry else None
+        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        if artifact_error is not None:
+            return artifact_error
         entry = registry.get(repo_name) if registry else None
         if entry:
-            err = _check_artifact_for_repo(entry)
-            if err:
-                return _err(err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
+            artifact_err = _check_artifact_for_repo(entry)
+            if artifact_err:
+                return err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
         root = str(Path(entry.path).resolve()) if entry else repo_name
 
         runs = reader.get_all_runs()
         if not runs:
-            return _err("No runs found.",
+            return err("No runs found.",
                          error_type=EXTERNAL_ERROR, hint="Run 'batho build --root <path>' first to create the artifact.")
         latest = runs[-1]
 
-        agent_table = reader._get_table("agent_views")
-        rels_table = reader._get_table("rels_views")
+        agent_table = reader.read_table("agent_views")
+        rels_table = reader.read_table("rels_views")
         tracking = reader.get_all_file_tracking()
 
         entity_type_counts: dict[str, int] = {}
@@ -3115,7 +3181,7 @@ def register_tools(
             "artifact_generation": _manifest_gen(reader),
         }
 
-        artifact_dir = Path(root).resolve() / ".batho" / "artifact"
+        artifact_dir = resolve_bundle_dir(root)
         communities_raw = load_communities(artifact_dir)
         try:
             from batho.core.config import get_config_cached
@@ -3237,7 +3303,7 @@ def register_tools(
                 fields, include_metadata, metadata_keys
             )
         except (ValueError, MetadataFilterError) as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Check metadata_keys/metadata_filters/fields format; allowed ops: eq, neq, exists, missing, in, not_in, contains, contains_any, contains_all; allowed fields: id, type, name, file, start_line, end_line, signature, is_exported, fqn, parent_id, start_byte, end_byte, metadata, metadata_truncated or metadata.<key>.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Check metadata_keys/metadata_filters/fields format; allowed ops: eq, neq, exists, missing, in, not_in, contains, contains_any, contains_all; allowed fields: id, type, name, file, start_line, end_line, signature, is_exported, fqn, parent_id, start_byte, end_byte, metadata, metadata_truncated or metadata.<key>.")
         role_mask, validation_err = _validate_rel_filters(symbol_roles, confidence_threshold, relation_direction)
         if validation_err is not None:
             return validation_err
@@ -3252,15 +3318,19 @@ def register_tools(
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        _artifact_entry = registry.get(repo_name) if registry else None
+        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        if artifact_error is not None:
+            return artifact_error
 
         column_err = _check_rel_filter_columns(reader, role_mask, confidence_threshold)
         if column_err is not None:
             return column_err
 
-        agent_table = reader._get_table("agent_views")
+        agent_table = reader.read_table("agent_views")
         if agent_table.num_rows == 0:
-            return _err("No entities found in artifact.",
+            return err("No entities found in artifact.",
                          error_type=EXTERNAL_ERROR, hint="Run 'batho build' to populate the artifact with entities.")
 
         table = agent_table
@@ -3269,7 +3339,7 @@ def register_tools(
             norm_fp = _canonicalize_untrusted_path(str(file_path))
             fid = reader.file_id_for_path(norm_fp)
             if fid is None:
-                return _err(f"File not indexed: {norm_fp}",
+                return err(f"File not indexed: {norm_fp}",
                              error_type=CLIENT_ERROR, hint="Use graph_overview to see all indexed files, or graph_query without file_path to search across all files.")
             table = table.filter(pc.equal(table.column("file_id"), fid))
 
@@ -3282,7 +3352,7 @@ def register_tools(
 
         if name_pattern:
             if len(name_pattern) > 200:
-                return _err("name_pattern too long (max 200 chars).",
+                return err("name_pattern too long (max 200 chars).",
                              error_type=CLIENT_ERROR, hint="Use a shorter regex pattern.")
             try:
                 table = table.filter(pc.match_substring_regex(table.column("name"), name_pattern))
@@ -3325,7 +3395,7 @@ def register_tools(
         # participate in at least one relationship matching the role mask so
         # a role filter never returns an unrelated full node population.
         if role_mask is not None and table.num_rows > 0:
-            _role_rels = reader._get_table("rels_views")
+            _role_rels = reader.read_table("rels_views")
             if _role_rels.num_rows > 0 and "roles" in _role_rels.schema.names:
                 participating: set[str] = set()
                 for _s, _t, _r in zip(
@@ -3351,7 +3421,7 @@ def register_tools(
         total_nodes = table.num_rows
         rows = table.slice(offset, limit).to_pylist()
 
-        rels_table = reader._get_table("rels_views")
+        rels_table = reader.read_table("rels_views")
         rels_rows: list[dict] = []
         # Note: unlike trace_path which filters the full rels_table via Arrow compute,
         # graph_query loads rels per-file via get_file_artifacts_by_id (already scoped
@@ -3581,20 +3651,24 @@ def register_tools(
                 fields, include_metadata, metadata_keys
             )
         except (ValueError, MetadataFilterError) as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="metadata_keys must be a list of strings; fields must be valid node fields or metadata.<key>.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="metadata_keys must be a list of strings; fields must be valid node fields or metadata.<key>.")
         if isinstance(max_source_chars, bool) or not isinstance(max_source_chars, int) or max_source_chars < 0:
-            return _err("max_source_chars must be a non-negative integer.",
+            return err("max_source_chars must be a non-negative integer.",
                         error_type=CLIENT_ERROR,
                         hint=f"Use e.g. max_source_chars=4000 (max {limits_obj.max_source_chars}).")
         max_source_chars = min(max_source_chars, limits_obj.max_source_chars)
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        _artifact_entry = registry.get(repo_name) if registry else None
+        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        if artifact_error is not None:
+            return artifact_error
 
-        agent_table = reader._get_table("agent_views")
+        agent_table = reader.read_table("agent_views")
         if agent_table.num_rows == 0:
-            return _err("No entities found.",
+            return err("No entities found.",
                          error_type=EXTERNAL_ERROR, hint="Run 'batho build' to populate the artifact with entities.")
 
         mask = pc.equal(agent_table.column("entity_id"), entity_id)
@@ -3603,14 +3677,14 @@ def register_tools(
             resolved = _resolve_entity_id(entity_id, reader)
             if isinstance(resolved, list):
                 if len(resolved) == 0:
-                    return _err(f"Entity not found: {entity_id}",
+                    return err(f"Entity not found: {entity_id}",
                                  error_type=CLIENT_ERROR, hint="Use search_entities to find the correct entity_id.")
                 else:
                     candidates = "\n".join(
                         f"  - {c['name']} [{c['type']}] {c['file']} — `{c['entity_id']}`"
                         for c in resolved
                     )
-                    return _err(
+                    return err(
                         f"Multiple entities named '{entity_id}' found. Use one of these entity_ids:\n{candidates}",
                         error_type=CLIENT_ERROR,
                         hint="Pass the exact entity_id from the list above.",
@@ -3620,13 +3694,13 @@ def register_tools(
                 mask = pc.equal(agent_table.column("entity_id"), entity_id)
                 matched = agent_table.filter(mask)
                 if matched.num_rows == 0:
-                    return _err(f"Entity not found: {entity_id}",
+                    return err(f"Entity not found: {entity_id}",
                                  error_type=CLIENT_ERROR, hint="Use search_entities to find the correct entity_id.")
 
         entity_row = matched.to_pylist()[0]
         file_paths = _file_paths_map(reader)
 
-        rels_table = reader._get_table("rels_views")
+        rels_table = reader.read_table("rels_views")
         rels_rows: list[dict] = []
         stub_refs_merged = 0
         if rels_table.num_rows > 0:
@@ -3662,7 +3736,7 @@ def register_tools(
 
         storage_rows = None
         if include_source:
-            storage_table = reader._get_table("storage_views")
+            storage_table = reader.read_table("storage_views")
             if storage_table.num_rows > 0:
                 smask = pc.equal(storage_table.column("entity_id"), entity_id)
                 storage_rows = storage_table.filter(smask).to_pylist()
@@ -3761,14 +3835,18 @@ def register_tools(
                 fields, include_metadata, metadata_keys
             )
         except (ValueError, MetadataFilterError) as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="metadata_keys must be a list of strings; fields must be valid node fields or metadata.<key>.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="metadata_keys must be a list of strings; fields must be valid node fields or metadata.<key>.")
         role_mask, validation_err = _validate_rel_filters(symbol_roles, confidence_threshold, relation_direction)
         if validation_err is not None:
             return validation_err
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        _artifact_entry = registry.get(repo_name) if registry else None
+        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        if artifact_error is not None:
+            return artifact_error
 
         column_err = _check_rel_filter_columns(reader, role_mask, confidence_threshold)
         if column_err is not None:
@@ -3794,7 +3872,7 @@ def register_tools(
                 rt for rt in relation_types if rt in TRACE_TRAVERSABLE_RELATIONS
             ]
             if not relation_types:
-                return _err(
+                return err(
                     f"None of the requested relation_types are traversable structural edges: "
                     f"{non_traversable_types}. trace_path only expands structural relations; "
                     "use graph_query(relation_types=...) for annotation/inferred edges.",
@@ -3804,7 +3882,7 @@ def register_tools(
 
         max_depth = min(max(max_depth, 1), 20)
 
-        agent_table = reader._get_table("agent_views")
+        agent_table = reader.read_table("agent_views")
         for _field, _val in [("source", source_entity_id), ("target", target_entity_id)]:
             _mask = pc.equal(agent_table.column("entity_id"), _val)
             if agent_table.filter(_mask).num_rows > 0:
@@ -3812,14 +3890,14 @@ def register_tools(
             resolved = _resolve_entity_id(_val, reader)
             if isinstance(resolved, list):
                 if len(resolved) == 0:
-                    return _err(f"Entity not found: {_val}",
+                    return err(f"Entity not found: {_val}",
                                  error_type=CLIENT_ERROR, hint="Use search_entities to find the correct entity_id.")
                 else:
                     candidates = "\n".join(
                         f"  - {c['name']} [{c['type']}] {c['file']} — `{c['entity_id']}`"
                         for c in resolved
                     )
-                    return _err(
+                    return err(
                         f"Multiple entities named '{_val}' found. Use one of these entity_ids:\n{candidates}",
                         error_type=CLIENT_ERROR,
                         hint="Pass the exact entity_id from the list above.",
@@ -3830,9 +3908,9 @@ def register_tools(
                 else:
                     target_entity_id = resolved
 
-        rels_table = reader._get_table("rels_views")
+        rels_table = reader.read_table("rels_views")
         if rels_table.num_rows == 0:
-            return _err("No relationships found in artifact.",
+            return err("No relationships found in artifact.",
                          error_type=EXTERNAL_ERROR, hint="Run 'batho build' to populate the artifact with relationships.")
 
         # Apply filters via Arrow compute before materializing to Python,
@@ -3944,7 +4022,7 @@ def register_tools(
 
         if source_entity_id not in adjacency and source_entity_id != target_entity_id:
             _dir_label = {"outgoing": "outgoing", "incoming": "incoming", "both": "connected"}
-            return _err(
+            return err(
                 f"Source entity not found or has no {_dir_label.get(relation_direction, 'outgoing')} edges: {source_entity_id}",
                 error_type=CLIENT_ERROR,
                 hint="Use search_entities to find the correct entity_id, or check if the entity exists via get_entity.",
@@ -3976,7 +4054,7 @@ def register_tools(
                     queue.append(current + [(next_id, rt, direction)])
 
         if path is None:
-            return _err(f"No path found from {source_entity_id} to {target_entity_id} within depth {max_depth}.",
+            return err(f"No path found from {source_entity_id} to {target_entity_id} within depth {max_depth}.",
                          error_type=CLIENT_ERROR, retryable=True, hint="Try increasing max_depth, or verify both entity_ids using search_entities.")
 
         name_by_id: dict[str, str] = {}
@@ -4105,16 +4183,20 @@ def register_tools(
                 fields, include_metadata, metadata_keys
             )
         except (ValueError, MetadataFilterError) as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="metadata_keys must be a list of strings; fields must be valid node fields or metadata.<key>.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="metadata_keys must be a list of strings; fields must be valid node fields or metadata.<key>.")
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        _artifact_entry = registry.get(repo_name) if registry else None
+        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        if artifact_error is not None:
+            return artifact_error
 
         norm_fp = _canonicalize_untrusted_path(str(file_path))
         fid = reader.file_id_for_path(norm_fp)
         if fid is None:
-            return _err(f"File not indexed: {norm_fp}",
+            return err(f"File not indexed: {norm_fp}",
                          error_type=CLIENT_ERROR, hint="Use graph_overview to see all indexed files.")
 
         file_artifacts = reader.get_file_artifacts_by_id(fid, include_storage=True)
@@ -4144,7 +4226,7 @@ def register_tools(
                         r["metadata_json"] = json.dumps(dmeta)
 
         if include_cross_file_refs and rels_rows:
-            agent_table = reader._get_table("agent_views")
+            agent_table = reader.read_table("agent_views")
             if agent_table.num_rows > 0:
                 known_ids = {r.get("entity_id", "") for r in agent_rows}
                 cross_ids = set()
@@ -4244,12 +4326,16 @@ def register_tools(
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        _artifact_entry = registry.get(repo_name) if registry else None
+        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        if artifact_error is not None:
+            return artifact_error
 
         norm_fp = _canonicalize_untrusted_path(str(file_path))
         fid = reader.file_id_for_path(norm_fp)
         if fid is None:
-            return _err(f"File not indexed: {norm_fp}",
+            return err(f"File not indexed: {norm_fp}",
                          error_type=CLIENT_ERROR, hint="Use graph_overview to see all indexed files.")
 
         resolver = get_resolver(reader)
@@ -4443,7 +4529,7 @@ def register_tools(
                 fields, include_metadata, metadata_keys
             )
         except (ValueError, MetadataFilterError) as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Check metadata_keys/metadata_filters/fields format; allowed ops: eq, neq, exists, missing, in, not_in, contains, contains_any, contains_all; allowed fields: id, type, name, file, start_line, end_line, signature, is_exported, fqn, parent_id, start_byte, end_byte, metadata, metadata_truncated or metadata.<key>.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Check metadata_keys/metadata_filters/fields format; allowed ops: eq, neq, exists, missing, in, not_in, contains, contains_any, contains_all; allowed fields: id, type, name, file, start_line, end_line, signature, is_exported, fqn, parent_id, start_byte, end_byte, metadata, metadata_truncated or metadata.<key>.")
         role_mask, validation_err = _validate_rel_filters(symbol_roles, None, "both")
         if validation_err is not None:
             return validation_err
@@ -4453,19 +4539,23 @@ def register_tools(
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        _artifact_entry = registry.get(repo_name) if registry else None
+        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        if artifact_error is not None:
+            return artifact_error
 
         column_err = _check_rel_filter_columns(reader, role_mask, None)
         if column_err is not None:
             return column_err
 
-        agent_table = reader._get_table("agent_views")
+        agent_table = reader.read_table("agent_views")
         if agent_table.num_rows == 0:
-            return _err("No entities found in artifact.",
+            return err("No entities found in artifact.",
                          error_type=EXTERNAL_ERROR, hint="Run 'batho build' to populate the artifact with entities.")
 
         if len(query) > 200:
-            return _err("query too long (max 200 chars).",
+            return err("query too long (max 200 chars).",
                          error_type=CLIENT_ERROR, hint="Use a shorter search query.")
         try:
             mask = pc.match_substring_regex(agent_table.column("name"), query)
@@ -4485,7 +4575,7 @@ def register_tools(
             table = table.filter(combined)
 
         if role_mask is not None:
-            rels_table = reader._get_table("rels_views")
+            rels_table = reader.read_table("rels_views")
             if rels_table.num_rows > 0:
                 roles_col = rels_table.column("roles")
                 filled = pc.fill_null(roles_col, 0)
@@ -4667,7 +4757,7 @@ def register_tools(
         """
         allowed_details = ("summary", "cards", "candidates", "members")
         if detail not in allowed_details:
-            return _err(
+            return err(
                 f"Unknown detail '{detail}'.",
                 error_type=CLIENT_ERROR,
                 hint=f"Allowed details: {list(allowed_details)}.",
@@ -4675,17 +4765,21 @@ def register_tools(
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        _artifact_entry = registry.get(repo_name) if registry else None
+        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        if artifact_error is not None:
+            return artifact_error
         entry = registry.get(repo_name) if registry else None
         if entry:
             artifact_err = _check_artifact_for_repo(entry)
             if artifact_err:
-                return _err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
+                return err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
         root = Path(entry.path).resolve() if entry else Path(repo_name)
 
-        table = reader._get_table("communities")
+        table = reader.read_table("communities")
         if table.num_rows == 0:
-            return _err("No communities found in the artifact.",
+            return err("No communities found in the artifact.",
                          error_type=EXTERNAL_ERROR, hint="Run 'batho build --root <path>' first — communities are detected at build time.")
         rows = table.to_pylist()
         if not include_absorbed:
@@ -4696,7 +4790,7 @@ def register_tools(
         if community_ids:
             unknown = [cid for cid in community_ids if int(cid) not in by_id]
             if unknown:
-                return _err(
+                return err(
                     f"Unknown community ids: {unknown}.",
                     error_type=CLIENT_ERROR,
                     hint=f"Valid ids are 0..{max(by_id)} (live rows; pass include_absorbed=true for absorbed ones).",
@@ -4722,7 +4816,7 @@ def register_tools(
             return [d for d, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:top]]
 
         def _bundle_file(name: str) -> list[dict[str, Any]] | None:
-            path = root / ".batho" / "review" / name
+            path = review_dir(root) / name
             if not path.is_file():
                 return None
             out = []
@@ -4807,7 +4901,7 @@ def register_tools(
                 # Watcher/apply runs may not carry the community payload —
                 # fall back to the review bundle's stats.json (regenerated at
                 # every lifecycle command).
-                stats_path = root / ".batho" / "review" / "stats.json"
+                stats_path = review_dir(root) / "stats.json"
                 if stats_path.is_file():
                     try:
                         stats = json.loads(stats_path.read_text(encoding="utf-8"))
@@ -4913,7 +5007,7 @@ def register_tools(
 
         # detail == "members"
         if not community_ids:
-            return _err("detail='members' requires community_ids.",
+            return err("detail='members' requires community_ids.",
                          error_type=CLIENT_ERROR,
                          hint="Pass the community ids to partition (never request all members at once).")
         member_rows = []
@@ -5011,13 +5105,13 @@ def register_tools(
             sample_metadata_keys: Optional metadata keys to include in each sample row's `metadata` object (only used when samples > 0).
         """
         if isinstance(samples, bool) or not isinstance(samples, int) or samples < 0 or samples > 25:
-            return _err("samples must be an integer between 0 and 25.",
+            return err("samples must be an integer between 0 and 25.",
                         error_type=CLIENT_ERROR,
                         hint="Use samples=3 (default 0 = no samples).")
         try:
             sample_metadata_keys = validate_metadata_keys(sample_metadata_keys)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="sample_metadata_keys must be a list of strings.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="sample_metadata_keys must be a list of strings.")
         valid_groups = ("name", "name_last_segment", "dir", "parent_dir", "type", "file")
 
         def _bad_group_key(k: Any) -> bool:
@@ -5028,14 +5122,14 @@ def register_tools(
         group_keys: list[str]
         if isinstance(group_by, list):
             if not group_by or len(group_by) > 6:
-                return _err(
+                return err(
                     "group_by list must contain 1-6 keys.",
                     error_type=CLIENT_ERROR,
                     hint=f"Allowed keys: {list(valid_groups)} or 'metadata:<key>'.",
                 )
             bad = [k for k in group_by if _bad_group_key(k)]
             if bad:
-                return _err(
+                return err(
                     f"Unknown group_by keys: {bad}.",
                     error_type=CLIENT_ERROR,
                     hint=f"Allowed: {list(valid_groups)} or 'metadata:<key>'.",
@@ -5043,7 +5137,7 @@ def register_tools(
             group_keys = list(group_by)
         else:
             if _bad_group_key(group_by):
-                return _err(
+                return err(
                     f"Unknown group_by '{group_by}'.",
                     error_type=CLIENT_ERROR,
                     hint=f"Allowed: {list(valid_groups)} or 'metadata:<key>'.",
@@ -5053,7 +5147,7 @@ def register_tools(
         preset_specs: list[dict[str, Any]] | None = None
         if preset is not None:
             if preset not in ("stub_disposition", "domain_coverage", "noise_paths", "category_coverage"):
-                return _err(
+                return err(
                     f"Unknown preset '{preset}'.",
                     error_type=CLIENT_ERROR,
                     hint="Allowed presets: category_coverage, domain_coverage, "
@@ -5061,7 +5155,7 @@ def register_tools(
                          "exclusive with the raw filter parameters.",
                 )
             if any(p is not None for p in (entity_types, file_patterns, name_globs, metadata_filters)) or group_by != "name":
-                return _err(
+                return err(
                     "preset is mutually exclusive with entity_types/file_patterns/"
                     "name_globs/metadata_filters/group_by.",
                     error_type=CLIENT_ERROR,
@@ -5072,7 +5166,7 @@ def register_tools(
                 metadata_filters, max_filters=limits_obj.max_filter_list
             )
         except (ValueError, MetadataFilterError) as e:
-            return _err(
+            return err(
                 f"Invalid metadata filter: {e}.",
                 error_type=CLIENT_ERROR,
                 hint="Each filter needs {key, op, value} with op in "
@@ -5083,16 +5177,20 @@ def register_tools(
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        _artifact_entry = registry.get(repo_name) if registry else None
+        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        if artifact_error is not None:
+            return artifact_error
         entry = registry.get(repo_name) if registry else None
         if entry:
             artifact_err = _check_artifact_for_repo(entry)
             if artifact_err:
-                return _err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
+                return err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
 
-        table = reader._get_table("agent_views")
+        table = reader.read_table("agent_views")
         if table.num_rows == 0:
-            return _err("No entities found in the artifact.",
+            return err("No entities found in the artifact.",
                          error_type=EXTERNAL_ERROR, hint="Run 'batho build --root <path>' first.")
         total_rows = table.num_rows
 
@@ -5463,7 +5561,7 @@ def register_tools(
         """
         allowed_sections = ("summary", "gaps", "fitness", "journal", "all")
         if section not in allowed_sections:
-            return _err(
+            return err(
                 f"Unknown section '{section}'.",
                 error_type=CLIENT_ERROR,
                 hint=f"Allowed sections: {list(allowed_sections)}.",
@@ -5471,17 +5569,21 @@ def register_tools(
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        _artifact_entry = registry.get(repo_name) if registry else None
+        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        if artifact_error is not None:
+            return artifact_error
         entry = registry.get(repo_name) if registry else None
         if entry:
             artifact_err = _check_artifact_for_repo(entry)
             if artifact_err:
-                return _err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
+                return err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
         root = str(Path(entry.path).resolve()) if entry else repo_name
 
         runs = reader.get_all_runs()
         if not runs:
-            return _err("No runs found.",
+            return err("No runs found.",
                          error_type=EXTERNAL_ERROR, hint="Run 'batho build --root <path>' first to create the artifact.")
         latest_run_uuid = runs[-1].get("run_uuid")
 
@@ -5573,8 +5675,9 @@ def register_tools(
         bundle_hash = (community_review or {}).get("bundle_hash")
         meta_block = {
             "repo": repo_name,
-            "artifact_generation": latest_run_uuid,
-            "reported_generation": reported_run_uuid,
+            "artifact_generation": _manifest_gen(reader),
+            "latest_run_uuid": latest_run_uuid,
+            "reported_run_uuid": reported_run_uuid,
             "enrich_artifacts_available": enrich_artifacts_available,
             "resolved_via": resolved_via,
             "bundle_hash": bundle_hash,
@@ -5687,11 +5790,10 @@ def register_tools(
         plugin_states: dict[str, str] = {}
         try:
             from batho_plugin.rule_engine import _plugin_file_state
-            plugins_dir = Path(root) / ".batho" / "agent" / "plugins"
-            if plugins_dir.is_dir():
-                for p in sorted(plugins_dir.glob("*.yaml")):
-                    plugin_states[p.name] = _plugin_file_state(p)
-        except Exception:
+            for p in plugin_files(root):
+                plugin_states[p.name] = _plugin_file_state(p)
+        except Exception as exc:
+            LOGGER.warning("refine_report_plugin_states_unavailable", error_type=type(exc).__name__)
             plugin_states = {}
         fitness_section = {
             "score_available": enrich_score is not None,
@@ -5825,7 +5927,11 @@ def register_tools(
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        _artifact_entry = registry.get(repo_name) if registry else None
+        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        if artifact_error is not None:
+            return artifact_error
 
         changes, delta_stats, run_info = read_delta(
             reader, run_id=run_id, change_kind=change_kind,
@@ -5833,7 +5939,7 @@ def register_tools(
         )
 
         if not run_info and not changes:
-            return _err("No patch runs found.",
+            return err("No patch runs found.",
                          error_type=EXTERNAL_ERROR, hint="Run 'batho patch --root <path>' first to create incremental changes.")
 
         markdown = format_delta_markdown(changes, delta_stats, run_info, response_format)
@@ -5884,12 +5990,16 @@ def register_tools(
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        _artifact_entry = registry.get(repo_name) if registry else None
+        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        if artifact_error is not None:
+            return artifact_error
         entry = registry.get(repo_name) if registry else None
         if entry:
             artifact_err = _check_artifact_for_repo(entry)
             if artifact_err:
-                return _err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
+                return err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
         root = Path(entry.path).resolve() if entry else Path(repo_name).resolve()
 
         from batho.orchestrator.refine_loop import (
@@ -5897,12 +6007,10 @@ def register_tools(
             run_refine_trial,
         )
 
-        plugins_dir = root / ".batho" / "agent" / "plugins"
         states_before: dict[str, str] = {}
-        if plugins_dir.is_dir():
-            from batho_plugin.rule_engine import _plugin_file_state
-            for p in sorted(plugins_dir.glob("*.yaml")):
-                states_before[p.name] = _plugin_file_state(p)
+        from batho_plugin.rule_engine import _plugin_file_state
+        for p in plugin_files(root):
+            states_before[p.name] = _plugin_file_state(p)
 
         result = run_refine_trial(
             RefineLoopOptions(
@@ -5913,17 +6021,15 @@ def register_tools(
             )
         )
         if not result.success:
-            return _err(
+            return err(
                 result.message or f"refine_trial failed (outcome={result.outcome or 'refused'}).",
                 error_type=CLIENT_ERROR,
                 hint="Check refinement_loop config (mode/unattended_enabled/budget_minutes); shadow mode is the safe default.",
             )
 
         states_after: dict[str, str] = {}
-        if plugins_dir.is_dir():
-            from batho_plugin.rule_engine import _plugin_file_state
-            for p in sorted(plugins_dir.glob("*.yaml")):
-                states_after[p.name] = _plugin_file_state(p)
+        for p in plugin_files(root):
+            states_after[p.name] = _plugin_file_state(p)
         flipped_files = sorted(
             name for name, state in states_after.items()
             if state == "discarded" and states_before.get(name) != "discarded"
@@ -6012,19 +6118,23 @@ def register_tools(
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        _artifact_entry = registry.get(repo_name) if registry else None
+        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        if artifact_error is not None:
+            return artifact_error
         entry = registry.get(repo_name) if registry else None
         if entry:
             artifact_err = _check_artifact_for_repo(entry)
             if artifact_err:
-                return _err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
+                return err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
         root = Path(entry.path).resolve() if entry else Path(repo_name).resolve()
         confined_decisions_path: Path | None = None
         if decisions_path:
             try:
                 confined_decisions_path = _confine_decisions_path(root, decisions_path)
             except PathSecurityError:
-                return _err(
+                return err(
                     "decisions_path must be inside .batho/agent/decisions/",
                     error_type=CLIENT_ERROR,
                     retryable=False,
@@ -6201,7 +6311,7 @@ def register_tools(
                 # report: domain/category coverage counts ALL entities;
                 # stubs and noise exclude quarantined.
                 try:
-                    av = reader._get_table("agent_views")
+                    av = reader.read_table("agent_views")
                     quarantined_ids = _quarantined_entity_ids(av)
                     root_str = str(root)
                     file_by_id: dict[int, str] = {}
@@ -6404,7 +6514,7 @@ def register_tools(
             "runs", "run_artifacts", "storage_views", "workspace_manifests",
         )
         if table not in allowlist and not (describe and table == "all"):
-            return _err(
+            return err(
                 f"Table '{table}' is not allowlisted.",
                 error_type=CLIENT_ERROR,
                 hint=f"Allowed tables: {list(allowlist)} (or 'all' with describe=true).",
@@ -6412,7 +6522,7 @@ def register_tools(
         ops_allowed = {"eq", "neq", "lt", "gt", "starts_with", "is_null", "not_null"}
         if where is not None:
             if not isinstance(where, dict) or "column" not in where or where.get("op") not in ops_allowed:
-                return _err(
+                return err(
                     f"Invalid where predicate: {where!r}.",
                     error_type=CLIENT_ERROR,
                     hint=f"Needs {{column, op, value}} with op in {sorted(ops_allowed)} "
@@ -6421,12 +6531,16 @@ def register_tools(
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        _artifact_entry = registry.get(repo_name) if registry else None
+        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        if artifact_error is not None:
+            return artifact_error
         entry = registry.get(repo_name) if registry else None
         if entry:
             artifact_err = _check_artifact_for_repo(entry)
             if artifact_err:
-                return _err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
+                return err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
 
         import pyarrow.compute as pc
 
@@ -6436,7 +6550,7 @@ def register_tools(
             sections: list[dict[str, Any]] = []
             for t in describe_tables:
                 try:
-                    t_src = reader._get_table(t)
+                    t_src = reader.read_table(t)
                 except Exception:
                     sections.append({"table": t, "error": "table unavailable in this artifact"})
                     continue
@@ -6486,7 +6600,7 @@ def register_tools(
             )
             return _inject_banner(res, repo_name)
 
-        src = reader._get_table(table)
+        src = reader.read_table(table)
         if src.num_rows == 0:
             empty_limit = max(1, min(int(limit), 1000))
             empty_offset = max(0, int(offset))
@@ -6514,7 +6628,7 @@ def register_tools(
         if columns:
             unknown = [c for c in columns if c not in schema_names]
             if unknown:
-                return _err(
+                return err(
                     f"Unknown columns: {unknown}.",
                     error_type=CLIENT_ERROR,
                     hint=f"Available columns in {table}: {schema_names}",
@@ -6524,7 +6638,7 @@ def register_tools(
         if where:
             col = where["column"]
             if col not in schema_names:
-                return _err(
+                return err(
                     f"Unknown where column '{col}'.",
                     error_type=CLIENT_ERROR,
                     hint=f"Available columns in {table}: {schema_names}",
@@ -6556,7 +6670,7 @@ def register_tools(
                     mismatches.append(
                         f"starts_with requires a string column; '{col}' is {type_name}")
                 if mismatches:
-                    return _err(
+                    return err(
                         f"Type mismatch in where predicate: {mismatches[0]}",
                         error_type=CLIENT_ERROR,
                         hint=f"Call with describe=true to see column types; "
@@ -6683,7 +6797,7 @@ def register_tools(
             if not e and default_root:
                 e = RepoEntry(name="default", path=default_root)
             if not e:
-                return _err(f"Repo '{repo}' not found.", error_type=CLIENT_ERROR, hint="Call list_repos to see registered repos.")
+                return err(f"Repo '{repo}' not found.", error_type=CLIENT_ERROR, hint="Call list_repos to see registered repos.")
             entries = [e]
         elif registry:
             entries = registry.list_all()
@@ -6691,7 +6805,7 @@ def register_tools(
             entries = [RepoEntry(name="default", path=default_root)]
 
         if not entries:
-            return _err("No repos registered or root specified.", error_type=CLIENT_ERROR, hint="Call add_repo to register a repository.")
+            return err("No repos registered or root specified.", error_type=CLIENT_ERROR, hint="Call add_repo to register a repository.")
 
         watcher_status = watcher.status() if watcher else {}
         resolved_default, resolved_via = (registry.resolve_default() if registry else (None, "none"))
@@ -6735,7 +6849,7 @@ def register_tools(
                         1 for tr in tracking.values()
                         if not tr.get("is_indexed", False)
                     )
-                    rels = r._get_table("rels_views")
+                    rels = r.read_table("rels_views")
                     if rels.num_rows > 0:
                         dangling = pc.sum(pc.cast(
                             pc.starts_with(rels.column("target_id"), "unresolved:"),
@@ -6860,11 +6974,15 @@ def register_tools(
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        _artifact_entry = registry.get(repo_name) if registry else None
+        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        if artifact_error is not None:
+            return artifact_error
 
         runs = reader.get_all_runs()
         if not runs:
-            return _err("No runs found in artifact.", error_type=EXTERNAL_ERROR, hint="Run 'batho build' first.")
+            return err("No runs found in artifact.", error_type=EXTERNAL_ERROR, hint="Run 'batho build' first.")
 
         recent_runs = runs[-limit:][::-1]
         lines = [f"## Run History for `{repo_name}` ({len(runs)} total runs)", ""]
@@ -6939,10 +7057,9 @@ def register_tools(
             graph_backend: Graph engine backend ('networkx').
         """
         try:
-            root_path = _resolve_root_path(repo, default_root, registry)
-            repo_name = repo or (registry.list_all()[0].name if registry and registry.list_all() else "default")
+            root_path, repo_name, _resolved_via = _resolve_lifecycle_target(repo, default_root, registry)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Specify a repo parameter or start server with --root.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Specify a repo parameter or start server with --root.")
 
         from batho.orchestrator.build import run_build, BuildOptions
 
@@ -6962,7 +7079,7 @@ def register_tools(
 
             if not res_dict.get("success", False):
                 msgs = res_dict.get("warnings") or ["Build failed"]
-                return _err(f"Build failed: {'; '.join(msgs)}", error_type=EXTERNAL_ERROR)
+                return err(f"Build failed: {'; '.join(msgs)}", error_type=EXTERNAL_ERROR)
 
             if "already_built" in res_dict.get("warnings", []):
                 msg = f"Repository at `{root_path}` already has an artifact. Use `full=True` to force rebuild or `batho_patch` for incremental updates."
@@ -6986,7 +7103,7 @@ def register_tools(
             return ToolResult(content=[TextContent(type="text", text=markdown)], structured_content=structured)
         except Exception as exc:
             LOGGER.error("batho_build_failed", repo=repo_name, error=str(exc))
-            return _err(f"Build failed: {exc}", error_type=EXTERNAL_ERROR, hint="Check permissions and repository integrity.")
+            return err(f"Build failed: {exc}", error_type=EXTERNAL_ERROR, hint="Check permissions and repository integrity.")
 
     @app.tool(
         title="Batho Patch",
@@ -7019,14 +7136,13 @@ def register_tools(
             graph_backend: Graph engine backend.
         """
         try:
-            root_path = _resolve_root_path(repo, default_root, registry)
-            repo_name = repo or (registry.list_all()[0].name if registry and registry.list_all() else "default")
+            root_path, repo_name, _resolved_via = _resolve_lifecycle_target(repo, default_root, registry)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Specify a repo parameter or start server with --root.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Specify a repo parameter or start server with --root.")
 
-        artifact_dir = Path(root_path) / ".batho" / "artifact"
+        artifact_dir = resolve_bundle_dir(root_path)
         if not artifact_dir.exists():
-            return _err(f"No artifact found at {artifact_dir}.", error_type=EXTERNAL_ERROR, hint="Run batho_build first to create the initial artifact.")
+            return err(f"No artifact found at {artifact_dir}.", error_type=EXTERNAL_ERROR, hint="Run batho_build first to create the initial artifact.")
 
         LOGGER.info(
             "mcp_tool_invocation",
@@ -7052,7 +7168,7 @@ def register_tools(
 
             if not res_dict.get("success", False):
                 msgs = res_dict.get("warnings") or ["Patch failed"]
-                return _err(f"Patch failed: {'; '.join(msgs)}", error_type=EXTERNAL_ERROR)
+                return err(f"Patch failed: {'; '.join(msgs)}", error_type=EXTERNAL_ERROR)
 
             changes_applied = res_dict.get("changes_applied", 0)
             run_id = res_dict.get("run_id", "")
@@ -7082,7 +7198,7 @@ def register_tools(
             return ToolResult(content=[TextContent(type="text", text=markdown)], structured_content=structured)
         except Exception as exc:
             LOGGER.error("batho_patch_failed", repo=repo_name, error=str(exc))
-            return _err(f"Patch failed: {exc}", error_type=EXTERNAL_ERROR, hint="Run batho_build if artifact is corrupted.")
+            return err(f"Patch failed: {exc}", error_type=EXTERNAL_ERROR, hint="Run batho_build if artifact is corrupted.")
 
     VALID_EXPORT_VIEWS = {"storage", "agent", "overview", "files", "symbols", "dependencies", "delta", "rel"}
 
@@ -7123,20 +7239,19 @@ def register_tools(
             include_relationships: Include relationships in JSON export.
         """
         if view.lower() not in VALID_EXPORT_VIEWS:
-            return _err(f"Invalid view '{view}'. Must be one of {sorted(VALID_EXPORT_VIEWS)}.", error_type=CLIENT_ERROR)
+            return err(f"Invalid view '{view}'. Must be one of {sorted(VALID_EXPORT_VIEWS)}.", error_type=CLIENT_ERROR)
 
         try:
-            root_path = _resolve_root_path(repo, default_root, registry)
-            repo_name = repo or (registry.list_all()[0].name if registry and registry.list_all() else "default")
+            root_path, repo_name, _resolved_via = _resolve_lifecycle_target(repo, default_root, registry)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Specify a repo parameter or start server with --root.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Specify a repo parameter or start server with --root.")
 
         from batho.orchestrator.export import run_export, ExportOptions
 
         try:
             out_path = sanitize_path(output, base_dir=root_path, allow_absolute=False) if output else None
         except PathSecurityError as exc:
-            return _err(f"Output path rejected: {exc}", error_type=CLIENT_ERROR,
+            return err(f"Output path rejected: {exc}", error_type=CLIENT_ERROR,
                         hint="Output must be a relative path under the repo root.")
         try:
             options = ExportOptions(
@@ -7155,7 +7270,7 @@ def register_tools(
 
             if not res_dict.get("success", False):
                 errs = res_dict.get("errors", ["Unknown export error"])
-                return _err(f"Export failed: {'; '.join(errs)}", error_type=EXTERNAL_ERROR)
+                return err(f"Export failed: {'; '.join(errs)}", error_type=EXTERNAL_ERROR)
 
             out_file = res_dict.get("output_path")
             target_file = str(out_file) if out_file else (str(out_path) if out_path else None)
@@ -7189,7 +7304,7 @@ def register_tools(
             return ToolResult(content=[TextContent(type="text", text=markdown)], structured_content=structured)
         except Exception as exc:
             LOGGER.error("batho_export_failed", repo=repo_name, error=str(exc))
-            return _err(f"Export failed: {exc}", error_type=EXTERNAL_ERROR, hint="Check logs for details and retry.")
+            return err(f"Export failed: {exc}", error_type=EXTERNAL_ERROR, hint="Check logs for details and retry.")
 
     @app.tool(
         title="Batho History",
@@ -7221,28 +7336,24 @@ def register_tools(
         """
         targets = [t for t in (run_id, entity_id, file_path) if t is not None]
         if len(targets) != 1:
-            return _err("Must specify exactly ONE of run_id, entity_id, or file_path.", error_type=CLIENT_ERROR, hint="Provide exactly one target parameter.")
+            return err("Must specify exactly ONE of run_id, entity_id, or file_path.", error_type=CLIENT_ERROR, hint="Provide exactly one target parameter.")
         if since and not entity_id:
-            return _err("Parameter 'since' can only be used with 'entity_id'.", error_type=CLIENT_ERROR, hint="Remove 'since' or use it with 'entity_id'.")
+            return err("Parameter 'since' can only be used with 'entity_id'.", error_type=CLIENT_ERROR, hint="Remove 'since' or use it with 'entity_id'.")
 
         try:
-            root_path = _resolve_root_path(repo, default_root, registry)
-            repo_name = repo or (registry.list_all()[0].name if registry and registry.list_all() else "default")
+            repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
-
-        if _pool:
-            _pool.invalidate(repo_name, root_path=root_path)
-        repo_name, reader, resolved_via = _resolve_repo(repo, default_root)
-        reader.invalidate()
-
-        db = BathoBundle(root_path)
+            return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+        _artifact_entry = registry.get(repo_name) if registry else None
+        artifact_error = _artifact_error_for_resolution(repo_name, _artifact_entry)
+        if artifact_error is not None:
+            return artifact_error
 
         if run_id:
             run_meta = reader.get_run(run_id)
             if not run_meta:
-                return _err(f"Run '{run_id}' not found.", error_type=CLIENT_ERROR)
-            changes = db.get_run_file_changelog(run_id)
+                return err(f"Run '{run_id}' not found.", error_type=CLIENT_ERROR)
+            changes = _changelog_with_paths(reader, reader.get_file_changelog_raw(since_run_uuid=run_id))
             lines = [f"## Diff for Run `{run_id}`", ""]
             if not changes:
                 lines.append("No node changes recorded for this run (node changelog is populated by patch runs; build/plugins_apply runs may have no per-node changelog — use batho_list_runs/batho_status).")
@@ -7263,13 +7374,16 @@ def register_tools(
             if since:
                 srun = reader.get_run(since)
                 if not srun:
-                    return _err(f"Run '{since}' not found.", error_type=CLIENT_ERROR)
+                    return err(f"Run '{since}' not found.", error_type=CLIENT_ERROR)
                 since_completed_at = srun.get("completed_at")
-            history = db.get_file_node_history(
-                entity_id,
-                since_completed_at=since_completed_at,
-                since_run_uuid=since,
-            )
+            history = _changelog_with_paths(
+                reader,
+                reader.get_file_node_history(
+                    entity_id,
+                    since_completed_at=since_completed_at,
+                    since_run_uuid=since,
+                ),
+            )[:50]
             lines = [f"## History for Entity `{entity_id}`", ""]
             if not history:
                 lines.append("No history found for entity (node history is recorded by patch runs; use batho_list_runs/batho_status to inspect build/plugins_apply runs).")
@@ -7280,7 +7394,7 @@ def register_tools(
 
         else:  # file_path
             norm_fp = _canonicalize_untrusted_path(str(file_path))
-            results = db.get_file_changelog_raw(norm_fp)
+            results = _changelog_with_paths(reader, reader.get_file_changelog_raw(rel_path=norm_fp))
             lines = [f"## Node Changes for File `{norm_fp}`", ""]
             if not results:
                 lines.append("No node changes found for this file (node changelog is recorded by patch runs; use batho_list_runs/batho_status for other run types).")
@@ -7332,18 +7446,17 @@ def register_tools(
         """
         valid_subs = {"status", "run", "runs", "vacuum", "orphans"}
         if subcommand not in valid_subs:
-            return _err(f"Invalid subcommand '{subcommand}'. Must be one of {sorted(valid_subs)}.", error_type=CLIENT_ERROR)
+            return err(f"Invalid subcommand '{subcommand}'. Must be one of {sorted(valid_subs)}.", error_type=CLIENT_ERROR)
 
         if subcommand == "run" and not run_uuid:
-            return _err("subcommand='run' requires run_uuid parameter.", error_type=CLIENT_ERROR)
+            return err("subcommand='run' requires run_uuid parameter.", error_type=CLIENT_ERROR)
         if subcommand == "runs" and older_than is None:
-            return _err("subcommand='runs' requires older_than parameter.", error_type=CLIENT_ERROR)
+            return err("subcommand='runs' requires older_than parameter.", error_type=CLIENT_ERROR)
 
         try:
-            root_path = _resolve_root_path(repo, default_root, registry)
-            repo_name = repo or (registry.list_all()[0].name if registry and registry.list_all() else "default")
+            root_path, repo_name, _resolved_via = _resolve_lifecycle_target(repo, default_root, registry)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Specify a repo parameter or start server with --root.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Specify a repo parameter or start server with --root.")
 
         from batho.orchestrator.gc import run_gc, GCOptions
 
@@ -7364,7 +7477,7 @@ def register_tools(
             return ToolResult(content=[TextContent(type="text", text=markdown)], structured_content=structured)
         except Exception as exc:
             LOGGER.error("batho_gc_failed", repo=repo_name, error=str(exc))
-            return _err(f"GC failed: {exc}", error_type=EXTERNAL_ERROR, hint="Check logs for details and retry.")
+            return err(f"GC failed: {exc}", error_type=EXTERNAL_ERROR, hint="Check logs for details and retry.")
 
     @app.tool(
         title="Batho Fix",
@@ -7398,20 +7511,19 @@ def register_tools(
         """
         valid_targets = {"all", "bundle", "state", "blobs", "graph"}
         if target not in valid_targets:
-            return _err(
+            return err(
                 f"Invalid target '{target}'. Must be one of {sorted(valid_targets)}.",
                 error_type=CLIENT_ERROR,
             )
 
         try:
-            root_path = _resolve_root_path(repo, default_root, registry)
-            repo_name = repo or (registry.list_all()[0].name if registry and registry.list_all() else "default")
+            root_path, repo_name, _resolved_via = _resolve_lifecycle_target(repo, default_root, registry)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Specify a repo parameter or start server with --root.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Specify a repo parameter or start server with --root.")
 
-        artifact_dir = Path(root_path) / ".batho" / "artifact"
+        artifact_dir = resolve_bundle_dir(root_path)
         if not artifact_dir.exists():
-            return _err(f"No artifact bundle found at {artifact_dir}.", error_type=EXTERNAL_ERROR)
+            return err(f"No artifact bundle found at {artifact_dir}.", error_type=EXTERNAL_ERROR)
 
         LOGGER.info(
             "mcp_tool_invocation",
@@ -7464,7 +7576,7 @@ def register_tools(
             return ToolResult(content=[TextContent(type="text", text=markdown_report)], structured_content=structured)
         except Exception as exc:
             LOGGER.error("batho_fix_failed", repo=repo_name, error=str(exc))
-            return _err(f"Fix failed: {exc}", error_type=EXTERNAL_ERROR, hint="Check logs for details and retry.")
+            return err(f"Fix failed: {exc}", error_type=EXTERNAL_ERROR, hint="Check logs for details and retry.")
 
     @app.tool(
         title="Batho Load",
@@ -7494,18 +7606,17 @@ def register_tools(
             force: Overwrite existing artifact without prompting.
         """
         try:
-            root_path = _resolve_root_path(repo, default_root, registry)
-            repo_name = repo or (registry.list_all()[0].name if registry and registry.list_all() else "default")
+            root_path, repo_name, _resolved_via = _resolve_lifecycle_target(repo, default_root, registry)
         except ValueError as e:
-            return _err(str(e), error_type=CLIENT_ERROR, hint="Specify a repo parameter or start server with --root.")
+            return err(str(e), error_type=CLIENT_ERROR, hint="Specify a repo parameter or start server with --root.")
 
         try:
             zip_file = sanitize_path(artifact_path, base_dir=root_path, allow_absolute=False)
         except PathSecurityError as exc:
-            return _err(f"Artifact path rejected: {exc}", error_type=CLIENT_ERROR,
+            return err(f"Artifact path rejected: {exc}", error_type=CLIENT_ERROR,
                         hint="artifact_path must be a relative path under the repo root.")
         if not zip_file.exists():
-            return _err(f"Artifact path not found: {artifact_path}", error_type=CLIENT_ERROR,
+            return err(f"Artifact path not found: {artifact_path}", error_type=CLIENT_ERROR,
                         hint="Pass a repo-root-relative ZIP transport file or an unpacked artifact directory (e.g. .batho or .batho/artifact).")
 
         from batho.orchestrator.load import run_load, LoadOptions
@@ -7522,7 +7633,7 @@ def register_tools(
 
             if not res_dict.get("success", False):
                 errs = res_dict.get("errors") or [res_dict.get("message") or "Load failed"]
-                return _err(f"Load failed: {'; '.join(errs)}", error_type=EXTERNAL_ERROR)
+                return err(f"Load failed: {'; '.join(errs)}", error_type=EXTERNAL_ERROR)
 
             gen = res_dict.get("generation", 0)
             tables_loaded = res_dict.get("tables_loaded", 0)
@@ -7539,7 +7650,7 @@ def register_tools(
             return ToolResult(content=[TextContent(type="text", text=markdown)], structured_content=structured)
         except Exception as exc:
             LOGGER.error("batho_load_failed", repo=repo_name, error=str(exc))
-            return _err(f"Load failed: {exc}", error_type=EXTERNAL_ERROR)
+            return err(f"Load failed: {exc}", error_type=EXTERNAL_ERROR)
 
     if session_service_obj is not None:
         from batho.mcp.session_tools import register_session_tools

@@ -42,11 +42,13 @@ from batho.mcp.status import (
     reconcile_counts,
     refinement_status,
 )
+from batho.mcp.errors import err
 from batho.mcp.tools import (
     _resolve_repo_target,
     _tool_meta,
     _tool_output_schema,
 )
+from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
 from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
 from batho.utils.logging import get_logger
 
@@ -673,7 +675,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             artifact_dir = (
                 Path(entry.artifact_dir)
                 if entry is not None
-                else Path(root) / ".batho" / "artifact"
+                else resolve_bundle_dir(root)
             )
             artifact_present = (
                 RepoRegistry.has_artifact(entry)

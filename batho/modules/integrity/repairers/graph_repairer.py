@@ -26,8 +26,9 @@ class GraphRepairer:
     def repair_dangling(self, issue: Issue) -> RepairResult:
         """Resolve dangling references via the shared Arrow current/ store."""
         try:
+            from batho.modules.storage.arrow_bundle.paths import bsg_current_dir
             from batho.modules.storage.arrow_store.store import BsgScratchStore
-            current_dir = self.db._repo_root / ".batho" / "bsg" / "current"
+            current_dir = bsg_current_dir(self.db._repo_root)
             if not current_dir.exists():
                 return RepairResult(issue=issue, success=True, rows_affected=0)
             store = BsgScratchStore.from_run_dir(current_dir, run_internal_id=0)

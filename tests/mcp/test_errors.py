@@ -30,10 +30,10 @@ def app_with_artifact(built_artifact: Path) -> "FastMCP":
 
 
 def test_err_function_structure():
-    """Verify _err() returns a ToolResult with isError flag and structured fields."""
-    from batho.mcp.errors import _err, CLIENT_ERROR
+    """Verify err() returns a ToolResult with isError flag and structured fields."""
+    from batho.mcp.errors import CLIENT_ERROR, err
 
-    result = _err("test error", error_type=CLIENT_ERROR, retryable=False, hint="test hint")
+    result = err("test error", error_type=CLIENT_ERROR, retryable=False, hint="test hint")
 
     assert result.is_error is True
     assert result.structured_content is not None
@@ -46,10 +46,10 @@ def test_err_function_structure():
 
 
 def test_err_function_no_hint():
-    """Verify _err() works without a hint."""
-    from batho.mcp.errors import _err
+    """Verify err() works without a hint."""
+    from batho.mcp.errors import err
 
-    result = _err("no hint error")
+    result = err("no hint error")
 
     assert result.is_error is True
     assert result.structured_content["error"] is True
@@ -58,9 +58,9 @@ def test_err_function_no_hint():
 
 def test_err_content_includes_hint():
     """Verify error content text includes the hint."""
-    from batho.mcp.errors import _err
+    from batho.mcp.errors import err
 
-    result = _err("missing repo", hint="Call list_repos")
+    result = err("missing repo", hint="Call list_repos")
 
     content_text = result.content[0].text
     assert "Error: missing repo" in content_text

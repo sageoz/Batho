@@ -50,9 +50,9 @@ def _read_table(reader: Any, table_name: str) -> tuple[Any | None, str | None]:
     """Return (arrow_table, None) or (None, reason) — never raises."""
     if reader is None:
         return None, f"{table_name}: no reader"
-    getter = getattr(reader, "_get_table", None)
+    getter = getattr(reader, "read_table", None)
     if getter is None:
-        return None, f"{table_name}: reader has no _get_table"
+        return None, f"{table_name}: reader has no read_table"
     try:
         table = getter(table_name)
     except Exception as exc:
@@ -311,7 +311,7 @@ def _empty_metadata_coverage() -> dict[str, Any]:
     }
 
 
-def _file_paths_by_id(reader: Any, root: str | Path | None) -> dict[int, str]:
+def file_paths_by_id(reader: Any, root: str | Path | None) -> dict[int, str]:
     tracking: dict[str, Any] = {}
     getter = getattr(reader, "get_all_file_tracking", None)
     if getter is not None:
@@ -384,7 +384,7 @@ def metadata_coverage(
 
     rows = _table_rows(table)
     rows_total = len(rows)
-    file_paths = _file_paths_by_id(reader, root)
+    file_paths = file_paths_by_id(reader, root)
     noise_markers, noise_suffixes = _noise_matchers()
 
     def _is_noise(file_id: Any) -> bool:

@@ -80,6 +80,7 @@ def test_arch_stor_003_unpack_stamps_communities_and_workspace_manifests(tmp_pat
 
 def test_arch_stor_003_cached_reader_observes_new_generation(tmp_path):
     db = BathoBundle(tmp_path)
+    db.artifact_dir.mkdir(parents=True, exist_ok=True)
     tmp = db.artifact_dir / "communities.tmp.ipc"
     write_simple_ipc([_community_row(0, "first")], COMMUNITIES_SCHEMA, tmp)
     db.update_simple_table("communities", tmp, "r1")

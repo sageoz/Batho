@@ -46,7 +46,7 @@ def _sanitize_details(value: Any) -> Any:
     return value
 
 
-def _err(
+def err(
     msg: str,
     error_type: str = CLIENT_ERROR,
     retryable: bool = False,

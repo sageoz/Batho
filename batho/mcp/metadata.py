@@ -316,8 +316,6 @@ def effective_metadata_options(
     include = include_metadata or bool(projection.metadata_keys) or "metadata" in projection.fields
     if projection.metadata_keys:
         return include, list(projection.metadata_keys)
-    if "metadata" in projection.fields:
-        return include, metadata_keys
     return include, metadata_keys
 
 

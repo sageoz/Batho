@@ -19,7 +19,7 @@ from batho.mcp.entity_resolution import (
     is_unresolved,
     redirect_endpoint,
 )
-from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR
+from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
 from batho.mcp.graph_builder import (
     build_edge_dict,
     build_node_dict,
@@ -36,7 +36,6 @@ from batho.mcp.metadata import (
 from batho.mcp.search_ranking import language_for_path
 from batho.mcp.tools import (
     _coerce_limits,
-    _err,
     _manifest_gen,
     _mark_schema,
     _pagination_block,
@@ -264,7 +263,7 @@ FILE_OUTPUT_SCHEMA = SCHEMA
 
 def _safe_table(reader: Any, logical_name: str) -> pa.Table:
     try:
-        table = reader._get_table(logical_name)
+        table = reader.read_table(logical_name)
     except Exception as exc:
         LOGGER.warning(
             "file_table_read_failed",
@@ -448,7 +447,7 @@ def _validate_relation_types(
     if relation_types is None:
         return None, None
     if not isinstance(relation_types, (list, tuple)):
-        return None, _err(
+        return None, err(
             "relation_types must be a list of strings.",
             error_type=CLIENT_ERROR,
             hint="Pass relation type names like ['CALLS', 'IMPORTS'].",
@@ -456,7 +455,7 @@ def _validate_relation_types(
     normalized: list[str] = []
     for item in relation_types:
         if not isinstance(item, str) or not item.strip():
-            return None, _err(
+            return None, err(
                 "relation_types must contain only non-empty strings.",
                 error_type=CLIENT_ERROR,
                 hint="Pass relation type names like ['CALLS', 'IMPORTS'].",
@@ -868,19 +867,19 @@ def register(app: Any, ctx: Any) -> None:
         limits_obj = _coerce_limits(ctx.limits)
 
         if not isinstance(file_path, str) or not file_path.strip():
-            return _err(
+            return err(
                 "file_path must be a non-empty string.",
                 error_type=CLIENT_ERROR,
                 hint="Pass a repo-relative path like 'src/app.py'.",
             )
         if response_format not in _VALID_RESPONSE_FORMATS:
-            return _err(
+            return err(
                 f"Invalid response_format: '{response_format}'. Valid values: ['concise', 'detailed'].",
                 error_type=CLIENT_ERROR,
                 hint="Use 'concise' (default) or 'detailed'.",
             )
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
-            return _err(
+            return err(
                 "max_tokens must be a positive integer.",
                 error_type=CLIENT_ERROR,
                 hint="Use e.g. max_tokens=25000.",
@@ -890,13 +889,13 @@ def register(app: Any, ctx: Any) -> None:
             or not isinstance(max_source_chars, int)
             or max_source_chars < 0
         ):
-            return _err(
+            return err(
                 "max_source_chars must be a non-negative integer.",
                 error_type=CLIENT_ERROR,
                 hint=f"Use e.g. max_source_chars=4000 (max {limits_obj.max_source_chars}).",
             )
         if direction not in _VALID_DIRECTIONS:
-            return _err(
+            return err(
                 f"Invalid direction: '{direction}'. Valid values: ['both', 'incoming', 'outgoing'].",
                 error_type=CLIENT_ERROR,
                 hint="Use 'both' (default), 'incoming', or 'outgoing'.",
@@ -905,13 +904,13 @@ def register(app: Any, ctx: Any) -> None:
             if isinstance(min_confidence, bool) or not isinstance(
                 min_confidence, (int, float)
             ):
-                return _err(
+                return err(
                     "min_confidence must be a number between 0.0 and 1.0.",
                     error_type=CLIENT_ERROR,
                     hint="Use e.g. min_confidence=0.7.",
                 )
             if not 0.0 <= float(min_confidence) <= 1.0:
-                return _err(
+                return err(
                     "min_confidence must be between 0.0 and 1.0.",
                     error_type=CLIENT_ERROR,
                     hint="Use e.g. min_confidence=0.7.",
@@ -922,7 +921,7 @@ def register(app: Any, ctx: Any) -> None:
                 _resolve_field_projection(fields, include_metadata, metadata_keys)
             )
         except (ValueError, MetadataFilterError) as exc:
-            return _err(
+            return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
                 hint="metadata_keys must be a list of strings; fields must be valid node fields or metadata.<key>.",
@@ -936,13 +935,13 @@ def register(app: Any, ctx: Any) -> None:
             while norm_fp.startswith("./"):
                 norm_fp = norm_fp[2:]
         except PathSecurityError as exc:
-            return _err(
+            return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
                 hint="file_path must be repo-relative with forward slashes and no '..' components.",
             )
         if not norm_fp:
-            return _err(
+            return err(
                 "file_path must be a non-empty repo-relative path.",
                 error_type=CLIENT_ERROR,
                 hint="Pass a repo-relative path like 'src/app.py'.",
@@ -954,7 +953,7 @@ def register(app: Any, ctx: Any) -> None:
         try:
             repo_name, reader, resolved_via = _resolve_repo(repo, ctx.default_root)
         except ValueError as exc:
-            return _err(
+            return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
                 hint="Call list_repos to see available repos.",
@@ -962,7 +961,7 @@ def register(app: Any, ctx: Any) -> None:
 
         tracking_table = _safe_table(reader, "file_tracking")
         if not tracking_table.schema.names:
-            return _err(
+            return err(
                 "No file tracking data found in artifact.",
                 error_type=EXTERNAL_ERROR,
                 hint="Run 'batho build' to populate the artifact with tracked files.",
@@ -971,7 +970,7 @@ def register(app: Any, ctx: Any) -> None:
         file_row = tracking.get(norm_fp)
         if file_row is None:
             matches = _suffix_matches(norm_fp, list(tracking.keys()))
-            return _err(
+            return err(
                 f"FILE_NOT_FOUND: no tracked file '{norm_fp}'.",
                 error_type=CLIENT_ERROR,
                 hint="Check the path or use one of the nearest matches.",
@@ -985,7 +984,7 @@ def register(app: Any, ctx: Any) -> None:
             )
         fid = file_row.get("file_id")
         if fid is None:
-            return _err(
+            return err(
                 f"FILE_NOT_FOUND: tracked file '{norm_fp}' has no file_id.",
                 error_type=CLIENT_ERROR,
                 hint="Rebuild the artifact with 'batho build'.",
@@ -1000,7 +999,7 @@ def register(app: Any, ctx: Any) -> None:
         try:
             fid = int(fid)
         except (TypeError, ValueError):
-            return _err(
+            return err(
                 f"Tracked file '{norm_fp}' has an invalid file_id.",
                 error_type=EXTERNAL_ERROR,
                 hint="Rebuild the artifact with 'batho build'.",

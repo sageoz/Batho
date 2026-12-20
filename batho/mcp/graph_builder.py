@@ -20,6 +20,27 @@ from batho.mcp.metadata import (
 
 TOKEN_HEURISTIC_DIVISOR = 4
 
+_TYPE_ABBREV: dict[str, str] = {
+    "FUNCTION": "FUNC", "METHOD": "METH", "CLASS": "CLASS",
+    "MODULE": "MOD", "STRUCT": "STRUCT", "INTERFACE": "IFACE",
+    "FIELD": "FIELD", "ENUM": "ENUM", "TRAIT": "TRAIT",
+    "TYPE_ALIAS": "TYPE", "CONSTANT": "CONST", "NAMESPACE": "NS",
+    "VARIABLE": "VAR", "PROPERTY": "PROP", "ENTRY_POINT": "ENTRY",
+    "EXTERNAL_SYMBOL": "EXT", "GLOBAL_STATEMENT": "STMT",
+    "IMPORT_BLOCK": "IMPORT", "COMMENT_BLOCK": "COMMENT",
+}
+
+_REL_ARROW: dict[str, str] = {
+    "CALLS": "calls", "IMPORTS": "imports", "INHERITS": "inherits",
+    "IMPLEMENTS": "implements", "USES": "uses", "CONTAINS": "contains",
+    "REFERENCES": "references", "READS": "reads", "WRITES": "writes", "DEFINES": "defines",
+    "CALLED_BY": "called by", "IMPORTED_BY": "imported by",
+    "OVERRIDES": "overrides", "WRAPPED_BY": "wrapped by",
+    "DEPENDS_ON_API": "depends on", "REFERENCED_IN": "referenced in",
+    "CONTAINED_WITHIN": "contained in", "HAS_ATTRIBUTE": "has attr",
+    "LINKS_TO": "links to", "IMPORTS_STYLE": "imports style",
+}
+
 
 def estimate_tokens(text: str) -> int:
     return len(text) // TOKEN_HEURISTIC_DIVISOR
@@ -38,30 +59,11 @@ def truncate_to_budget(markdown: str, max_tokens: int) -> tuple[str, bool]:
 
 
 def _abbrev_type(entity_type: str) -> str:
-    mapping = {
-        "FUNCTION": "FUNC", "METHOD": "METH", "CLASS": "CLASS",
-        "MODULE": "MOD", "STRUCT": "STRUCT", "INTERFACE": "IFACE",
-        "FIELD": "FIELD", "ENUM": "ENUM", "TRAIT": "TRAIT",
-        "TYPE_ALIAS": "TYPE", "CONSTANT": "CONST", "NAMESPACE": "NS",
-        "VARIABLE": "VAR", "PROPERTY": "PROP", "ENTRY_POINT": "ENTRY",
-        "EXTERNAL_SYMBOL": "EXT", "GLOBAL_STATEMENT": "STMT",
-        "IMPORT_BLOCK": "IMPORT", "COMMENT_BLOCK": "COMMENT",
-    }
-    return mapping.get(entity_type.upper(), entity_type[:8])
+    return _TYPE_ABBREV.get(entity_type.upper(), entity_type[:8])
 
 
 def _rel_arrow(relation_type: str) -> str:
-    mapping = {
-        "CALLS": "calls", "IMPORTS": "imports", "INHERITS": "inherits",
-        "IMPLEMENTS": "implements", "USES": "uses", "CONTAINS": "contains",
-        "REFERENCES": "references", "READS": "reads", "WRITES": "writes", "DEFINES": "defines",
-        "CALLED_BY": "called by", "IMPORTED_BY": "imported by",
-        "OVERRIDES": "overrides", "WRAPPED_BY": "wrapped by",
-        "DEPENDS_ON_API": "depends on", "REFERENCED_IN": "referenced in",
-        "CONTAINED_WITHIN": "contained in", "HAS_ATTRIBUTE": "has attr",
-        "LINKS_TO": "links to", "IMPORTS_STYLE": "imports style",
-    }
-    return mapping.get(relation_type.upper(), relation_type.lower())
+    return _REL_ARROW.get(relation_type.upper(), relation_type.lower())
 
 
 def _line_range(start_line: int | None, end_line: int | None) -> str:

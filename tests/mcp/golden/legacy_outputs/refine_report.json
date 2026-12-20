@@ -5,11 +5,12 @@
   "schema": "batho.mcp-legacy-output.v1",
   "structured_content": {
     "meta": {
-      "artifact_generation": "<RUN_ID>",
+      "artifact_generation": 6,
       "bundle_hash": "8a4938b522db666b",
       "enrich_artifacts_available": true,
+      "latest_run_uuid": "<RUN_ID>",
       "repo": "sample",
-      "reported_generation": "<RUN_ID>",
+      "reported_run_uuid": "<RUN_ID>",
       "resolved_via": "explicit",
       "section": "summary"
     },

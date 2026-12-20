@@ -43,6 +43,10 @@ class BathoBundleReader:
         self._cached_paths: dict[str, Path | None] = {}
         self._lock = threading.RLock()
 
+    def read_table(self, logical_name: str) -> pa.Table:
+        """Public read API for a logical artifact table (empty table if absent)."""
+        return self._get_table(logical_name)
+
     def _get_table(self, logical_name: str) -> pa.Table:
         """Lazily memory-map the active IPC file for a logical table."""
         with self._lock:

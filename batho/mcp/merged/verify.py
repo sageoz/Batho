@@ -17,12 +17,11 @@ from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
 from batho.mcp.community_summaries import load_communities
-from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR
+from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
 from batho.mcp.graph_builder import build_node_dict
 from batho.mcp.search_ranking import score_hit
 from batho.mcp.tools import (
     _check_artifact_for_repo,
-    _err,
     _file_paths_map,
     _manifest_gen,
     _mark_schema,
@@ -31,6 +30,7 @@ from batho.mcp.tools import (
     _tool_meta,
     _tool_output_schema,
 )
+from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
 from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
 from batho.utils.logging import get_logger
 
@@ -145,7 +145,7 @@ SCHEMA: dict[str, Any] = _mark_schema(
 
 def _safe_table(reader: Any, logical_name: str) -> pa.Table:
     try:
-        table = reader._get_table(logical_name)
+        table = reader.read_table(logical_name)
     except Exception as exc:
         LOGGER.warning(
             "verify_table_read_failed",
@@ -187,7 +187,7 @@ def _resolve_repo_for_ctx(
         entry = registry.get(target)
         if entry is not None:
             return target, BathoBundleReader(entry.artifact_dir), resolved_via
-        artifact_dir = Path(target) / ".batho" / "artifact"
+        artifact_dir = resolve_bundle_dir(target)
         return target, BathoBundleReader(artifact_dir), resolved_via
 
 
@@ -739,7 +739,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         """
         expected_generation, gen_err = _validate_generation(artifact_generation)
         if gen_err is not None:
-            return _err(
+            return err(
                 gen_err,
                 error_type=CLIENT_ERROR,
                 hint="Pass artifact_generation from a previous response, or omit it.",
@@ -748,7 +748,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             entities
         )
         if entities_err is not None or normalized_entities is None:
-            return _err(
+            return err(
                 entities_err or "Invalid entities.",
                 error_type=CLIENT_ERROR,
                 hint=(
@@ -762,7 +762,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             _validate_community_ids(community_ids)
         )
         if community_err is not None or normalized_community_ids is None:
-            return _err(
+            return err(
                 community_err or "Invalid community_ids.",
                 error_type=CLIENT_ERROR,
                 hint=(
@@ -775,7 +775,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         try:
             repo_name, reader, resolved_via = _resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
-            return _err(
+            return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
                 hint="Call list_repos to see available repos.",
@@ -786,7 +786,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         if entry is not None:
             artifact_err = _check_artifact_for_repo(entry)
             if artifact_err:
-                return _err(
+                return err(
                     artifact_err,
                     error_type=EXTERNAL_ERROR,
                     hint="Run 'batho build' first to create the artifact.",
@@ -796,9 +796,9 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             if entry is not None
             else str(Path(repo_name).resolve())
         )
-        manifest_path = Path(root_path) / ".batho" / "artifact" / "meta.json"
+        manifest_path = resolve_bundle_dir(root_path) / "meta.json"
         if entry is None and not manifest_path.exists():
-            return _err(
+            return err(
                 f"No Batho artifact found at {manifest_path.parent}.",
                 error_type=EXTERNAL_ERROR,
                 hint="Run 'batho build' first to create the artifact.",

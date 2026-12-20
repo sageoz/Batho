@@ -727,11 +727,13 @@ def resolve_store_path(
     store_path: str | Path | None, root: str | Path | None = None
 ) -> Path:
     """Resolve the session DB path; relative paths must stay in .batho/agent/."""
+    from batho.modules.storage.arrow_bundle.paths import default_session_store_path
+
     if store_path is None:
-        return Path.home() / ".batho" / "mcp-sessions.db"
+        return default_session_store_path()
     raw = str(store_path).strip()
     if not raw:
-        return Path.home() / ".batho" / "mcp-sessions.db"
+        return default_session_store_path()
     expanded = Path(raw).expanduser()
     if expanded.is_absolute():
         return expanded
@@ -739,11 +741,13 @@ def resolve_store_path(
         raise SessionConfigError(
             "relative session store_path requires a server root"
         )
+    from batho.modules.agent_layer import agent_dir
+
     root_resolved = Path(root).expanduser().resolve()
     candidate = (root_resolved / expanded).resolve()
-    agent_dir = (root_resolved / ".batho" / "agent").resolve()
+    agent_root = agent_dir(root_resolved).resolve()
     try:
-        relative = candidate.relative_to(agent_dir)
+        relative = candidate.relative_to(agent_root)
     except ValueError as exc:
         raise SessionConfigError(
             "relative session store_path must resolve inside .batho/agent/"
@@ -2169,6 +2173,12 @@ class SessionService:
         result_meta: dict[str, Any] | None = None,
         now: datetime | None = None,
     ) -> SessionSnapshot:
+        """Record one tool call.
+
+        ``artifact_generation`` is the integer manifest generation; numeric
+        strings are normalized to int and non-integer values are dropped with
+        a warning rather than silently nulling session observation.
+        """
         try:
             return self._record_tool_call_impl(
                 principal_id,
@@ -2224,22 +2234,27 @@ class SessionService:
             if len(text) > 64:
                 text = _sha256_hex(text)[:16]
             clean_hash = text
-        if artifact_generation is None and isinstance(result_meta, dict):
-            candidate = result_meta.get("artifact_generation")
-            if isinstance(candidate, int) and not isinstance(candidate, bool):
-                artifact_generation = candidate
+        raw_generation: Any = artifact_generation
+        if raw_generation is None and isinstance(result_meta, dict):
+            raw_generation = result_meta.get("artifact_generation")
         if resolved_via is None and isinstance(result_meta, dict):
             candidate_via = result_meta.get("resolved_via")
             if isinstance(candidate_via, str):
                 resolved_via = candidate_via
         clean_generation: int | None = None
-        if artifact_generation is not None and not isinstance(
-            artifact_generation, bool
-        ):
-            try:
-                clean_generation = int(artifact_generation)
-            except (TypeError, ValueError):
-                clean_generation = None
+        if raw_generation is not None and not isinstance(raw_generation, bool):
+            if isinstance(raw_generation, int):
+                clean_generation = raw_generation
+            elif isinstance(raw_generation, str):
+                text = raw_generation.strip()
+                if text and (text.isdigit() or (text.startswith("-") and text[1:].isdigit())):
+                    clean_generation = int(text)
+        if raw_generation is not None and clean_generation is None:
+            LOGGER.warning(
+                "session_artifact_generation_dropped",
+                tool=tool_name,
+                value_type=type(raw_generation).__name__,
+            )
         clean_via: str | None = None
         if resolved_via is not None:
             clean_via = str(resolved_via).strip()[:64] or None

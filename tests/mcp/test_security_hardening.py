@@ -19,7 +19,7 @@ import pytest
 from fastmcp import FastMCP
 
 from batho.core.config.models import Config, McpLimitsConfig
-from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, _err, sanitize_error_text
+from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err, sanitize_error_text
 from batho.mcp.registry import RepoRegistry
 from batho.mcp.server import create_app
 
@@ -465,7 +465,7 @@ def test_err_sanitizes_traceback_and_raw_exception_repr():
     assert "Traceback (most recent call last)" not in cleaned
     assert 'File "' not in cleaned
     assert "ValueError(" not in cleaned
-    result = _err(dirty, hint='see File "/x.py", line 1')
+    result = err(dirty, hint='see File "/x.py", line 1')
     text = result.content[0].text
     assert "Traceback (most recent call last)" not in text
     assert 'File "' not in text

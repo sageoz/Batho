@@ -33,6 +33,7 @@ from .schemas import (
     RUN_ARTIFACTS_SCHEMA,
 )
 from .manager import BathoBundleManager
+from .paths import batho_lock_path, resolve_bundle_dir
 from .reader import BathoBundleReader
 from .writer import BathoBundleWriter, write_simple_ipc, read_ipc_table
 from .helpers import (
@@ -60,31 +61,6 @@ def artifact_dirname(root: Path) -> str:
     return sanitized
 
 
-def resolve_bundle_dir(root: Path | str) -> Path:
-    """Return the artifact dir for repo root, from config or the default .batho/artifact/."""
-    root_path = Path(root).resolve()
-    from batho.utils.path_sanitizer import PathSecurityError
-    try:
-        from batho.core.config import get_config_for_root
-        cfg = get_config_for_root(root_path)
-        artifact_dir = cfg.get("paths", {}).get("artifact_dir")
-        if artifact_dir:
-            p = Path(artifact_dir)
-            if not p.is_absolute():
-                p = root_path / p
-            resolved_p = p.resolve()
-            try:
-                resolved_p.relative_to(root_path)
-            except ValueError:
-                raise PathSecurityError(f"Unsafe artifact_dir configured: {artifact_dir}")
-            return resolved_p
-    except PathSecurityError:
-        raise
-    except Exception:
-        pass
-    return root_path / ".batho" / "artifact"
-
-
 def get_bundle(repo_root: Path | str) -> "BathoBundle":
     """Get or create a cached BathoBundle for a repository (replaces get_database)."""
     root = Path(repo_root).resolve()
@@ -108,10 +84,9 @@ class BathoBundle:
     def __init__(self, repo_root: Path | str) -> None:
         self._repo_root = Path(repo_root).resolve()
         self._artifact_dir = resolve_bundle_dir(self._repo_root)
-        self._artifact_dir.mkdir(parents=True, exist_ok=True)
         self._manager = BathoBundleManager(
             self._artifact_dir,
-            lock_path=self._repo_root / ".batho" / "batho.lock",
+            lock_path=batho_lock_path(self._repo_root),
         )
         self._reader = BathoBundleReader(
             self._artifact_dir,
@@ -149,6 +124,10 @@ class BathoBundle:
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+
+    def _ensure_layout(self) -> Path:
+        """Create the artifact layout before a mutating write."""
+        return self._manager.create_layout()
 
     def _compute_next_file_id(self) -> int:
         p = self._active_or_empty("file_tracking")
@@ -207,6 +186,7 @@ class BathoBundle:
         else:
             all_rows = list(self._run_rows)
 
+        self._ensure_layout()
         tmp = self._artifact_dir / "runs.tmp.ipc"
         write_simple_ipc(all_rows, RUNS_SCHEMA, tmp)
         self._manager.commit_patch({"runs": tmp}, run_uuid)
@@ -243,6 +223,7 @@ class BathoBundle:
             return
 
         all_rows = list(merged.values())
+        self._ensure_layout()
         tmp = self._artifact_dir / "file_tracking.tmp.ipc"
         write_simple_ipc(all_rows, FILE_TRACKING_SCHEMA, tmp)
         self._manager.commit_patch({"file_tracking": tmp}, run_uuid)
@@ -254,6 +235,7 @@ class BathoBundle:
             return
         existing_table = read_ipc_table(self._active_or_empty("file_changelog"))
         all_rows = (existing_table.to_pylist() if existing_table.num_rows > 0 else []) + self._changelog_rows
+        self._ensure_layout()
         tmp = self._artifact_dir / "file_changelog.tmp.ipc"
         write_simple_ipc(all_rows, FILE_CHANGELOG_SCHEMA, tmp)
         self._manager.commit_patch({"file_changelog": tmp}, run_uuid)
@@ -272,6 +254,7 @@ class BathoBundle:
             all_rows = list(merged.values())
         else:
             all_rows = list(self._run_artifact_rows)
+        self._ensure_layout()
         tmp = self._artifact_dir / "run_artifacts.tmp.ipc"
         write_simple_ipc(all_rows, RUN_ARTIFACTS_SCHEMA, tmp)
         self._manager.commit_patch({"run_artifacts": tmp}, run_uuid)
@@ -475,6 +458,7 @@ class BathoBundle:
             import pyarrow.compute as pc
             mask = pc.invert(pc.equal(table.column("run_uuid"), run_uuid))
             filtered = table.filter(mask)
+            self._ensure_layout()
             tmp = self._artifact_dir / "runs.tmp.ipc"
             with ipc.new_file(str(tmp), RUNS_SCHEMA) as w:
                 for batch in filtered.to_batches():
@@ -1052,6 +1036,7 @@ class BathoBundle:
             import pyarrow.compute as pc
             mask = pc.invert(pc.equal(table.column("file_path"), file_path))
             filtered = table.filter(mask)
+            self._ensure_layout()
             tmp = self._artifact_dir / "file_tracking.tmp.ipc"
             with ipc.new_file(str(tmp), FILE_TRACKING_SCHEMA) as w:
                 for batch in filtered.to_batches():
@@ -1074,6 +1059,7 @@ class BathoBundle:
             mask = pa.array([p not in path_set for p in existing])
             filtered = table.filter(mask)
             removed = table.num_rows - filtered.num_rows
+            self._ensure_layout()
             tmp = self._artifact_dir / "file_tracking.tmp.ipc"
             with ipc.new_file(str(tmp), FILE_TRACKING_SCHEMA) as w:
                 for batch in filtered.to_batches():
@@ -1228,6 +1214,7 @@ class BathoBundle:
                 if r.get("run_uuid") in keep_runs.get(int(r["file_id"]), set())
             ]
             if len(kept) < len(rows):
+                self._ensure_layout()
                 tmp = self._artifact_dir / "file_changelog.tmp.ipc"
                 write_simple_ipc(kept, FILE_CHANGELOG_SCHEMA, tmp)
                 run_uuid = self.get_latest_run_id() or ""
@@ -1455,6 +1442,7 @@ class BathoBundle:
         """Write rows to a unique tmp IPC and commit them as a versioned generation."""
         from .writer import write_simple_ipc
 
+        self._ensure_layout()
         tmp = self._artifact_dir / f"{logical_name}.{uuid.uuid4().hex[:10]}.tmp.ipc"
         try:
             write_simple_ipc(rows, schema, tmp)

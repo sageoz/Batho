@@ -88,7 +88,7 @@ class _FakeReader:
         self._tables = tables
         self._manifest = manifest or {}
 
-    def _get_table(self, name: str) -> Any:
+    def read_table(self, name: str) -> Any:
         value = self._tables.get(name)
         if value is None:
             raise KeyError(name)

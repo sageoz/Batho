@@ -12,28 +12,26 @@ batho/cli/plugins.py | batho_plugin.rule_engine | _agent_plugins_dir_for, _disco
 batho/core/schemas.py | batho.utils.hash | _is_binary | ARCH-XCUT-002
 batho/mcp/merged/capabilities.py | batho.mcp.status | _read_table, _table_rows | ARCH-MCP-002, ARCH-MCP-015
 batho/mcp/merged/capabilities.py | batho.mcp.tools | _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
-batho/mcp/merged/changes.py | batho.mcp.tools | _PAGINATION_SCHEMA, _check_artifact_for_repo, _err, _file_paths_map, _manifest_gen, _mark_schema, _pagination_block, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
-batho/mcp/merged/communities.py | batho.mcp.tools | _PAGINATION_SCHEMA, _check_artifact_for_repo, _err, _manifest_gen, _pagination_block, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
-batho/mcp/merged/context.py | batho.mcp.tools | _canonicalize_untrusted_path, _coerce_limits, _err, _file_paths_map, _mark_schema, _quarantined_entity_ids, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
-batho/mcp/merged/entity.py | batho.mcp.tools | _coerce_limits, _err, _file_paths_map, _manifest_gen, _mark_schema, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema, _validate_rel_filters | ARCH-MCP-002, ARCH-MCP-015
-batho/mcp/merged/file.py | batho.mcp.tools | _coerce_limits, _err, _manifest_gen, _mark_schema, _pagination_block, _resolve_field_projection, _resolve_repo, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/changes.py | batho.mcp.tools | _PAGINATION_SCHEMA, _check_artifact_for_repo, _file_paths_map, _manifest_gen, _mark_schema, _pagination_block, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/communities.py | batho.mcp.tools | _PAGINATION_SCHEMA, _check_artifact_for_repo, _manifest_gen, _pagination_block, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/context.py | batho.mcp.tools | _canonicalize_untrusted_path, _coerce_limits, _file_paths_map, _mark_schema, _quarantined_entity_ids, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/entity.py | batho.mcp.tools | _coerce_limits, _file_paths_map, _manifest_gen, _mark_schema, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema, _validate_rel_filters | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/file.py | batho.mcp.tools | _coerce_limits, _manifest_gen, _mark_schema, _pagination_block, _resolve_field_projection, _resolve_repo, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
 batho/mcp/merged/file.py | batho.utils.path_sanitizer | _canonicalize_untrusted_path | ARCH-MCP-MERGED-038
-batho/mcp/merged/impact.py | batho.mcp.tools | _PAGINATION_SCHEMA, _canonicalize_untrusted_path, _check_artifact_for_repo, _check_rel_filter_columns, _coerce_limits, _err, _file_paths_map, _manifest_gen, _mark_schema, _pagination_block, _quarantined_entity_ids, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema, _validate_rel_filters | ARCH-MCP-002, ARCH-MCP-015
-batho/mcp/merged/metadata.py | batho.mcp.errors | _err | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/impact.py | batho.mcp.tools | _PAGINATION_SCHEMA, _canonicalize_untrusted_path, _check_artifact_for_repo, _check_rel_filter_columns, _coerce_limits, _file_paths_map, _manifest_gen, _mark_schema, _pagination_block, _quarantined_entity_ids, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema, _validate_rel_filters | ARCH-MCP-002, ARCH-MCP-015
 batho/mcp/merged/metadata.py | batho.mcp.tools | _PAGINATION_SCHEMA, _check_artifact_for_repo, _coerce_limits, _manifest_gen, _pagination_block, _quarantined_entity_ids, _resolve_repo, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
 batho/mcp/merged/overview.py | batho.mcp.status | _read_table, _table_rows | ARCH-MCP-002, ARCH-MCP-015
-batho/mcp/merged/overview.py | batho.mcp.tools | _check_artifact_for_repo, _err, _mark_schema, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
-batho/mcp/merged/query.py | batho.mcp.tools | _EDGE_OUTPUT_SCHEMA, _PAGINATION_SCHEMA, _canonicalize_untrusted_path, _check_rel_filter_columns, _coerce_limits, _err, _expand_entity_categories, _file_paths_map, _filter_table_by_metadata, _manifest_gen, _mark_schema, _pagination_block, _quarantined_entity_ids, _resolve_repo, _tool_meta, _tool_output_schema, _validate_rel_filters | ARCH-MCP-002, ARCH-MCP-015
-batho/mcp/merged/refine_plan.py | batho.mcp.errors | _err | ARCH-MCP-002, ARCH-MCP-015
-batho/mcp/merged/refine_plan.py | batho.mcp.status | _file_paths_by_id, _raw_refinement_config, _read_table, _table_rows | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/overview.py | batho.mcp.tools | _check_artifact_for_repo, _mark_schema, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/query.py | batho.mcp.tools | _EDGE_OUTPUT_SCHEMA, _PAGINATION_SCHEMA, _canonicalize_untrusted_path, _check_rel_filter_columns, _coerce_limits, _expand_entity_categories, _file_paths_map, _filter_table_by_metadata, _manifest_gen, _mark_schema, _pagination_block, _quarantined_entity_ids, _resolve_repo, _tool_meta, _tool_output_schema, _validate_rel_filters | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/refine_plan.py | batho.mcp.status | _raw_refinement_config, _read_table, _table_rows | ARCH-MCP-002, ARCH-MCP-015
 batho/mcp/merged/refine_plan.py | batho.mcp.tools | _check_artifact_for_repo, _manifest_gen, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
 batho/mcp/merged/refine_plan.py | batho.modules.enrich.gap_report | _is_noise_path, _noise_sets | ARCH-MCP-MERGED-038
 batho/mcp/merged/refine_plan.py | batho.orchestrator.refine_loop | _scan_plugin_hashes | ARCH-MCP-MERGED-038
 batho/mcp/merged/refine_plan.py | batho_plugin.rule_engine | _plugin_file_state | ARCH-MCP-MERGED-038
 batho/mcp/merged/refine_validate.py | batho.mcp.status | _read_table, _table_rows | ARCH-MCP-002, ARCH-MCP-015
-batho/mcp/merged/refine_validate.py | batho.mcp.tools | _check_artifact_for_repo, _err, _mark_schema, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/refine_validate.py | batho.mcp.tools | _check_artifact_for_repo, _mark_schema, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
 batho/mcp/merged/refine_validate.py | batho.modules.graph.community | _CLUSTERING_RELATIONS | ARCH-MCP-MERGED-038
-batho/mcp/merged/verify.py | batho.mcp.tools | _check_artifact_for_repo, _err, _file_paths_map, _manifest_gen, _mark_schema, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/verify.py | batho.mcp.tools | _check_artifact_for_repo, _file_paths_map, _manifest_gen, _mark_schema, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
 batho/mcp/status.py | batho.modules.enrich.gap_report | _noise_sets | ARCH-MCP-015, ARCH-XCUT-002
 batho/mcp/tools.py | batho.cli.plugins | _default_plugins_dir, _plugin_files_in_dir | ARCH-CLI-002, ARCH-MCP-015, ARCH-XCUT-003
 batho/mcp/tools.py | batho.modules.enrich.gap_report | _noise_sets | ARCH-MCP-015, ARCH-XCUT-002

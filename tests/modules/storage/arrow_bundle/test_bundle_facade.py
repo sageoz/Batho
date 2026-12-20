@@ -129,21 +129,13 @@ class TestGetBundle:
         db = get_bundle(tmp_path)
         assert isinstance(db, BathoBundle)
 
-    def test_creates_artifact_dir(self, tmp_path):
-        """Verify get_bundle automatically creates the `.batho/artifact` subdirectory if it doesn't exist.
-
-        Scenario:
-            get_bundle is called on a directory that does not yet contain a `.batho` folder.
-
-        Execution Flow:
-            1. Call get_bundle with the root path.
-            2. Assert that the `.batho/artifact` directory has been created.
-
-        Expectations:
-            - The underlying artifact folder structure is initialized on disk.
-        """
+    def test_get_bundle_does_not_create_artifact_dir(self, tmp_path):
+        """Verify read-only get_bundle leaves the filesystem untouched."""
         get_bundle(tmp_path)
-        assert (tmp_path / ".batho" / "artifact").exists()
+        assert not (tmp_path / ".batho").exists()
+        db = get_bundle(tmp_path)
+        db.create_run("readonly-layout-check", root_path=str(tmp_path))
+        assert (tmp_path / ".batho" / "artifact").is_dir()
 
 
 # ---------------------------------------------------------------------------
@@ -609,6 +601,7 @@ class TestBundleFacadeAdvanced:
         import pyarrow.ipc as ipc
         
         bundle = BathoBundle(tmp_path)
+        bundle.artifact_dir.mkdir(parents=True, exist_ok=True)
         
         # Create an unsorted file_tracking table (file_id: 5 then 2 then 9 then 3)
         schema = pa.schema([

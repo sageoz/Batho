@@ -65,7 +65,7 @@ class FakeReader:
         self.root = root
         self.workspace_rows = workspace_rows or []
 
-    def _get_table(self, logical_name):
+    def read_table(self, logical_name):
         if logical_name == "agent_views":
             return self._agent
         if logical_name == "rels_views":

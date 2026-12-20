@@ -19,12 +19,12 @@ from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
 from batho.mcp.graph_builder import estimate_tokens, truncate_to_budget
+from batho.mcp.errors import err
 from batho.mcp.tools import (
     CLIENT_ERROR,
     EXTERNAL_ERROR,
     _PAGINATION_SCHEMA,
     _check_artifact_for_repo,
-    _err,
     _manifest_gen,
     _pagination_block,
     _resolve_repo,
@@ -33,6 +33,7 @@ from batho.mcp.tools import (
     _tool_output_schema,
 )
 from batho.modules.graph.community_decisions import compute_member_digest
+from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir, review_dir
 from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
 from batho.utils.logging import get_logger
 
@@ -227,13 +228,13 @@ def _resolve_repo_for_ctx(
         entry = registry.get(target)
         if entry is not None:
             return target, BathoBundleReader(entry.artifact_dir), resolved_via
-        artifact_dir = Path(target) / ".batho" / "artifact"
+        artifact_dir = resolve_bundle_dir(target)
         return target, BathoBundleReader(artifact_dir), resolved_via
 
 
 def _safe_table(reader: Any, logical_name: str) -> pa.Table:
     try:
-        table = reader._get_table(logical_name)
+        table = reader.read_table(logical_name)
     except Exception as exc:
         LOGGER.warning(
             "communities_table_read_failed",
@@ -289,7 +290,7 @@ def _dominant_dirs(row: dict[str, Any], root: Path, top: int = 3) -> list[str]:
 
 
 def _bundle_file(root: Path, name: str) -> list[dict[str, Any]] | None:
-    path = root / ".batho" / "review" / name
+    path = review_dir(root) / name
     if not path.is_file():
         return None
     out: list[dict[str, Any]] = []
@@ -385,7 +386,7 @@ def _bundle_hash(reader: Any, root: Path) -> str | None:
             cr = None
         bundle_hash = (cr or {}).get("bundle_hash")
     if not bundle_hash:
-        stats_path = root / ".batho" / "review" / "stats.json"
+        stats_path = review_dir(root) / "stats.json"
         if stats_path.is_file():
             try:
                 stats = json.loads(stats_path.read_text(encoding="utf-8"))
@@ -825,26 +826,26 @@ def register(app: FastMCP, ctx: Any) -> None:
             max_tokens: Maximum tokens for markdown content. Default 25000.
         """
         if detail not in ALLOWED_DETAILS:
-            return _err(
+            return err(
                 f"Unknown detail '{detail}'.",
                 error_type=CLIENT_ERROR,
                 hint=f"Allowed details: {list(ALLOWED_DETAILS)}.",
             )
         if response_format not in VALID_RESPONSE_FORMATS:
-            return _err(
+            return err(
                 f"Unknown response_format '{response_format}'.",
                 error_type=CLIENT_ERROR,
                 hint=f"Allowed response formats: {list(VALID_RESPONSE_FORMATS)}.",
             )
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
-            return _err(
+            return err(
                 f"limit must be an integer between 1 and {MAX_LIMIT}.",
                 error_type=CLIENT_ERROR,
                 hint=f"Use limit={DEFAULT_LIMIT} (default, max {MAX_LIMIT}).",
             )
         limit = min(limit, MAX_LIMIT)
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
-            return _err(
+            return err(
                 "offset must be a non-negative integer.",
                 error_type=CLIENT_ERROR,
                 hint="Use offset=0 for the first page.",
@@ -854,26 +855,26 @@ def register(app: FastMCP, ctx: Any) -> None:
             or not isinstance(max_tokens, int)
             or max_tokens < 1
         ):
-            return _err(
+            return err(
                 "max_tokens must be a positive integer.",
                 error_type=CLIENT_ERROR,
                 hint="Use e.g. max_tokens=25000.",
             )
         if not isinstance(include_absorbed, bool):
-            return _err(
+            return err(
                 "include_absorbed must be a boolean.",
                 error_type=CLIENT_ERROR,
                 hint="Use include_absorbed=true or false.",
             )
         if community_ids is not None:
             if not isinstance(community_ids, (list, tuple)):
-                return _err(
+                return err(
                     "Parameter 'community_ids' must be a list of integer ids.",
                     error_type=CLIENT_ERROR,
                     hint=f"Pass at most {MAX_COMMUNITY_IDS} integer community ids.",
                 )
             if len(community_ids) > MAX_COMMUNITY_IDS:
-                return _err(
+                return err(
                     f"Parameter 'community_ids' exceeds cap of {MAX_COMMUNITY_IDS} "
                     f"({len(community_ids)} supplied).",
                     error_type=CLIENT_ERROR,
@@ -884,13 +885,13 @@ def register(app: FastMCP, ctx: Any) -> None:
                 )
             for raw in community_ids:
                 if isinstance(raw, bool) or not isinstance(raw, int):
-                    return _err(
+                    return err(
                         "Parameter 'community_ids' must contain only integers.",
                         error_type=CLIENT_ERROR,
                         hint="Pass community_ids as a list of integer ids.",
                     )
         if detail == "members" and not community_ids:
-            return _err(
+            return err(
                 "detail='members' requires community_ids.",
                 error_type=CLIENT_ERROR,
                 hint="Pass the community ids to partition (never request all members at once).",
@@ -899,7 +900,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         try:
             repo_name, reader, resolved_via = _resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
-            return _err(
+            return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
                 hint="Call list_repos to see available repos.",
@@ -909,7 +910,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         if entry is not None:
             artifact_err = _check_artifact_for_repo(entry)
             if artifact_err:
-                return _err(
+                return err(
                     artifact_err,
                     error_type=EXTERNAL_ERROR,
                     hint="Run 'batho build' first to create the artifact.",
@@ -918,7 +919,7 @@ def register(app: FastMCP, ctx: Any) -> None:
 
         table = _safe_table(reader, "communities")
         if table.num_rows == 0:
-            return _err(
+            return err(
                 "No communities found in the artifact.",
                 error_type=EXTERNAL_ERROR,
                 hint=(
@@ -939,7 +940,7 @@ def register(app: FastMCP, ctx: Any) -> None:
 
         parsed_ids, ids_error = _validate_community_ids(community_ids, by_id)
         if ids_error is not None:
-            return _err(
+            return err(
                 ids_error,
                 error_type=CLIENT_ERROR,
                 hint=(

@@ -83,7 +83,6 @@ class BathoBundleManager:
 
     def __init__(self, artifact_dir: Path, lock_path: Path | None = None) -> None:
         self.artifact_dir = artifact_dir.resolve()
-        self.artifact_dir.mkdir(parents=True, exist_ok=True)
         self.manifest_path = self.artifact_dir / "meta.json"
         self._manifest_cache: dict[str, Any] | None = None
         self._manifest_mtime: int | None = None
@@ -93,6 +92,11 @@ class BathoBundleManager:
         self._transaction_lock_path = _resolve_lock_path(
             self.artifact_dir, lock_path
         )
+
+    def create_layout(self) -> Path:
+        """Writer-only layout creation; read paths never call this."""
+        self.artifact_dir.mkdir(parents=True, exist_ok=True)
+        return self.artifact_dir
 
     @contextmanager
     def _manifest_transaction(self) -> Iterator[None]:
@@ -191,6 +195,7 @@ class BathoBundleManager:
         """
         for logical_name in new_streams:
             self._validate_logical_name(logical_name)
+        self.create_layout()
         with self._manifest_transaction():
             manifest = self.load_manifest()
             next_gen = manifest["generation"] + 1
@@ -219,6 +224,8 @@ class BathoBundleManager:
 
     def normalize_active_tables(self) -> dict[str, Any]:
         """Stamp any non-versioned active table files and rewrite the manifest."""
+        if not self.artifact_dir.is_dir():
+            return _empty_manifest()
         with self._manifest_transaction():
             manifest = self.load_manifest()
             generation = int(manifest.get("generation", 0) or 0)
@@ -273,6 +280,8 @@ class BathoBundleManager:
 
         Returns number of files deleted.
         """
+        if not self.artifact_dir.is_dir():
+            return 0
         with self._manifest_transaction():
             manifest = self.load_manifest()
             current_gen = manifest.get("generation", 0)
@@ -386,6 +395,7 @@ class BathoBundleManager:
 
         Returns the manifest dict from the ZIP.
         """
+        self.create_layout()
         with self._manifest_transaction():
             return self._unpack_artifact_locked(zip_path, bsg_target_dir)
 

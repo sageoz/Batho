@@ -22,7 +22,7 @@ from batho.mcp.entity_resolution import (
     is_unresolved,
     redirect_endpoint,
 )
-from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, SERVER_ERROR
+from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, SERVER_ERROR, err
 from batho.mcp.graph_builder import normalize_legacy_rel_rows, truncate_to_budget
 from batho.mcp.metadata import parse_metadata
 from batho.mcp.search_ranking import score_hit
@@ -34,7 +34,6 @@ from batho.mcp.tools import (
     _check_artifact_for_repo,
     _check_rel_filter_columns,
     _coerce_limits,
-    _err,
     _file_paths_map,
     _manifest_gen,
     _mark_schema,
@@ -46,6 +45,7 @@ from batho.mcp.tools import (
     _tool_output_schema,
     _validate_rel_filters,
 )
+from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
 from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
 from batho.utils.logging import get_logger
 from batho.utils.path_sanitizer import PathSecurityError
@@ -189,7 +189,7 @@ IMPACT_OUTPUT_SCHEMA = SCHEMA
 
 def _safe_table(reader: Any, logical_name: str) -> pa.Table:
     try:
-        table = reader._get_table(logical_name)
+        table = reader.read_table(logical_name)
     except Exception as exc:
         LOGGER.warning(
             "impact_table_read_failed",
@@ -218,7 +218,7 @@ def _resolve_repo_for_ctx(
         entry = registry.get(target)
         if entry is not None:
             return target, BathoBundleReader(entry.artifact_dir), resolved_via
-        artifact_dir = Path(target) / ".batho" / "artifact"
+        artifact_dir = resolve_bundle_dir(target)
         return target, BathoBundleReader(artifact_dir), resolved_via
 
 
@@ -433,7 +433,7 @@ def _resolve_entity_scope(
 ) -> tuple[dict[str, Any] | None, ToolResult | None]:
     names = set(agent_table.schema.names)
     if "entity_id" not in names or "name" not in names:
-        return None, _err(
+        return None, err(
             "No entities found in artifact.",
             error_type=EXTERNAL_ERROR,
             hint="Run 'batho build' to populate the artifact with entities.",
@@ -465,7 +465,7 @@ def _resolve_entity_scope(
             (_candidate_dict(row, file_paths) for row in pool),
             key=_candidate_sort_key,
         )[:MAX_CANDIDATES]
-        return None, _err(
+        return None, err(
             f"AMBIGUOUS_ENTITY: multiple entities named '{value}' found.",
             error_type=CLIENT_ERROR,
             hint="Pass the exact entity_id from candidates as scope.value.",
@@ -476,7 +476,7 @@ def _resolve_entity_scope(
             },
         )
     nearest = _rank_nearest(agent_table, value, file_paths)
-    return None, _err(
+    return None, err(
         f"ENTITY_NOT_FOUND: no entity with id or name '{value}' found.",
         error_type=CLIENT_ERROR,
         hint="Use search_entities or graph_query to find the correct entity name or id.",
@@ -549,7 +549,7 @@ def _validate_relation_types(
     if relation_types is None:
         return None, None
     if not isinstance(relation_types, (list, tuple)):
-        return None, _err(
+        return None, err(
             "relation_types must be a list of strings.",
             error_type=CLIENT_ERROR,
             hint="Pass relation type names like ['CALLS', 'IMPORTS'].",
@@ -559,7 +559,7 @@ def _validate_relation_types(
     normalized: list[str] = []
     for item in relation_types:
         if not isinstance(item, str) or not item.strip():
-            return None, _err(
+            return None, err(
                 "relation_types must contain only non-empty strings.",
                 error_type=CLIENT_ERROR,
                 hint="Pass relation type names like ['CALLS', 'IMPORTS'].",
@@ -570,7 +570,7 @@ def _validate_relation_types(
     requested = sorted(set(normalized))
     traversable = [rt for rt in requested if rt in TRACE_TRAVERSABLE_RELATIONS]
     if not traversable:
-        return None, _err(
+        return None, err(
             f"None of the requested relation_types are traversable structural edges: "
             f"{requested}. batho_impact only expands structural relations; "
             "use graph_query(relation_types=...) for annotation/inferred edges.",
@@ -1033,7 +1033,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         limits_obj = _coerce_limits(getattr(ctx, "limits", None))
 
         if not isinstance(scope, dict):
-            return _err(
+            return err(
                 "scope must be an object with 'kind' and 'value'.",
                 error_type=CLIENT_ERROR,
                 hint="Pass scope={'kind': 'entity', 'value': '<id-or-name>'} or scope={'kind': 'file', 'value': '<tracked-path>'}.",
@@ -1042,14 +1042,14 @@ def register(app: FastMCP, ctx: Any) -> None:
         kind = scope.get("kind")
         raw_value = scope.get("value")
         if kind not in VALID_SCOPE_KINDS:
-            return _err(
+            return err(
                 f"Invalid scope.kind: '{kind}'. Valid values: ['entity', 'file'].",
                 error_type=CLIENT_ERROR,
                 hint="Use scope.kind='entity' or scope.kind='file'.",
                 details={"code": "INVALID_SCOPE"},
             )
         if not isinstance(raw_value, str) or not raw_value.strip():
-            return _err(
+            return err(
                 "scope.value must be a non-empty string.",
                 error_type=CLIENT_ERROR,
                 hint="Pass an entity id/name or a repo-relative tracked file path.",
@@ -1057,39 +1057,39 @@ def register(app: FastMCP, ctx: Any) -> None:
             )
         value = raw_value.strip()
         if direction not in VALID_DIRECTIONS:
-            return _err(
+            return err(
                 f"Invalid direction: '{direction}'. Valid values: ['incoming', 'outgoing', 'both'].",
                 error_type=CLIENT_ERROR,
                 hint="Use 'incoming' (default), 'outgoing', or 'both'.",
             )
         if isinstance(max_depth, bool) or not isinstance(max_depth, int):
-            return _err(
+            return err(
                 "max_depth must be an integer between 1 and 4.",
                 error_type=CLIENT_ERROR,
                 hint="Use max_depth=2 (default), or a value from 1 to 4.",
             )
         max_depth = min(max(max_depth, MIN_MAX_DEPTH), MAX_MAX_DEPTH)
         if isinstance(limit, bool) or not isinstance(limit, int):
-            return _err(
+            return err(
                 f"limit must be an integer between 1 and {MAX_LIMIT}.",
                 error_type=CLIENT_ERROR,
                 hint=f"Use limit={DEFAULT_LIMIT} (default), capped at {MAX_LIMIT}.",
             )
         limit = min(max(limit, 1), MAX_LIMIT)
         if not isinstance(include_communities, bool):
-            return _err(
+            return err(
                 "include_communities must be a boolean.",
                 error_type=CLIENT_ERROR,
                 hint="Use include_communities=true or false.",
             )
         if response_format not in VALID_RESPONSE_FORMATS:
-            return _err(
+            return err(
                 f"Invalid response_format: '{response_format}'. Valid values: ['concise', 'detailed'].",
                 error_type=CLIENT_ERROR,
                 hint="Use 'concise' (default) or 'detailed'.",
             )
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
-            return _err(
+            return err(
                 "max_tokens must be a positive integer.",
                 error_type=CLIENT_ERROR,
                 hint="Use e.g. max_tokens=25000.",
@@ -1099,7 +1099,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             ("symbol_roles", symbol_roles),
         ):
             if isinstance(list_value, (list, tuple)) and len(list_value) > limits_obj.max_filter_list:
-                return _err(
+                return err(
                     f"{list_name} exceeds the maximum of {limits_obj.max_filter_list} entries.",
                     error_type=CLIENT_ERROR,
                     hint=f"Narrow {list_name} to at most {limits_obj.max_filter_list} values.",
@@ -1108,13 +1108,13 @@ def register(app: FastMCP, ctx: Any) -> None:
             if isinstance(confidence_threshold, bool) or not isinstance(
                 confidence_threshold, (int, float)
             ):
-                return _err(
+                return err(
                     "confidence_threshold must be a number between 0.0 and 1.0.",
                     error_type=CLIENT_ERROR,
                     hint="Use e.g. confidence_threshold=0.85.",
                 )
             if not 0.0 <= float(confidence_threshold) <= 1.0:
-                return _err(
+                return err(
                     f"confidence_threshold must be between 0.0 and 1.0 (got {confidence_threshold}).",
                     error_type=CLIENT_ERROR,
                     hint="Use a value like 0.85 for high-confidence edges, or 0.0 for all edges.",
@@ -1136,7 +1136,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         try:
             repo_name, reader, resolved_via = _resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
-            return _err(
+            return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
                 hint="Call list_repos to see available repos.",
@@ -1145,15 +1145,15 @@ def register(app: FastMCP, ctx: Any) -> None:
         if entry is not None:
             artifact_err = _check_artifact_for_repo(entry)
             if artifact_err:
-                return _err(
+                return err(
                     artifact_err,
                     error_type=EXTERNAL_ERROR,
                     hint="Run 'batho build' first to create the artifact.",
                 )
         root = str(Path(entry.path).resolve()) if entry is not None else repo_name
-        manifest_path = Path(root) / ".batho" / "artifact" / "meta.json"
+        manifest_path = resolve_bundle_dir(root) / "meta.json"
         if not manifest_path.exists():
-            return _err(
+            return err(
                 f"No Batho artifact found at {manifest_path.parent}.",
                 error_type=EXTERNAL_ERROR,
                 hint="Run 'batho build' first to create the artifact.",
@@ -1165,7 +1165,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         try:
             agent_table = _safe_table(reader, "agent_views")
             if not agent_table.schema.names:
-                return _err(
+                return err(
                     "No entity data found in artifact.",
                     error_type=EXTERNAL_ERROR,
                     hint="Run 'batho build' to populate the artifact with entities.",
@@ -1197,21 +1197,21 @@ def register(app: FastMCP, ctx: Any) -> None:
                     while norm_fp.startswith("./"):
                         norm_fp = norm_fp[2:]
                 except PathSecurityError as exc:
-                    return _err(
+                    return err(
                         str(exc),
                         error_type=CLIENT_ERROR,
                         hint="scope.value must be a repo-relative path with forward slashes and no '..' components.",
                         details={"code": "FILE_NOT_FOUND"},
                     )
                 if not norm_fp:
-                    return _err(
+                    return err(
                         "scope.value must be a non-empty repo-relative path.",
                         error_type=CLIENT_ERROR,
                         hint="Pass a repo-relative tracked path like 'src/app.py'.",
                         details={"code": "FILE_NOT_FOUND"},
                     )
                 if not tracking:
-                    return _err(
+                    return err(
                         "No file tracking data found in artifact.",
                         error_type=EXTERNAL_ERROR,
                         hint="Run 'batho build' to populate the artifact with tracked files.",
@@ -1219,7 +1219,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                 file_row = tracking.get(norm_fp)
                 if file_row is None:
                     matches = _suffix_matches(norm_fp, list(tracking.keys()))
-                    return _err(
+                    return err(
                         f"FILE_NOT_FOUND: no tracked file '{norm_fp}'.",
                         error_type=CLIENT_ERROR,
                         hint="Check the path or use one of the nearest matches.",
@@ -1233,7 +1233,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                     )
                 fid_raw = file_row.get("file_id")
                 if fid_raw is None:
-                    return _err(
+                    return err(
                         f"FILE_NOT_FOUND: tracked file '{norm_fp}' has no file_id.",
                         error_type=CLIENT_ERROR,
                         hint="Rebuild the artifact with 'batho build'.",
@@ -1247,7 +1247,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                 try:
                     fid = int(fid_raw)
                 except (TypeError, ValueError):
-                    return _err(
+                    return err(
                         f"Tracked file '{norm_fp}' has an invalid file_id.",
                         error_type=EXTERNAL_ERROR,
                         hint="Rebuild the artifact with 'batho build'.",
@@ -1525,7 +1525,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                 "impact_analysis_failed",
                 error_type=type(exc).__name__,
             )
-            return _err(
+            return err(
                 "Impact analysis failed due to an internal error.",
                 error_type=SERVER_ERROR,
                 retryable=True,

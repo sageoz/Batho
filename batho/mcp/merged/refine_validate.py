@@ -23,11 +23,11 @@ from batho.mcp.status import (
     _table_rows,
     artifact_identity,
 )
+from batho.mcp.errors import err
 from batho.mcp.tools import (
     CLIENT_ERROR,
     EXTERNAL_ERROR,
     _check_artifact_for_repo,
-    _err,
     _mark_schema,
     _resolve_repo,
     _resolve_repo_target,
@@ -39,6 +39,7 @@ from batho.modules.agent_layer.decision_fragments import (
 )
 from batho.modules.enrich.plugin_validation import validate_plugin_contents
 from batho.modules.graph.community_decisions import validate_decisions_document
+from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
 from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
 from batho.utils.logging import get_logger
 
@@ -188,7 +189,7 @@ def _resolve_repo_for_ctx(
         entry = registry.get(target)
         if entry is not None:
             return target, BathoBundleReader(entry.artifact_dir), resolved_via
-        artifact_dir = Path(target) / ".batho" / "artifact"
+        artifact_dir = resolve_bundle_dir(target)
         return target, BathoBundleReader(artifact_dir), resolved_via
 
 
@@ -606,7 +607,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             files, selectivity, validate_fixtures, artifact_generation
         )
         if input_error is not None or normalized_files is None:
-            return _err(
+            return err(
                 input_error or "Invalid input.",
                 error_type=CLIENT_ERROR,
                 hint=(
@@ -618,7 +619,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         try:
             repo_name, reader, resolved_via = _resolve_repo_for_ctx(repo, ctx)
         except ValueError as exc:
-            return _err(
+            return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
                 hint="Call list_repos to see available repos.",
@@ -629,7 +630,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         if entry is not None:
             artifact_err = _check_artifact_for_repo(entry)
             if artifact_err:
-                return _err(
+                return err(
                     artifact_err,
                     error_type=EXTERNAL_ERROR,
                     hint="Run 'batho build' first to create the artifact.",
@@ -639,9 +640,9 @@ def register(app: FastMCP, ctx: Any) -> None:
             if entry is not None
             else str(Path(repo_name).resolve())
         )
-        manifest_path = Path(root_path) / ".batho" / "artifact" / "meta.json"
+        manifest_path = resolve_bundle_dir(root_path) / "meta.json"
         if entry is None and not manifest_path.exists():
-            return _err(
+            return err(
                 f"No Batho artifact found at {manifest_path.parent}.",
                 error_type=EXTERNAL_ERROR,
                 hint="Run 'batho build' first to create the artifact.",
@@ -656,7 +657,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             artifact_generation is not None
             and int(artifact_generation) != generation
         ):
-            return _err(
+            return err(
                 f"STALE_GENERATION: requested artifact_generation "
                 f"{artifact_generation} does not match current generation "
                 f"{generation}.",
