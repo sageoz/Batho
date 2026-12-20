@@ -20,6 +20,9 @@ from batho.modules.enrich.fixture_gate import (
     load_gate_sample_graph,
     validate_plugin_batch,
 )
+from batho.utils.logging import get_logger
+
+LOGGER = get_logger(__name__, component="enrich_plugin_validation")
 
 
 def validate_plugin_schema(path: Path) -> tuple[dict[str, Any], bool]:
@@ -78,7 +81,13 @@ def _ordered_path_candidate_rules(
             compiled[index] = sorted(
                 rules, key=lambda rule: (rule.name.lower(), rule.rule_id)
             )
-        except Exception:
+        except Exception as exc:
+            LOGGER.warning(
+                "plugin_validation_sibling_compile_failed",
+                path=Path(path).as_posix(),
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
             compiled[index] = []
     return compiled
 

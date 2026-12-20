@@ -26,6 +26,10 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from batho.utils.logging import get_logger
+
+LOGGER = get_logger(__name__, component="enrich_fixture_gate")
+
 _RULE_ENGINE_LOCK = threading.RLock()
 
 
@@ -152,7 +156,13 @@ def _candidate_plugin_meta(plugin_path: Path) -> dict:
 
     try:
         doc = yaml.safe_load(plugin_path.read_text(encoding="utf-8"))
-    except Exception:
+    except Exception as exc:
+        LOGGER.warning(
+            "fixture_gate_plugin_meta_read_failed",
+            filepath=plugin_path.as_posix(),
+            error_type=type(exc).__name__,
+            error=str(exc),
+        )
         return {}
     if not isinstance(doc, dict):
         return {}
@@ -664,7 +674,13 @@ def _ordered_candidate_rules(
             compiled[entry["index"]] = sorted(
                 rules, key=lambda rule: (rule.name.lower(), rule.rule_id)
             )
-        except Exception:
+        except Exception as exc:
+            LOGGER.warning(
+                "fixture_gate_sibling_compile_failed",
+                source_name=str(entry.get("source_name", "")),
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
             compiled[entry["index"]] = []
     return compiled
 

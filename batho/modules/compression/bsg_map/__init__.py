@@ -16,8 +16,11 @@ from batho.utils.logging import get_logger
 
 BSG_SCHEMA_VERSION = SCHEMA_VERSIONS["bsg"]
 
-from batho.core.schemas import BSGViewType, Entity, EntityType, FileSnapshot, IntegrityError
+from batho.core.schemas import BSGViewType, Entity, EntityType, FileSnapshot
 from .relativizer import PathRelativizer
+
+_DEFAULT_EXCLUDE_SYNTAX_GLUE: bool = True
+_DEFAULT_MAX_DOCSTRING_CHARS: int = 200
 
 if TYPE_CHECKING:
     from batho.modules.storage.cache.unified_cache import BathoCache
@@ -42,10 +45,7 @@ class BSGMap:
     _relationships: list[Any] = field(default_factory=list, repr=False)
     _serialized_bsg: dict[str, Any] | None = field(default=None, repr=False)
     _serialization_config: dict[str, Any] = field(default_factory=dict, repr=False)
-    _file_snapshots: dict[str, "FileSnapshot"] = field(default_factory=dict, repr=False)
     _opaque_snapshots: dict[str, "FileSnapshot"] = field(default_factory=dict, repr=False)
-    _view_config: dict[str, Any] = field(default_factory=dict, repr=False)
-    _view_cache_dirty: bool = field(default=True, repr=False)
     _logger: Any = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -437,8 +437,6 @@ class BSGMap:
 
         files_data: list[dict[str, Any]] = []
         total_entities = 0
-        total_snapshots = 0
-        fully_covered_files = 0
 
         for file_path in target_paths:
             entities = self._by_file.get(file_path, [])
@@ -454,23 +452,8 @@ class BSGMap:
                 "entity_count": len(file_entities),
             }
 
-            snapshot = self._file_snapshots.get(file_path)
-            if snapshot is not None:
-                file_entry["snapshot"] = snapshot.model_dump()
-                total_snapshots += 1
-                if file_entities and snapshot.file_size:
-                    from batho.modules.graph.reconstructor.reconstructor import FileReconstructor
-                    if FileReconstructor._check_coverage(file_entities, snapshot.file_size):
-                        fully_covered_files += 1
-
             files_data.append(file_entry)
             total_entities += len(file_entities)
-
-        if total_snapshots > 0:
-            coverage_pct = (fully_covered_files / total_snapshots) * 100
-            byte_coverage = f"{coverage_pct:.0f}%"
-        else:
-            byte_coverage = "unknown"
 
         _rel = PathRelativizer(self._root)
         opaque_files_data = [
@@ -498,9 +481,6 @@ class BSGMap:
             "includes_syntax_glue": True,
             "entity_count": total_entities,
             "file_count": len(files_data),
-            "snapshot_count": total_snapshots,
-            "fully_covered_files": fully_covered_files,
-            "byte_coverage": byte_coverage,
             "files": files_data,
             "relationships": edges,
             "opaque_files": opaque_files_data,
@@ -509,9 +489,8 @@ class BSGMap:
     def render_agent_view(self, token_budget: int | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
         """Render a compressed view optimised for LLM context injection."""
         from .render_agent import _text_tokens
-        agent_cfg = self._get_agent_view_config()
-        exclude_syntax_glue = agent_cfg.get("exclude_syntax_glue", True)
-        max_docstring_chars = agent_cfg.get("max_docstring_chars", 200)
+        exclude_syntax_glue = _DEFAULT_EXCLUDE_SYNTAX_GLUE
+        max_docstring_chars = _DEFAULT_MAX_DOCSTRING_CHARS
 
         tokens_used = 0
         truncated = False
@@ -591,88 +570,8 @@ class BSGMap:
 
         return view_dict, stats
 
-    def reconstruct_file(self, file_path: str, original_hash: str | None = None) -> Any:
-        """Reconstruct a file from its BSG entities using FileReconstructor."""
-        from batho.modules.graph.reconstructor.reconstructor import FileReconstructor
-
-        entities = self._by_file.get(file_path, [])
-        if not entities:
-            raise ValueError(f"No entities found for file: {file_path}")
-
-        resolved_hash = original_hash
-        if resolved_hash is None:
-            snapshot = self._file_snapshots.get(file_path)
-            if snapshot is not None and snapshot.file_hash:
-                resolved_hash = snapshot.file_hash
-
-        reconstructor = FileReconstructor()
-        return reconstructor.reconstruct_file(
-            file_path=file_path,
-            entities=entities,
-            original_hash=resolved_hash,
-        )
-
-    def verify_file_integrity(self, file_path: str) -> dict[str, Any]:
-        """Verify that entities for a file can faithfully reproduce the original."""
-        from batho.modules.graph.reconstructor.reconstructor import FileReconstructor
-
-        snapshot = self._file_snapshots.get(file_path)
-        if snapshot is None:
-            return {
-                "verified": False,
-                "file_path": file_path,
-                "hash_match": False,
-                "errors": ["No snapshot available for integrity verification"],
-            }
-
-        entities = self._by_file.get(file_path, [])
-        if not entities:
-            return {
-                "verified": False,
-                "file_path": file_path,
-                "hash_match": False,
-                "errors": ["No entities found for file"],
-            }
-
-        reconstructor = FileReconstructor()
-        try:
-            result = reconstructor.reconstruct_file(
-                file_path=file_path,
-                entities=entities,
-                original_hash=snapshot.file_hash or None,
-            )
-            return {
-                "verified": result.hash_match,
-                "hash_match": result.hash_match,
-                "byte_coverage": result.byte_coverage,
-                "reconstructed_hash": result.reconstructed_hash,
-                "original_hash": result.original_hash,
-                "entity_count": result.entity_count,
-                "errors": result.errors,
-                "warnings": result.warnings,
-            }
-        except IntegrityError as exc:
-            return {
-                "verified": False,
-                "file_path": file_path,
-                "hash_match": False,
-                "expected_hash": exc.expected_hash,
-                "actual_hash": exc.actual_hash,
-                "errors": [str(exc)],
-            }
-        except Exception as exc:
-            return {
-                "verified": False,
-                "file_path": file_path,
-                "hash_match": False,
-                "errors": [str(exc)],
-            }
-
     @property
     def entity_count(self) -> int:
         """Return the total number of entities across all files."""
         return sum(len(entities) for entities in self._by_file.values())
-
-    def _get_agent_view_config(self) -> dict[str, Any]:
-        return self._view_config.get("agent", {})
 

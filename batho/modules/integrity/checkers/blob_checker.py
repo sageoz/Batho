@@ -8,7 +8,7 @@ import orjson
 import zstandard as zstd
 
 from ..models import CheckReport, CheckStatus, Issue, Severity
-from ..repairers.blob_repairer import BlobRepairer
+from ..repairers.blob_repairer import BlobRepairer, RUN_ARTIFACT_BLOB_COLUMNS
 
 
 class BlobIntegrityChecker:
@@ -68,14 +68,7 @@ class BlobIntegrityChecker:
                 # 2. Check JSON/blob integrity of run_artifacts columns
                 row = self.db._reader.get_run_artifacts(run_uuid)
                 if row and isinstance(row, dict):
-                    for col in [
-                        "context_overview_json",
-                        "telemetry_json",
-                        "structural_json",
-                        "security_audit_json",
-                        "artifact_payload_json",
-                        "delta_stats_json",
-                    ]:
+                    for col in RUN_ARTIFACT_BLOB_COLUMNS:
                         val = row.get(col)
                         if val is not None:
                             ok, err = self._check_blob(val)
@@ -86,6 +79,8 @@ class BlobIntegrityChecker:
                                     table="run_artifacts",
                                     identifier={"run_uuid": run_uuid, "column": col},
                                     description=f"Blob verification failed for {col} in run {run_uuid}: {err}",
+                                    repair_strategy="clear_corrupt_run_artifact",
+                                    auto_fixable=True,
                                 ))
         except Exception as exc:
             issues.append(Issue(

@@ -33,6 +33,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from batho.utils.logging import get_logger
+
+LOGGER = get_logger(__name__, component="enrich_scoring")
+
 
 def _trend(hits_series: list[int]) -> str:
     """hits_series ordered oldest→newest."""
@@ -176,8 +180,12 @@ def build_score_report(
                 if len(applied) == 1:
                     only = applied[0]
                     unique_by_rule[only] = unique_by_rule.get(only, 0) + 1
-    except Exception:
-        pass  # delta-utility is a proxy — degrade gracefully
+    except Exception as exc:
+        LOGGER.warning(
+            "score_delta_utility_failed",
+            error_type=type(exc).__name__,
+            error=str(exc),
+        )
 
     latest_entities = int(entity_count) if entity_count else 0
     if not latest_entities:
@@ -187,8 +195,12 @@ def build_score_report(
                     db.get_run_internal_id(run_rows[-1].get("run_uuid"))
                 ) or {}).get("context_overview") or {}
                 latest_entities = int(ov.get("total_entities") or 0)
-        except Exception:
-            pass
+        except Exception as exc:
+            LOGGER.warning(
+                "score_context_overview_failed",
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
 
     # --- verdicts ---
     rule_rows = []
@@ -222,12 +234,20 @@ def build_score_report(
             if is_authored:
                 # Authored rules carry intent: a never-firing generated rule
                 # is broken (matcher typo, obsolete target) — the ENR-07
-                # ladder stays for them.
-                verdict = "regenerate" if len(telemetry) < 3 else "disable"
-                reasons.append(
-                    f"zero hits across {len(hits_series)} run(s) — authored "
-                    "rule never fired: check matchers"
-                )
+                # ladder stays for them, keyed on per-rule observed runs.
+                observed_runs = int(rec["runs_seen"])
+                if observed_runs < 3:
+                    verdict = "regenerate"
+                    reasons.append(
+                        f"zero hits across {observed_runs} observed run(s) — "
+                        "insufficient evidence (<3): check matchers"
+                    )
+                else:
+                    verdict = "disable"
+                    reasons.append(
+                        f"zero hits across {observed_runs} observed run(s) — "
+                        "authored rule never fired: dead rule"
+                    )
             else:
                 # Built-in packs carry no per-repo intent: zero-hit-forever
                 # is a correctly-negative detection rule (absent ecosystem),

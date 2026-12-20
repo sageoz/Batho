@@ -6,14 +6,15 @@ from typing import Any
 
 from ..models import Issue, RepairResult
 
-_ALLOWED_RUN_ARTIFACT_COLUMNS = {
+RUN_ARTIFACT_BLOB_COLUMNS: tuple[str, ...] = (
     "context_overview_json",
     "telemetry_json",
     "structural_json",
     "security_audit_json",
     "artifact_payload_json",
     "delta_stats_json",
-}
+)
+ALLOWED_RUN_ARTIFACT_COLUMNS: frozenset[str] = frozenset(RUN_ARTIFACT_BLOB_COLUMNS)
 
 
 class BlobRepairer:
@@ -28,8 +29,6 @@ class BlobRepairer:
             return self.repair_file_artifact(issue)
         elif issue.repair_strategy == "clear_corrupt_run_artifact":
             return self.repair_run_artifact(issue)
-        elif issue.repair_strategy == "delete_corrupt_changelog":
-            return self.repair_changelog(issue)
         else:
             return RepairResult(
                 issue=issue,
@@ -61,11 +60,10 @@ class BlobRepairer:
         if not run_uuid or not column:
             return RepairResult(issue=issue, success=False, error="Missing run_uuid or column in identifier")
 
-        if column not in _ALLOWED_RUN_ARTIFACT_COLUMNS:
+        if column not in ALLOWED_RUN_ARTIFACT_COLUMNS:
             return RepairResult(issue=issue, success=False, error=f"Invalid or forbidden column name: {column!r}")
 
         try:
-            import pyarrow.compute as pc
             from batho.modules.storage.arrow_bundle.schemas import RUN_ARTIFACTS_SCHEMA
             from batho.modules.storage.arrow_bundle.writer import write_simple_ipc, read_ipc_table
 
@@ -88,35 +86,5 @@ class BlobRepairer:
             self.db._manager.commit_patch({"run_artifacts": tmp}, run_uuid)
             self.db._reader.invalidate("run_artifacts")
             return RepairResult(issue=issue, success=True, rows_affected=affected)
-        except Exception as e:
-            return RepairResult(issue=issue, success=False, error=str(e))
-
-    def repair_changelog(self, issue: Issue) -> RepairResult:
-        """Delete corrupted changelog rows for a given run_uuid."""
-        run_uuid = issue.identifier.get("run_uuid")
-        if not run_uuid:
-            return RepairResult(issue=issue, success=False, error="Missing run_uuid in identifier")
-
-        try:
-            import pyarrow.compute as pc
-            from batho.modules.storage.arrow_bundle.schemas import FILE_CHANGELOG_SCHEMA
-            from batho.modules.storage.arrow_bundle.writer import write_simple_ipc, read_ipc_table
-
-            table = read_ipc_table(self.db._active_or_empty("file_changelog"))
-            if table.num_rows == 0:
-                return RepairResult(issue=issue, success=True, rows_affected=0)
-
-            original_count = table.num_rows
-            mask = pc.invert(pc.equal(table.column("run_uuid"), run_uuid))
-            filtered = table.filter(mask)
-            deleted = original_count - filtered.num_rows
-
-            tmp = self.db._artifact_dir / "file_changelog.tmp.ipc"
-            import pyarrow as pa
-            with pa.ipc.new_file(str(tmp), FILE_CHANGELOG_SCHEMA) as writer:
-                writer.write_table(filtered)
-            self.db._manager.commit_patch({"file_changelog": tmp}, run_uuid)
-            self.db._reader.invalidate("file_changelog")
-            return RepairResult(issue=issue, success=True, rows_affected=deleted)
         except Exception as e:
             return RepairResult(issue=issue, success=False, error=str(e))

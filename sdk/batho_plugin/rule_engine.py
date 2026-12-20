@@ -23,6 +23,7 @@ import copy
 import fnmatch
 import hashlib
 import json
+import math
 import re
 import threading
 import time
@@ -68,6 +69,120 @@ _CAPTURE_REF_BODY_RE = re.compile(r"\d+|[A-Za-z_]\w*\Z")
 _SCHEMA_VERSION = "bsg-plugin.v2"
 _CACHE_SCHEMA_VERSION = "bsg-rules-cache.v2"
 _CACHE_FILENAME = "rules_cache.bin"
+
+_VALID_METADATA_OPERATORS = frozenset({
+    "exists",
+    "length_gt",
+    "length_lt",
+    "contains_any",
+    "contains_all",
+    "in",
+    "not_in",
+    "eq",
+    "neq",
+    "regex_match",
+})
+_LENGTH_METADATA_OPERATORS = frozenset({"length_gt", "length_lt"})
+_CONTAINS_METADATA_OPERATORS = frozenset({"contains_any", "contains_all"})
+_SET_MEMBERSHIP_METADATA_OPERATORS = frozenset({"in", "not_in"})
+
+
+class _RuleValidationError(ValueError):
+    """Boundary validation error for rule operands and metadata conditions."""
+
+
+class RuleApplicationError(RuntimeError):
+    """Raised when rule runtime errors are escalated (``fail_on_rule_error``)."""
+
+    def __init__(self, errors: list[dict[str, Any]]):
+        self.errors = list(errors)
+        first = self.errors[0] if self.errors else {}
+        summary = ", ".join(
+            f"{err.get('rule_id', '?')}:{err.get('exception', '?')}"
+            for err in self.errors
+        )
+        super().__init__(
+            f"{len(self.errors)} rule runtime error(s): {summary}"
+            if self.errors
+            else f"rule runtime error: {first}"
+        )
+
+
+def _validate_metadata_condition(key: Any, operator: Any, value: Any) -> None:
+    if not isinstance(key, str) or not key.strip():
+        raise _RuleValidationError(
+            "metadata condition requires a non-empty string 'key'"
+        )
+    if not isinstance(operator, str) or operator not in _VALID_METADATA_OPERATORS:
+        raise _RuleValidationError(
+            f"metadata condition '{key}' has unsupported operator {operator!r}; "
+            f"expected one of {sorted(_VALID_METADATA_OPERATORS)}"
+        )
+    if operator in _LENGTH_METADATA_OPERATORS:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+        ):
+            raise _RuleValidationError(
+                f"metadata condition '{key}' operator '{operator}' requires a "
+                f"numeric value, got {type(value).__name__}"
+            )
+    elif operator in _CONTAINS_METADATA_OPERATORS:
+        if not isinstance(value, (list, tuple)):
+            raise _RuleValidationError(
+                f"metadata condition '{key}' operator '{operator}' requires a "
+                f"list value, got {type(value).__name__}"
+            )
+    elif operator in _SET_MEMBERSHIP_METADATA_OPERATORS:
+        if not isinstance(value, (list, tuple, set)):
+            raise _RuleValidationError(
+                f"metadata condition '{key}' operator '{operator}' requires a "
+                f"list value, got {type(value).__name__}"
+            )
+    elif operator == "regex_match":
+        if not isinstance(value, str) or not value:
+            raise _RuleValidationError(
+                f"metadata condition '{key}' operator 'regex_match' requires a "
+                f"non-empty string value, got {type(value).__name__}"
+            )
+        try:
+            re.compile(value)
+        except re.error as exc:
+            raise _RuleValidationError(
+                f"metadata condition '{key}' operator 'regex_match' has an "
+                f"invalid regex {value!r}: {exc}"
+            ) from exc
+
+
+def _record_rule_error(
+    rule: RuleDefinition,
+    *,
+    entity_id: str,
+    rel_file_path: str,
+    exc: Exception,
+    logger: Any | None = None,
+) -> dict[str, Any]:
+    record = {
+        "rule_id": rule.rule_id,
+        "rule": rule.name,
+        "plugin": rule.plugin,
+        "entity_id": entity_id,
+        "file": rel_file_path,
+        "exception": type(exc).__name__,
+        "error": str(exc),
+    }
+    (logger or _LOGGER).warning(
+        "bsg_rule_runtime_error",
+        rule_id=rule.rule_id,
+        rule=rule.name,
+        plugin=rule.plugin,
+        entity_id=entity_id,
+        file=rel_file_path,
+        error_type=type(exc).__name__,
+        error=str(exc),
+    )
+    return record
 
 # DEPRECATED (spec F5 / T31): alias resolution is kept for backward
 # compatibility but emits a DeprecationWarning the first time each alias is
@@ -373,6 +488,7 @@ class MetadataCondition:
     )
 
     def __post_init__(self) -> None:
+        _validate_metadata_condition(self.key, self.operator, self.value)
         if self.operator == "regex_match" and isinstance(self.value, str):
             try:
                 object.__setattr__(self, "_compiled_regex", re.compile(self.value))
@@ -1385,15 +1501,23 @@ def _validate_plugin_document(
 
 
 def _metadata_conditions_from_list(raw_list: Any) -> tuple[MetadataCondition, ...]:
+    if raw_list is None:
+        return ()
+    if not isinstance(raw_list, (list, tuple)):
+        raise _RuleValidationError("metadata_conditions must be a list")
     conditions: list[MetadataCondition] = []
-    for cond in raw_list or []:
+    for cond in raw_list:
         if not isinstance(cond, dict):
-            continue
+            raise _RuleValidationError("metadata condition must be a mapping")
+        key = cond.get("key")
+        operator = cond.get("operator", "exists")
+        value = cond.get("value")
+        _validate_metadata_condition(key, operator, value)
         conditions.append(
             MetadataCondition(
-                key=str(cond.get("key", "")),
-                operator=str(cond.get("operator", "exists")),
-                value=cond.get("value"),
+                key=str(key),
+                operator=str(operator),
+                value=value,
             )
         )
     return tuple(conditions)
@@ -4522,6 +4646,7 @@ def apply_rule_plugins(
     # Compiled regex cache shared across rule evaluations
     regex_cache: dict[tuple[str, bool], re.Pattern[str]] = {}
     trace_log: list[dict[str, Any]] = []
+    rule_errors: list[dict[str, Any]] = []
 
     # Rules pre-filtering by entity type cache
     rules_by_type_cache: dict[str, list[RuleDefinition]] = {}
@@ -4565,28 +4690,45 @@ def apply_rule_plugins(
             # pattern's match object, reused for metadata templating (no
             # re-scan at action time).
             first_regex_match: list[Any] = []
-            matched = _matches_rule(
-                rule=rule,
-                entity_id=entity_id,
-                entity=entity,
-                rel_file_path=rel_file_path,
-                graph=graph,
-                outbound=outbound,
-                inbound=inbound,
-                file_content_cache=file_content_cache,
-                regex_cache=regex_cache,
-                entity_type_lower=entity_type_lower,
-                entity_name_lower=entity_name_lower,
-                rel_file_path_lower=rel_file_path_lower,
-                entity_tags=entity_tags,
-                get_entity_tags_fn=get_entity_tags,
-                root_path=root_path,
-                regex_match_out=first_regex_match,
-            )
-            if profile:
-                rule_timings_ns[rule.name] += (
-                    time.perf_counter_ns() - match_start_ns
+            match_exc: Exception | None = None
+            matched = False
+            try:
+                matched = _matches_rule(
+                    rule=rule,
+                    entity_id=entity_id,
+                    entity=entity,
+                    rel_file_path=rel_file_path,
+                    graph=graph,
+                    outbound=outbound,
+                    inbound=inbound,
+                    file_content_cache=file_content_cache,
+                    regex_cache=regex_cache,
+                    entity_type_lower=entity_type_lower,
+                    entity_name_lower=entity_name_lower,
+                    rel_file_path_lower=rel_file_path_lower,
+                    entity_tags=entity_tags,
+                    get_entity_tags_fn=get_entity_tags,
+                    root_path=root_path,
+                    regex_match_out=first_regex_match,
                 )
+            except Exception as exc:
+                match_exc = exc
+            finally:
+                if profile:
+                    rule_timings_ns[rule.name] += (
+                        time.perf_counter_ns() - match_start_ns
+                    )
+            if match_exc is not None:
+                rule_errors.append(
+                    _record_rule_error(
+                        rule,
+                        entity_id=entity_id,
+                        rel_file_path=rel_file_path,
+                        exc=match_exc,
+                        logger=log,
+                    )
+                )
+                continue
 
             if not matched:
                 if trace:
@@ -4602,23 +4744,51 @@ def apply_rule_plugins(
                     )
                 continue
 
-            # Conditional action gate: matcher fires but actions are suppressed
-            # when the `when` clause does not hold on this entity.
-            if not _matches_when_clause(entity, rule.actions.when):
-                rule_when_skipped[rule.name] += 1
-                if trace:
-                    trace_log.append(
-                        {
-                            "entity_id": entity_id,
-                            "entity_name": entity.name,
-                            "file": rel_file_path,
-                            "rule": rule.name,
-                            "plugin": rule.plugin,
-                            "matched": True,
-                            "when_skipped": True,
-                        }
+            try:
+                # Conditional action gate: matcher fires but actions are suppressed
+                # when the `when` clause does not hold on this entity.
+                if not _matches_when_clause(entity, rule.actions.when):
+                    rule_when_skipped[rule.name] += 1
+                    if trace:
+                        trace_log.append(
+                            {
+                                "entity_id": entity_id,
+                                "entity_name": entity.name,
+                                "file": rel_file_path,
+                                "rule": rule.name,
+                                "plugin": rule.plugin,
+                                "matched": True,
+                                "when_skipped": True,
+                            }
+                        )
+                    continue
+
+                rule_metadata = dict(metadata)
+                rule_tag_cache = {entity_id: set(entity_tags)}
+                action_changed, new_tags = _apply_rule_actions(
+                    rule,
+                    entity,
+                    rel_file_path,
+                    rule_metadata,
+                    rule_tag_cache,
+                    first_regex_match[0] if first_regex_match else None,
+                )
+            except Exception as exc:
+                rule_errors.append(
+                    _record_rule_error(
+                        rule,
+                        entity_id=entity_id,
+                        rel_file_path=rel_file_path,
+                        exc=exc,
+                        logger=log,
                     )
+                )
                 continue
+
+            metadata = rule_metadata
+            if new_tags != entity_tags:
+                entity_tags = new_tags
+                entity_tags_cache[entity_id] = set(new_tags)
 
             matched_rules.append(rule.name)
             rule_hits[rule.name] += 1
@@ -4636,10 +4806,6 @@ def apply_rule_plugins(
                     }
                 )
 
-            action_changed, entity_tags = _apply_rule_actions(
-                rule, entity, rel_file_path, metadata, entity_tags_cache,
-                first_regex_match[0] if first_regex_match else None,
-            )
             if action_changed:
                 changed = True
 
@@ -4654,6 +4820,9 @@ def apply_rule_plugins(
         if changed:
             graph.update_entity(entity_id, entity.model_copy(update={"metadata": metadata}))
             updated_entities += 1
+
+    if rule_errors and bool((rules_config or {}).get("fail_on_rule_error", False)):
+        raise RuleApplicationError(rule_errors)
 
     applied_count = sum(1 for count in rule_hits.values() if count > 0)
     plugin_hits: dict[str, int] = {}
@@ -4726,6 +4895,7 @@ def apply_rule_plugins(
         },
         "interception_stats_path": None,
         "security_audit": security_audit,
+        "rule_errors": rule_errors,
     }
 
     if profile:
@@ -4842,7 +5012,7 @@ def validate_plugin_content(
                     )
                 else:
                     seen_rule_ids[compiled.rule_id] = idx
-            except _CaptureReferenceError as exc:
+            except (_CaptureReferenceError, _RuleValidationError) as exc:
                 result["errors"].append(f"Rule {idx}: {exc}")
             except Exception as exc:
                 result["warnings"].append(f"Rule {idx}: {exc}")
@@ -4977,14 +5147,15 @@ def apply_bsg_rules_to_entities(
     rules: list[RuleDefinition],
     root_path: str,
     file_path: str,
-    security_audit_enabled: bool = False,
+    fail_on_rule_error: bool = False,
     perf_out: dict[str, dict[str, int]] | None = None,
 ) -> tuple[list[Entity], dict[str, Any]]:
     """Apply non-bidirectional BSG rules to a single file's entities.
 
     Skips rules with bidirectional=True (those need full graph topology).
     Returns the updated entities list with BSG metadata applied, plus a
-    per-file security_audit fragment.
+    per-file security_audit fragment. Per-plugin audit detail is always
+    collected from the hit counters computed during application.
 
     When ``perf_out`` is a dict, per-rule match-call counts and total
     evaluation nanoseconds are accumulated into it
@@ -5047,6 +5218,7 @@ def apply_bsg_rules_to_entities(
     }
     plugin_hits: dict[str, int] = {}
     file_rule_hits: dict[str, int] = {}  # rule_name -> hit count (per-file)
+    rule_errors: list[dict[str, Any]] = []
 
     for entity in entities:
         entity_id = entity.id
@@ -5125,16 +5297,26 @@ def apply_bsg_rules_to_entities(
                 if not _matches_when_clause(entity, rule.actions.when):
                     continue
 
-                matched_rules.append(rule.name)
-                plugin_hits[rule.plugin] = plugin_hits.get(rule.plugin, 0) + 1
-                file_rule_hits[rule.name] = file_rule_hits.get(rule.name, 0) + 1
-
-                action_changed, entity_tags = _apply_rule_actions(
-                    rule, entity, rel_file_path, metadata, entity_tags_cache,
+                rule_metadata = dict(metadata)
+                rule_tag_cache = {entity_id: set(entity_tags)}
+                action_changed, new_tags = _apply_rule_actions(
+                    rule,
+                    entity,
+                    rel_file_path,
+                    rule_metadata,
+                    rule_tag_cache,
                     first_regex_match,
                 )
-                if action_changed:
-                    changed = True
+            except Exception as exc:
+                rule_errors.append(
+                    _record_rule_error(
+                        rule,
+                        entity_id=entity_id,
+                        rel_file_path=rel_file_path,
+                        exc=exc,
+                    )
+                )
+                continue
             finally:
                 if perf_out is not None:
                     pr = perf_out.setdefault(
@@ -5142,6 +5324,17 @@ def apply_bsg_rules_to_entities(
                     )
                     pr["match_calls"] += 1
                     pr["total_ns"] += time.perf_counter_ns() - _rule_t0
+
+            metadata = rule_metadata
+            if new_tags != entity_tags:
+                entity_tags = new_tags
+                entity_tags_cache[entity_id] = set(new_tags)
+
+            matched_rules.append(rule.name)
+            plugin_hits[rule.plugin] = plugin_hits.get(rule.plugin, 0) + 1
+            file_rule_hits[rule.name] = file_rule_hits.get(rule.name, 0) + 1
+            if action_changed:
+                changed = True
 
         if matched_rules:
             existing_rules = metadata.get("bsg.rules")
@@ -5156,23 +5349,27 @@ def apply_bsg_rules_to_entities(
         else:
             updated_entities.append(entity)
 
-    # Build per-file security_audit fragment
+    # Build per-file security_audit fragment from the already-computed hit
+    # counters (no extra config gate: production callers always get detail).
     rule_severity_map = {r.name: r.severity for r in rules}
-    if security_audit_enabled:
-        for plugin_id, hits in plugin_hits.items():
-            if hits > 0:
-                # Collect per-rule details for this plugin
-                details = [
-                    {"rule": name, "severity": rule_severity_map.get(name, "unknown"), "hits": count}
-                    for name, count in file_rule_hits.items()
-                    if count > 0 and any(r.name == name and r.plugin == plugin_id for r in rules)
-                ]
-                file_security_audit["plugins"][plugin_id] = {
-                    "plugin_id": plugin_id,
-                    "name": _plugin_display_name(plugin_id),
-                    "interceptions": hits,
-                    "rule_details": details,
-                }
+    rule_plugin_map = {r.name: r.plugin for r in rules}
+    for plugin_id, hits in plugin_hits.items():
+        if hits > 0:
+            details = [
+                {"rule": name, "severity": rule_severity_map.get(name, "unknown"), "hits": count}
+                for name, count in file_rule_hits.items()
+                if count > 0 and rule_plugin_map.get(name) == plugin_id
+            ]
+            file_security_audit["plugins"][plugin_id] = {
+                "plugin_id": plugin_id,
+                "name": _plugin_display_name(plugin_id),
+                "interceptions": hits,
+                "rule_details": details,
+            }
+    if rule_errors:
+        file_security_audit["rule_errors"] = rule_errors
+        if fail_on_rule_error:
+            raise RuleApplicationError(rule_errors)
 
     return updated_entities, file_security_audit
 

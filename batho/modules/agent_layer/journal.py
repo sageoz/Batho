@@ -31,6 +31,9 @@ from pathlib import Path
 from typing import Any
 
 from batho.modules.agent_layer import JOURNAL_SCHEMA, journal_path
+from batho.utils.logging import get_logger
+
+LOGGER = get_logger(__name__, component="agent_journal")
 
 
 def read_journal_file(path: Path) -> list[dict[str, Any]]:
@@ -39,6 +42,7 @@ def read_journal_file(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
     entries: list[dict[str, Any]] = []
+    skipped_malformed = 0
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line:
@@ -46,9 +50,19 @@ def read_journal_file(path: Path) -> list[dict[str, Any]]:
         try:
             entry = json.loads(line)
         except ValueError:
+            skipped_malformed += 1
+            continue
+        if not isinstance(entry, dict):
+            skipped_malformed += 1
             continue
         if entry.get("schema") == JOURNAL_SCHEMA:
             entries.append(entry)
+    if skipped_malformed:
+        LOGGER.debug(
+            "journal_malformed_lines_skipped",
+            path=path.as_posix(),
+            skipped=skipped_malformed,
+        )
     return entries
 
 

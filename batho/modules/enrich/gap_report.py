@@ -84,12 +84,20 @@ def _noise_sets() -> tuple[frozenset[str], frozenset[str]]:
     )
 
 
-def _is_noise_path(rel_path: str) -> bool:
+def _path_matches_noise(
+    rel_path: str,
+    markers: frozenset[str],
+    suffixes: tuple[str, ...],
+) -> bool:
     p = rel_path.lower().replace("\\", "/")
-    markers, suffixes = _noise_sets()
-    if suffixes and p.endswith(tuple(suffixes)):
+    if suffixes and p.endswith(suffixes):
         return True
     return any(marker in p for marker in markers)
+
+
+def _is_noise_path(rel_path: str) -> bool:
+    markers, suffixes = _noise_sets()
+    return _path_matches_noise(rel_path, markers, tuple(sorted(suffixes)))
 
 
 def _pctiles(sorted_vals: list[int], pcts=(50, 95, 99)) -> dict[str, int]:
@@ -269,9 +277,17 @@ def build_gap_report(
     )
 
     # --- noise-path entities ---
+    # Resolve plugin-host marker/suffix sets once per report; per-entity
+    # re-resolution of the active host is wasted work.
+    noise_markers, noise_suffixes = _noise_sets()
+    noise_suffix_tuple = tuple(sorted(noise_suffixes))
+
+    def _is_noise(rel_path: str) -> bool:
+        return _path_matches_noise(rel_path, noise_markers, noise_suffix_tuple)
+
     noise_ents = [
         e for e in entities
-        if _is_noise_path(eid_to_relfile.get(e.id, ""))
+        if _is_noise(eid_to_relfile.get(e.id, ""))
     ]
     noise_by_dir = Counter(
         eid_to_relfile[e.id].split("/")[0]
@@ -299,7 +315,7 @@ def build_gap_report(
     miscat_samples = []
     for e in entities:
         rel = eid_to_relfile.get(e.id, "")
-        if _is_noise_path(rel) and str(_meta(e, "bsg.category") or "").upper() == "SOURCE":
+        if _is_noise(rel) and str(_meta(e, "bsg.category") or "").upper() == "SOURCE":
             miscat_count += 1
             if len(miscat_samples) < sample_k:
                 miscat_samples.append(e.id)
@@ -389,7 +405,12 @@ def build_gap_report(
         communities = read_ipc_table(
             db._active_or_empty("communities")
         ).to_pylist()
-    except Exception:
+    except Exception as exc:
+        LOGGER.warning(
+            "gap_report_communities_read_failed",
+            error_type=type(exc).__name__,
+            error=str(exc),
+        )
         communities = []
 
     # --- gap synthesis ---
