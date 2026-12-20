@@ -17,7 +17,7 @@ from batho.mcp.server import create_app
 from batho.mcp.sessions import SessionService, local_principal
 from batho.orchestrator.build import BuildOptions, run_build
 
-BASE = datetime(2026, 12, 18, 12, 0, 0, tzinfo=timezone.utc)
+BASE = datetime.now(timezone.utc).replace(microsecond=0)
 PRINCIPAL = local_principal()
 
 

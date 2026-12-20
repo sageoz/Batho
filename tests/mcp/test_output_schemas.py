@@ -159,6 +159,57 @@ async def test_all_existing_tools_have_title_schema_annotations_and_meta(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_error_envelopes_validate_against_all_tool_schemas(tmp_path: Path):
+    """Every outputSchema must accept the standard error envelope as well as success."""
+    app = create_app(
+        registry_path=tmp_path / "empty-repos.json",
+        disabled_tools=set(),
+        sessions_config={"store_path": str(tmp_path / "sessions.db")},
+    )
+    tool_map = _tools_by_name(app, await app.list_tools())
+    assert ALL_TOOLS <= set(tool_map)
+
+    envelopes = [
+        {
+            "error": True,
+            "error_type": "client_error",
+            "message": "bad argument",
+            "retryable": False,
+        },
+        {
+            "error": True,
+            "error_type": "external_error",
+            "message": "artifact unavailable",
+            "retryable": False,
+            "hint": "Run batho build and retry.",
+            "details": {"repo": "sample"},
+        },
+    ]
+    for name in sorted(ALL_TOOLS):
+        for envelope in envelopes:
+            _validate(tool_map[name], envelope)
+
+
+@pytest.mark.asyncio
+async def test_tool_error_response_validates_against_schema(built_artifact: Path, tmp_path: Path):
+    """In-process invalid-arg error ToolResult must satisfy its declared outputSchema."""
+    app = _make_app(tmp_path, built_artifact)
+    tool_map = _tools_by_name(app, await app.list_tools())
+
+    res = await app.call_tool("profile_entities", {"samples": 99})
+    assert res.is_error
+    assert res.structured_content["error"] is True
+    assert res.structured_content["error_type"] == "client_error"
+    _validate(tool_map["profile_entities"], res.structured_content)
+
+    res_graph = await app.call_tool(
+        "graph_query", {"metadata_filters": [{"key": "bsg.category", "op": "bogus", "value": "x"}]}
+    )
+    assert res_graph.is_error
+    _validate(tool_map["graph_query"], res_graph.structured_content)
+
+
+@pytest.mark.asyncio
 async def test_descriptor_order_and_payloads_are_deterministic(tmp_path: Path):
     app1 = create_app(registry_path=tmp_path / "r1.json", disabled_tools=set())
     app2 = create_app(registry_path=tmp_path / "r2.json", disabled_tools=set())

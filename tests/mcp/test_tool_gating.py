@@ -8,7 +8,7 @@ Verifies the tiered tool exposure model:
 
 Scenarios:
     1. Default config disables 4 Tier-3 tools → 16 tools registered.
-    2. disabled_tools=set() → all 20 tools registered.
+    2. disabled_tools=set() → all 29 default-profile tools registered (42 canonical with merged profiles).
     3. Allowlist mode → only listed tools registered.
     4. Env var override (BATHO_MCP_TOOLS_DISABLED) disables tools.
     5. Calling an unregistered tool raises an error.

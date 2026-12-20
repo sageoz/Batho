@@ -127,16 +127,59 @@ def active_tables(reader: Any) -> list[dict[str, Any]]:
     return out
 
 
-def reconcile_counts(reader: Any) -> dict[str, Any]:
-    """Reconcile latest completed run counts against active view row counts.
+def _unique_entity_count(table: Any) -> int:
+    """Count unique non-null entity_id values in an agent_views table."""
+    try:
+        rows = int(table.num_rows)
+    except Exception:
+        return 0
+    if rows == 0:
+        return 0
+    schema_names = list(getattr(table.schema, "names", ()) or ())
+    if "entity_id" not in schema_names:
+        return rows
+    try:
+        import pyarrow.compute as pc
 
-    Returns ``status="ok"`` when deltas are zero, ``"drift"`` when they are
-    not (the delta is surfaced, never zeroed), or ``"unverifiable"`` when the
+        value = pc.count_distinct(table.column("entity_id")).as_py()
+        return int(value or 0)
+    except Exception:
+        try:
+            seen = {
+                value for value in table.column("entity_id").to_pylist()
+                if value is not None
+            }
+            return len(seen)
+        except Exception as exc:
+            LOGGER.warning("status_unique_entity_count_failed", error=str(exc))
+            return rows
+
+
+def reconcile_counts(reader: Any) -> dict[str, Any]:
+    """Reconcile latest completed run counts against active views.
+
+    Semantics:
+      - entities: run.entity_count is compared against the **unique**
+        ``entity_id`` count in ``agent_views``. Precompiled extraction can
+        preserve duplicate-named entity rows sharing one entity_id, so raw
+        rows may exceed unique entities; duplicate rows are surfaced in
+        ``details.agent_views.duplicate_rows`` without producing false drift.
+      - relationships: run.rel_count is compared against the raw
+        ``rels_views`` row count.
+      - files: run.file_count is compared against the raw ``file_tracking``
+        row count (includes synthetic tracking rows such as
+        ``__external_symbols__``).
+
+    ``views`` keeps the raw row counts for each view. ``details`` exposes
+    both raw rows and the unique/duplicate entity breakdown. Returns
+    ``status="ok"`` when deltas are zero, ``"drift"`` when they are not
+    (the delta is surfaced, never zeroed), or ``"unverifiable"`` when the
     runs/views tables are missing, unreadable, and/or lack a completed run.
     """
     runs_table, runs_error = _read_table(reader, "runs")
 
     views: dict[str, int | None] = {}
+    view_tables: dict[str, Any] = {}
     view_errors: list[str] = []
     for table_name in RECONCILE_VIEW_TABLES:
         table, error = _read_table(reader, table_name)
@@ -144,7 +187,25 @@ def reconcile_counts(reader: Any) -> dict[str, Any]:
             views[table_name] = None
             view_errors.append(error)
         else:
+            view_tables[table_name] = table
             views[table_name] = int(table.num_rows)
+
+    agent_table = view_tables.get("agent_views")
+    agent_unique: int | None = None
+    agent_duplicates: int | None = None
+    if agent_table is not None and views.get("agent_views") is not None:
+        agent_unique = _unique_entity_count(agent_table)
+        agent_duplicates = max(0, int(views["agent_views"]) - agent_unique)
+
+    details: dict[str, Any] = {
+        "agent_views": {
+            "rows": views.get("agent_views"),
+            "unique_entities": agent_unique,
+            "duplicate_rows": agent_duplicates,
+        },
+        "rels_views": {"rows": views.get("rels_views")},
+        "file_tracking": {"rows": views.get("file_tracking")},
+    }
 
     runs_row: dict[str, Any] | None = None
     runs_row_error: str | None = runs_error
@@ -178,6 +239,7 @@ def reconcile_counts(reader: Any) -> dict[str, Any]:
             "status": "unverifiable",
             "runs_row": runs_row,
             "views": views,
+            "details": details,
             "delta": None,
             "note": note,
         }
@@ -190,12 +252,16 @@ def reconcile_counts(reader: Any) -> dict[str, Any]:
             "status": "unverifiable",
             "runs_row": runs_row,
             "views": views,
+            "details": details,
             "delta": None,
             "note": "cannot reconcile counts: latest completed run has non-integer counts",
         }
 
+    effective_entities = (
+        int(agent_unique) if agent_unique is not None else int(views["agent_views"])
+    )
     delta = {
-        "entities": int(views["agent_views"]) - entity_count,
+        "entities": effective_entities - entity_count,
         "relationships": int(views["rels_views"]) - rel_count,
         "files": int(views["file_tracking"]) - file_count,
     }
@@ -211,6 +277,7 @@ def reconcile_counts(reader: Any) -> dict[str, Any]:
             "status": "drift",
             "runs_row": runs_row,
             "views": views,
+            "details": details,
             "delta": delta,
             "note": note,
         }
@@ -222,6 +289,7 @@ def reconcile_counts(reader: Any) -> dict[str, Any]:
         "status": "ok",
         "runs_row": runs_row,
         "views": views,
+        "details": details,
         "delta": delta,
         "note": note,
     }
@@ -238,6 +306,7 @@ def _empty_metadata_coverage() -> dict[str, Any]:
             "missing_category": 0,
             "unquarantined_noise": 0,
             "pending_stubs": 0,
+            "pending_stubs_unquarantined": 0,
         },
     }
 
@@ -303,9 +372,11 @@ def metadata_coverage(
 ) -> dict[str, Any]:
     """Metadata coverage over non-quarantined agent_views rows by default.
 
-    Mirrors ``profile_entities``'s default quarantine exclusion and the
-    gap-report semantics for ``gaps`` (domain/category over all rows; noise
-    and pending stubs over non-quarantined rows).
+    Mirrors ``profile_entities``'s default quarantine exclusion for key
+    coverage and noise gaps. Pending stubs are counted over **all** rows
+    regardless of quarantine so ``gaps.pending_stubs`` matches
+    ``graph_overview.stub_states.pending``; the actionable non-quarantined
+    subset is exposed as ``gaps.pending_stubs_unquarantined``.
     """
     table, error = _read_table(reader, "agent_views")
     if table is None or error is not None:
@@ -334,6 +405,7 @@ def metadata_coverage(
     category_tagged = 0
     unquarantined_noise = 0
     pending_stubs = 0
+    pending_stubs_unquarantined = 0
 
     for row in rows:
         meta = parse_metadata(row.get("metadata_json"))
@@ -342,15 +414,25 @@ def metadata_coverage(
         if meta.get("bsg.category"):
             category_tagged += 1
         quarantined = metadata_is_quarantined(meta)
+        entity_type = str(row.get("entity_type") or "").upper()
+        entity_id = str(row.get("entity_id") or "")
+        is_pending_stub = (
+            meta.get("stub_resolution_state") == "pending"
+            and (
+                entity_id.startswith("unresolved:")
+                or entity_type in {"EXTERNAL_SYMBOL", "UNRESOLVED"}
+            )
+        )
+        if is_pending_stub:
+            pending_stubs += 1
+            if not quarantined:
+                pending_stubs_unquarantined += 1
         if quarantined and not include_quarantined:
             continue
         rows_scanned += 1
         for key in meta:
             if isinstance(key, str) and key.startswith("bsg."):
                 key_counts[key] = key_counts.get(key, 0) + 1
-        entity_type = str(row.get("entity_type") or "").upper()
-        if entity_type == "EXTERNAL_SYMBOL" and meta.get("stub_resolution_state") == "pending":
-            pending_stubs += 1
         if _is_noise(row.get("file_id")):
             unquarantined_noise += 1
 
@@ -373,6 +455,7 @@ def metadata_coverage(
             "missing_category": rows_total - category_tagged,
             "unquarantined_noise": unquarantined_noise,
             "pending_stubs": pending_stubs,
+            "pending_stubs_unquarantined": pending_stubs_unquarantined,
         },
     }
 

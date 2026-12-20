@@ -15,6 +15,7 @@ from fastmcp import FastMCP
 
 from batho import __version__ as BATHO_MCP_VERSION
 from batho.mcp.instructions import INSTRUCTIONS
+from batho.mcp.profiles import resolve_profile
 from batho.mcp.tools import register_tools
 from batho.mcp.prompts import register_prompts
 from batho.mcp.resources import register_resources
@@ -36,6 +37,7 @@ def create_app(
     limits: Any = None,
     sessions_config: Any = None,
     session_service: Any = None,
+    profile: str | None = None,
 ) -> FastMCP:
     """Create and configure the FastMCP application with all Batho tools.
 
@@ -63,6 +65,9 @@ def create_app(
                          mcp.sessions. When None, loaded from config.
         session_service: optional pre-constructed SessionService. When
                          provided, sessions_config is ignored for creation.
+        profile: optional MCP tool profile (``default``, ``harness``,
+                 ``harness-apply``, ``all``). When None, resolved from
+                 batho.yaml ``mcp.profile`` (fallback ``default``).
     """
     if registry is None:
         registry = RepoRegistry(config_path=registry_path)
@@ -85,15 +90,20 @@ def create_app(
         (disabled_tools is None and enabled_tools is None)
         or limits is None
         or sessions_config is None
+        or profile is None
     )
     if need_cfg:
         from batho.core.config import get_config_with_root
-        from batho.mcp.tools import resolve_disabled_tools
         cfg_root = Path(root).resolve() if root else Path.cwd().resolve()
         cfg = get_config_with_root(cfg_root)
         cfg_mcp = cfg.get("mcp", {}) or {}
 
+    config_profile = cfg_mcp.get("profile") if isinstance(cfg_mcp, dict) else None
+    effective_profile = resolve_profile(profile, config_profile=config_profile)
+
     if disabled_tools is None and enabled_tools is None:
+        from batho.mcp.tools import resolve_disabled_tools
+
         mcp_cfg = cfg_mcp or {}
         if not mcp_cfg.get("enabled", True):
             # Whole MCP surface disabled — register nothing
@@ -103,12 +113,18 @@ def create_app(
             enabled = tools_cfg.get("enabled")
             if enabled is not None:
                 enabled_tools = set(enabled)
-            # Toolsets (mcp.toolsets): named groups that resolve to a
-            # disabled set. Only applied when explicit tools.disabled /
-            # tools.enabled were not set. Default behavior unchanged:
-            # admin build/export/load/gc stay disabled unless a toolset
-            # explicitly enables them.
-            disabled_tools = resolve_disabled_tools(mcp_cfg)
+            if effective_profile == "default":
+                # Toolsets (mcp.toolsets): named groups that resolve to a
+                # disabled set. Only applied when explicit tools.disabled /
+                # tools.enabled were not set. Default behavior unchanged:
+                # admin build/export/load/gc stay disabled unless a toolset
+                # explicitly enables them.
+                disabled_tools = resolve_disabled_tools(mcp_cfg)
+            else:
+                # Non-default profiles ignore mcp.toolsets and never apply
+                # DEFAULT_DISABLED_TOOLS automatically.
+                disabled = tools_cfg.get("disabled")
+                disabled_tools = set(disabled) if disabled is not None else None
 
     if limits is None and isinstance(cfg_mcp, dict):
         raw_limits = cfg_mcp.get("limits")
@@ -137,6 +153,7 @@ def create_app(
         limits=limits,
         sessions_config=sessions_config,
         session_service=session_service,
+        profile=effective_profile,
     )
     register_prompts(app)
     surface_service = getattr(registered, "service", None) or session_service
@@ -161,6 +178,7 @@ def run_server(
     enabled_tools: set[str] | None = None,
     sessions_config: Any = None,
     session_service: Any = None,
+    profile: str | None = None,
 ) -> None:
     """Start the MCP server on stdio transport.
 
@@ -176,6 +194,7 @@ def run_server(
         sessions_config: optional McpSessionsConfig or dict overriding
                          mcp.sessions (used by the CLI flags).
         session_service: optional pre-constructed SessionService.
+        profile: optional MCP tool profile name forwarded to create_app.
     """
     import os
 
@@ -211,6 +230,7 @@ def run_server(
         enabled_tools=enabled_tools,
         sessions_config=sessions_config,
         session_service=session_service,
+        profile=profile,
     )
     try:
         app.run(transport="stdio")

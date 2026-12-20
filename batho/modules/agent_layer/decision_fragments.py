@@ -230,6 +230,75 @@ def merge_decisions(
     return merged, entry_sources, conflicts
 
 
+def community_digest_map(
+    community_rows: list[dict[str, Any]],
+) -> dict[int, str]:
+    """Map each current community id to its member digest anchor."""
+    from batho.modules.graph.community_decisions import compute_member_digest
+
+    digests: dict[int, str] = {}
+    for row in community_rows:
+        community_id = row.get("community_id")
+        if community_id is None:
+            continue
+        digests[int(community_id)] = compute_member_digest(
+            row.get("member_entity_ids") or []
+        )
+    return digests
+
+
+def merge_and_validate_documents(
+    canonical_doc: dict[str, Any] | None,
+    fragment_docs: list[tuple[str, dict[str, Any]]],
+) -> dict[str, Any]:
+    """Pure canonical + fragment merge and schema validation.
+
+    Reuses ``merge_decisions`` without collecting or archiving fragments and
+    without any filesystem writes. Returns
+    ``{valid, merged_doc, entry_sources, conflicts, errors, warnings}``;
+    duplicate identities fail closed with one error per conflict.
+    """
+    from pydantic import ValidationError
+
+    from batho.modules.graph.community_decisions import CommunityDecisions
+
+    result: dict[str, Any] = {
+        "valid": False,
+        "merged_doc": None,
+        "entry_sources": {},
+        "conflicts": [],
+        "errors": [],
+        "warnings": [],
+    }
+    try:
+        merged_doc, entry_sources, conflicts = merge_decisions(
+            canonical_doc, fragment_docs
+        )
+    except FragmentError as exc:
+        result["errors"] = [str(exc)]
+        return result
+
+    result["merged_doc"] = merged_doc
+    result["entry_sources"] = entry_sources
+    result["conflicts"] = conflicts
+    if conflicts:
+        result["errors"] = [
+            f"duplicate decision entry {c['identity']} declared in: "
+            f"{', '.join(c['sources'])}"
+            for c in conflicts
+        ]
+        return result
+
+    try:
+        CommunityDecisions.model_validate(merged_doc)
+    except (ValidationError, ValueError, TypeError) as exc:
+        result["errors"] = [f"invalid decisions schema: {exc}"]
+        return result
+
+    result["valid"] = True
+    return result
+
+
 # ----------------------------------------------------------------------
 # Merge internals
 # ----------------------------------------------------------------------

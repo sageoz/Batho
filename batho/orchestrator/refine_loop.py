@@ -145,13 +145,71 @@ def _attempt_ruleset_hashes(payload: dict[str, Any]) -> dict[str, str]:
     """Recorded ruleset hashes from one ``attempt`` payload —
     ``inputs.ruleset_hashes`` when present, else the ``proposal.files``
     list (seeded/legacy entries record only the latter)."""
-    recorded = (payload.get("inputs") or {}).get("ruleset_hashes")
+    inputs = payload.get("inputs")
+    recorded = inputs.get("ruleset_hashes") if isinstance(inputs, dict) else None
     if isinstance(recorded, dict):
         return {str(name): str(digest) for name, digest in recorded.items()}
+    proposal = payload.get("proposal")
+    files = proposal.get("files") if isinstance(proposal, dict) else None
+    if not isinstance(files, list):
+        return {}
     return {
-        f["file"]: f["sha256"]
-        for f in ((payload.get("proposal") or {}).get("files") or [])
+        str(f["file"]): str(f["sha256"])
+        for f in files
+        if isinstance(f, dict) and "file" in f and "sha256" in f
     }
+
+
+def _baseline_source_meta(
+    kind: str,
+    entry: dict[str, Any],
+    payload: dict[str, Any],
+    baseline: dict[str, str],
+) -> dict[str, Any]:
+    source: dict[str, Any] = {"kind": kind, "hash_count": len(baseline)}
+    entry_id = entry.get("entry_id") or entry.get("id") or payload.get("entry_id")
+    if entry_id:
+        source["entry_id"] = str(entry_id)
+    attempt_id = payload.get("attempt_id") or entry.get("attempt_id")
+    if attempt_id:
+        source["attempt_id"] = str(attempt_id)
+    recorded_at = (
+        entry.get("applied_at")
+        or entry.get("recorded_at")
+        or payload.get("recorded_at")
+    )
+    if recorded_at:
+        source["recorded_at"] = str(recorded_at)
+    return source
+
+
+def _baseline_entry_state(
+    entries: list[dict[str, Any]],
+) -> tuple[dict[str, str], dict[str, Any]]:
+    from batho.modules.agent_layer import APPLY_PUBLISHED_OP, ATTEMPT_OP
+
+    baseline: dict[str, str] = {}
+    source: dict[str, Any] = {"kind": "none", "hash_count": 0}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        op = entry.get("op")
+        payload = entry.get("payload")
+        if not isinstance(payload, dict):
+            payload = {}
+        if op == ATTEMPT_OP:
+            baseline = _attempt_ruleset_hashes(payload)
+            source = _baseline_source_meta("attempt", entry, payload, baseline)
+        elif op == APPLY_PUBLISHED_OP:
+            hashes = payload.get("plugin_hashes")
+            if isinstance(hashes, dict):
+                baseline = {
+                    str(name): str(digest) for name, digest in hashes.items()
+                }
+                source = _baseline_source_meta(
+                    "apply_published", entry, payload, baseline
+                )
+    return baseline, source
 
 
 def _candidate_baseline(root: Path) -> dict[str, str]:
@@ -165,22 +223,9 @@ def _candidate_baseline(root: Path) -> dict[str, str]:
     candidate, never flipped by RB-1. Journals without
     ``apply_published`` entries reduce to the last attempt's hashes —
     detection identical to the pre-task-20 behavior."""
-    from batho.modules.agent_layer import APPLY_PUBLISHED_OP, ATTEMPT_OP
     from batho.modules.agent_layer.journal import read_journal
 
-    baseline: dict[str, str] = {}
-    for entry in read_journal(root):  # append order: later entries win
-        op = entry.get("op")
-        payload = entry.get("payload") or {}
-        if op == ATTEMPT_OP:
-            baseline = _attempt_ruleset_hashes(payload)
-        elif op == APPLY_PUBLISHED_OP:
-            hashes = payload.get("plugin_hashes")
-            if isinstance(hashes, dict):
-                baseline = {
-                    str(name): str(digest) for name, digest in hashes.items()
-                }
-    return baseline
+    return _baseline_entry_state(read_journal(root))[0]
 
 
 def _diff_candidates(
@@ -205,6 +250,50 @@ def detect_pending_candidates(root: Path) -> dict[str, str]:
     no pending proposal. Exposed so tests and tooling assert the
     detection path directly instead of inferring it from full trials."""
     return _diff_candidates(_scan_plugin_hashes(root), _candidate_baseline(root))
+
+
+def _read_journal_safe(
+    root: Path,
+) -> tuple[list[dict[str, Any]], bool]:
+    from batho.modules.agent_layer import journal_path
+    from batho.modules.agent_layer.journal import read_journal_file
+
+    path = journal_path(root)
+    try:
+        if not path.is_file():
+            return [], False
+        return read_journal_file(path), True
+    except (OSError, UnicodeError, ValueError, TypeError, AttributeError):
+        return [], False
+
+
+def candidate_state(root: Path) -> dict[str, Any]:
+    """Public read-only candidate state (spec 02 ME-4): pending plugin
+    candidates and the journal baseline source behind them. Missing,
+    unreadable, empty, or corrupt journals degrade to ``kind: "none"``
+    with every current plugin file pending — never an exception, never a
+    write."""
+    from batho.modules.agent_layer import plugins_dir
+
+    root_path = Path(root)
+    current_hashes = _scan_plugin_hashes(root_path)
+    entries, journal_available = _read_journal_safe(root_path)
+    baseline_hashes, baseline_source = _baseline_entry_state(entries)
+    pending_hashes = _diff_candidates(current_hashes, baseline_hashes)
+    plugin_dir_path = plugins_dir(root_path)
+    try:
+        plugin_dir = (
+            plugin_dir_path.resolve().relative_to(root_path.resolve()).as_posix()
+        )
+    except (OSError, ValueError):
+        plugin_dir = str(plugin_dir_path)
+    return {
+        "pending_files": sorted(pending_hashes),
+        "pending_hashes": pending_hashes,
+        "plugin_dir": plugin_dir,
+        "baseline_source": baseline_source,
+        "journal_available": journal_available,
+    }
 
 
 def _latest_eval(root: Path) -> dict[str, Any] | None:

@@ -28,7 +28,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 SCHEMA_ID = "batho.community_decisions.v1"
 
@@ -605,6 +605,7 @@ class _Applier:
         source: str = "agent",
         model: str = "",
         max_card_tokens: int = 200,
+        adjacency: dict[str, dict[str, float]] | None = None,
     ):
         self.decisions = decisions
         self.rows = rows
@@ -614,7 +615,9 @@ class _Applier:
         self.model = model
         self.max_card_tokens = max_card_tokens
         self.by_id = {r.get("community_id"): r for r in rows}
-        self.adjacency = _apply_adjacency(graph)
+        self.adjacency = (
+            adjacency if adjacency is not None else _apply_adjacency(graph)
+        )
         self.errors: list[str] = []
         self.applied = 0
         self.skipped = 0
@@ -1103,6 +1106,17 @@ def _filtered_decisions(
     })
 
 
+def _stale_decisions_error(
+    decisions: CommunityDecisions, expected_hash: str
+) -> str:
+    return (
+        f"stale_decisions: based_on_label_input_hash "
+        f"{decisions.based_on_label_input_hash!r} != current bundle hash "
+        f"{expected_hash!r} — re-read the regenerated bundle in "
+        f"`.batho/review/` (see `.batho/review/review.md` §Community Review)"
+    )
+
+
 def apply_decisions(
     decisions: CommunityDecisions,
     rows: list[dict[str, Any]],
@@ -1180,12 +1194,7 @@ def apply_decisions(
         return [dict(r) for r in rows], [], stats
 
     if not decisions.is_v2() and decisions.based_on_label_input_hash != expected_hash:
-        return None, [
-            f"stale_decisions: based_on_label_input_hash "
-            f"{decisions.based_on_label_input_hash!r} != current bundle hash "
-            f"{expected_hash!r} — re-read the regenerated bundle in "
-            f"`.batho/review/` (see `.batho/review/review.md` §Community Review)"
-        ], stats
+        return None, [_stale_decisions_error(decisions, expected_hash)], stats
 
     new_rows = applier.transform()
     transform_errors = _partition_preservation_errors(rows, new_rows)
@@ -1204,6 +1213,130 @@ def apply_decisions(
             effective, new_rows, source_file=source_file, run_uuid=run_uuid
         )
     return new_rows, [], stats
+
+
+def validate_decisions_document(
+    document: str | dict[str, Any],
+    community_rows: list[dict[str, Any]],
+    *,
+    source_name: str = "<inline>",
+    graph: Any = None,
+    adjacency: dict[str, dict[str, float]] | None = None,
+) -> dict[str, Any]:
+    """Validation-only decisions check against current community rows.
+
+    Reuses the exact applier validation and v2 drift classification with no
+    writes or ``apply_decisions`` side effects. v2 stale entries are
+    skipped with warnings; v1 keeps the file-fatal global-hash gate.
+    """
+    import json as _json
+
+    result: dict[str, Any] = {
+        "valid": False,
+        "schema": None,
+        "errors": [],
+        "warnings": [],
+        "counts": {"labels": 0, "merges": 0, "splits": 0},
+        "drift_entries": [],
+        "skipped_entries": [],
+    }
+
+    doc: Any = document
+    if isinstance(document, (str, bytes, bytearray)):
+        try:
+            doc = _json.loads(document)
+        except (ValueError, TypeError) as exc:
+            result["errors"].append(f"{source_name}: invalid JSON: {exc}")
+            return result
+    if not isinstance(doc, dict):
+        result["errors"].append(
+            f"{source_name}: decisions document must be a JSON object"
+        )
+        return result
+
+    declared_schema = doc.get("schema", doc.get("schema_id"))
+    if isinstance(declared_schema, str):
+        result["schema"] = declared_schema
+    try:
+        decisions = CommunityDecisions.model_validate(doc)
+    except ValidationError as exc:
+        result["errors"].append(
+            f"{source_name}: invalid decisions schema: {exc}"
+        )
+        return result
+
+    result["schema"] = decisions.schema_id
+    result["counts"] = {
+        "labels": len(decisions.labels),
+        "merges": len(decisions.merges),
+        "splits": len(decisions.splits),
+    }
+    expected_hash = compute_bundle_hash(community_rows, graph)
+
+    effective = decisions
+    if decisions.is_v2():
+        hash_live = (
+            decisions.based_on_label_input_hash is not None
+            and decisions.based_on_label_input_hash == expected_hash
+        )
+        outcomes = _classify_entries(decisions, community_rows, hash_live)
+        stale = [o for o in outcomes if o["outcome"] == "stale"]
+        for outcome in stale:
+            kind = outcome["kind"]
+            index = outcome["index"]
+            reason = outcome.get("reason") or "stale"
+            if kind == "merge":
+                drift: dict[str, Any] = {
+                    "kind": kind,
+                    "into": decisions.merges[index].into,
+                    "reason": reason,
+                }
+            else:
+                entry: Any = (
+                    decisions.labels[index]
+                    if kind == "label"
+                    else decisions.splits[index]
+                )
+                drift = {
+                    "kind": kind,
+                    "community_id": entry.community_id,
+                    "reason": reason,
+                }
+            result["drift_entries"].append(drift)
+            result["skipped_entries"].append({
+                "kind": kind,
+                "index": index,
+                "reason": reason,
+            })
+            result["warnings"].append(
+                f"{source_name}: {kind}[{index}] skipped: {reason}"
+            )
+        live = [o for o in outcomes if o["outcome"] == "live"]
+        if not live:
+            result["valid"] = True
+            return result
+        effective = _filtered_decisions(decisions, live)
+
+    applier = _Applier(
+        effective, community_rows, graph, adjacency=adjacency
+    )
+    errors = applier.validate()
+    if errors:
+        result["errors"] = errors
+        return result
+
+    if not decisions.is_v2():
+        if applier.all_already_applied():
+            result["valid"] = True
+            return result
+        if decisions.based_on_label_input_hash != expected_hash:
+            result["errors"] = [
+                _stale_decisions_error(decisions, expected_hash)
+            ]
+            return result
+
+    result["valid"] = True
+    return result
 
 
 def journal_entries_for_decisions(

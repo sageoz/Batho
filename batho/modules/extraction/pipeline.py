@@ -235,7 +235,13 @@ def _serialize_extraction_result(
     hollow_bytes = msgpack.packb(hollow_topology)
 
     # Precompile agent and storage views for persistence
-    agent_entities = [e.to_dict(view="agent") for e in entities if e.type != EntityType.SYNTAX_GLUE]
+    agent_entities = []
+    for e in entities:
+        if e.type == EntityType.SYNTAX_GLUE:
+            continue
+        agent_dict = e.to_dict(view="agent")
+        agent_dict["content_hash"] = e.content_hash
+        agent_entities.append(agent_dict)
     storage_entities = [e.to_dict(view="storage") for e in entities]
     agent_blob = zstd_compressor.compress(msgpack.packb(_minify_graph_payload({"entities": agent_entities})))
     storage_blob = zstd_compressor.compress(msgpack.packb(_minify_graph_payload({"entities": storage_entities})))

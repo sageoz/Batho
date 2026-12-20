@@ -47,6 +47,58 @@ class FileChange:
     new_hash: str | None = None
 
 
+def _filter_legacy_hash_diffs(
+    old_entities: list[Any],
+    new_entities: list[Any],
+    node_diffs: list[Any],
+    *,
+    old_file_hash: str | None = None,
+) -> list[Any]:
+    """Drop content_hash-only diffs caused by legacy file-level agent hashes.
+
+    Older artifacts stamped every agent_views row with the file-level
+    content_hash instead of the entity's own hash. When the old rows share
+    that single file-level value and the new rows carry per-entity hashes, a
+    naive diff reports every entity as modified with only ``content_hash``
+    changed. Real tracked-field changes still pass through untouched.
+    """
+    if not node_diffs:
+        return node_diffs
+    old_hashes: set[str] = set()
+    for ent in old_entities:
+        value = (
+            ent.get("content_hash")
+            if isinstance(ent, dict)
+            else getattr(ent, "content_hash", None)
+        )
+        if value:
+            old_hashes.add(str(value))
+    if len(old_hashes) != 1:
+        return node_diffs
+    old_hash = next(iter(old_hashes))
+    if old_file_hash and old_hash != str(old_file_hash):
+        return node_diffs
+    new_hashes: set[str] = set()
+    for ent in new_entities:
+        value = (
+            ent.get("content_hash")
+            if isinstance(ent, dict)
+            else getattr(ent, "content_hash", None)
+        )
+        if value:
+            new_hashes.add(str(value))
+    if not new_hashes or new_hashes == {old_hash}:
+        return node_diffs
+    return [
+        diff for diff in node_diffs
+        if not (
+            getattr(diff, "change_kind", "") == "modified"
+            and set((getattr(diff, "changed_fields", None) or {}).keys())
+            == {"content_hash"}
+        )
+    ]
+
+
 @dataclass
 class PatchOptions:
     """Configuration for a patch run."""
@@ -936,7 +988,10 @@ def run_patch(options: PatchOptions) -> PatchResult:
                                         "start_line": e_dict.get("start_line"),
                                         "end_line": e_dict.get("end_line"),
                                         "signature": e_dict.get("signature"),
-                                        "content_hash": e.content_hash if hasattr(e, "content_hash") else e_dict.get("content_hash", ""),
+                                        "content_hash": (
+                                            getattr(e, "content_hash", None)
+                                            or e_dict.get("content_hash", "")
+                                        ),
                                         # metadata carries rule stamps (bsg.*) —
                                         # matches the precompiled-blob path.
                                         "metadata": e_dict.get("metadata"),
@@ -988,6 +1043,7 @@ def run_patch(options: PatchOptions) -> PatchResult:
                                         "signature": _ent.signature,
                                         "fqn": _ent.fqn,
                                         "is_exported": False,
+                                        "content_hash": _ent.content_hash,
                                         # bsg.* rule stamps — writer projection
                                         # bounds what persists; a bare dict
                                         # silently dropped module-entity rule hits.
@@ -1051,6 +1107,12 @@ def run_patch(options: PatchOptions) -> PatchResult:
                                 old_entities = db.get_agent_entities_for_file(base_run_internal_id, file_rel) or []
                                 from batho.modules.graph.diff_engine.node_diff import diff_file_nodes
                                 node_diffs = diff_file_nodes(old_entities, agent_entities, file_rel)
+                                node_diffs = _filter_legacy_hash_diffs(
+                                    old_entities,
+                                    agent_entities,
+                                    node_diffs,
+                                    old_file_hash=getattr(change, "old_hash", None),
+                                )
                                 if node_diffs:
                                     db.record_file_changelog(run_internal_id, base_run_internal_id, node_diffs)
                                     for diff in node_diffs:
@@ -1168,7 +1230,15 @@ def run_patch(options: PatchOptions) -> PatchResult:
             file_count=file_count,
             duration_ms=elapsed_ms,
             is_patch=True,
+            counts_from_views=True,
         )
+        completed_run = db.get_run(run_uuid) or {}
+        if isinstance(completed_run.get("entity_count"), int):
+            total_entities = completed_run["entity_count"]
+        if isinstance(completed_run.get("rel_count"), int):
+            total_rels = completed_run["rel_count"]
+        if isinstance(completed_run.get("file_count"), int):
+            file_count = completed_run["file_count"]
         if ph_persist is not None:
             ph_persist.close()
 

@@ -140,6 +140,149 @@ rules:
     )
 
 
+def test_filter_legacy_hash_diffs_drops_file_level_hash_churn():
+    from batho.modules.graph.diff_engine.node_diff import (
+        NodeDiff, diff_file_nodes,
+    )
+    from batho.orchestrator.patch import _filter_legacy_hash_diffs
+
+    old = [
+        {
+            "id": "e1", "name": "a", "type": "FUNCTION",
+            "start_line": 1, "end_line": 2, "signature": "a()",
+            "content_hash": "file-hash",
+        },
+        {
+            "id": "e2", "name": "b", "type": "FUNCTION",
+            "start_line": 3, "end_line": 4, "signature": "b()",
+            "content_hash": "file-hash",
+        },
+    ]
+    new = [
+        {**old[0], "content_hash": "entity-hash-a"},
+        {**old[1], "content_hash": "entity-hash-b"},
+    ]
+    diffs = diff_file_nodes(old, new, "x.py")
+    assert diffs and all(
+        d.change_kind == "modified" and set(d.changed_fields) == {"content_hash"}
+        for d in diffs
+    )
+    assert _filter_legacy_hash_diffs(
+        old, new, diffs, old_file_hash="file-hash"
+    ) == []
+
+    # A real tracked-field change must survive the legacy filter.
+    new_changed = [dict(new[0], signature="a(x)"), new[1]]
+    mixed_diffs = diff_file_nodes(old, new_changed, "x.py")
+    filtered = _filter_legacy_hash_diffs(
+        old, new_changed, mixed_diffs, old_file_hash="file-hash"
+    )
+    assert filtered
+    assert any(
+        "signature" in d.changed_fields for d in filtered
+        if isinstance(d, NodeDiff)
+    )
+
+    # Per-entity old hashes are trustworthy: content_hash-only diffs remain.
+    per_entity_old = [
+        {**old[0], "content_hash": "old-a"},
+        {**old[1], "content_hash": "old-b"},
+    ]
+    per_entity_new = [
+        {**new[0], "content_hash": "new-a"},
+        {**new[1], "content_hash": "new-b"},
+    ]
+    per_entity_diffs = diff_file_nodes(per_entity_old, per_entity_new, "x.py")
+    assert _filter_legacy_hash_diffs(
+        per_entity_old, per_entity_new, per_entity_diffs,
+        old_file_hash="file-hash",
+    ) == per_entity_diffs
+
+
+def test_apply_then_patch_counts_and_no_content_hash_churn(tmp_path: Path):
+    """G3/G4: apply propagates telemetry + exact counts; adding a file then
+    patching produces no plugin-fingerprint drift or content_hash-only churn."""
+    from batho.core.config.loader import reload_config
+    from batho.mcp.status import reconcile_counts
+    from batho.modules.storage.arrow_bundle.bundle import BathoBundle
+    from batho.orchestrator.plugins_apply import (
+        PluginsApplyOptions, run_plugins_apply,
+    )
+
+    _w(tmp_path, "a.py", "def fa():\n    return 1\n")
+    _w(tmp_path, "b.py", "import a\n\ndef fb():\n    return a.fa()\n")
+    # Plugin exists before build so build/apply/patch share one fingerprint.
+    _write_quarantine_plugin(tmp_path)
+    reload_config()
+    try:
+        res = run_build(BuildOptions(root=tmp_path, force_full=True))
+        assert res.success, res.warnings
+
+        db = BathoBundle(tmp_path)
+        build_run = db.get_latest_run_id()
+        build_artifacts = db.get_run_artifacts(
+            db.get_run_internal_id(build_run)
+        ) or {}
+        build_fp = (build_artifacts.get("telemetry_metrics") or {}).get(
+            "plugin_fingerprint"
+        )
+        assert build_fp
+        build_reconcile = reconcile_counts(db._reader)
+        assert build_reconcile["status"] == "ok", build_reconcile
+        assert build_reconcile["delta"] == {
+            "entities": 0, "relationships": 0, "files": 0,
+        }
+
+        first_apply = run_plugins_apply(PluginsApplyOptions(root=tmp_path))
+        assert first_apply.success, first_apply.message
+        db = BathoBundle(tmp_path)
+        apply_run = db.get_latest_run_id()
+        apply_artifacts = db.get_run_artifacts(
+            db.get_run_internal_id(apply_run)
+        ) or {}
+        assert (apply_artifacts.get("telemetry_metrics") or {}).get(
+            "plugin_fingerprint"
+        ) == build_fp
+        apply_reconcile = reconcile_counts(db._reader)
+        assert apply_reconcile["status"] == "ok", apply_reconcile
+
+        # Second apply exercises the no-change branch and preserves telemetry.
+        second_apply = run_plugins_apply(PluginsApplyOptions(root=tmp_path))
+        assert second_apply.success, second_apply.message
+        db = BathoBundle(tmp_path)
+        second_run = db.get_latest_run_id()
+        second_artifacts = db.get_run_artifacts(
+            db.get_run_internal_id(second_run)
+        ) or {}
+        assert (second_artifacts.get("telemetry_metrics") or {}).get(
+            "plugin_fingerprint"
+        ) == build_fp
+        assert reconcile_counts(db._reader)["status"] == "ok"
+
+        _w(tmp_path, "c.py", "def fc():\n    return 3\n")
+        patch_res = run_patch(PatchOptions(root=tmp_path, verbose=False))
+        assert patch_res.success, patch_res.warnings
+        assert not any("plugin_fingerprint_drift" in w for w in patch_res.warnings)
+        assert patch_res.nodes_modified == 0
+        assert patch_res.nodes_added >= 1
+
+        db = BathoBundle(tmp_path)
+        patch_reconcile = reconcile_counts(db._reader)
+        assert patch_reconcile["status"] == "ok", patch_reconcile
+        assert patch_reconcile["delta"] == {
+            "entities": 0, "relationships": 0, "files": 0,
+        }
+        patch_run = db.get_latest_run_id()
+        patch_rows = db._reader.get_file_changelog_raw(since_run_uuid=patch_run)
+        assert not any(
+            row.get("change_kind") == "modified"
+            and list(row.get("changed_fields") or []) == ["content_hash"]
+            for row in patch_rows
+        )
+    finally:
+        reload_config()
+
+
 def test_patch_community_rebuild_respects_persisted_metadata(tmp_path: Path):
     """COM-02: the patch-path rebuild used to construct entities with no
     `.metadata` — quarantine flags and domain tags persisted in agent_views

@@ -313,6 +313,29 @@ class BathoBundle:
     def get_run_internal_id(self, run_uuid: str) -> int | None:
         return self._reader.get_run_internal_id(run_uuid)
 
+    def _active_view_counts(self) -> tuple[int, int, int] | None:
+        """Count active view rows for run accounting.
+
+        Entities reconcile on unique ``entity_id`` (precompiled extraction may
+        preserve duplicate-named entity rows); relationships and files use
+        raw view row counts (``rels_views`` / ``file_tracking``).
+        """
+        try:
+            agent_table = self._reader._get_table("agent_views")
+            raw_entities = int(agent_table.num_rows)
+            if raw_entities and "entity_id" in agent_table.schema.names:
+                entity_count = int(
+                    pc.count_distinct(agent_table.column("entity_id")).as_py() or 0
+                )
+            else:
+                entity_count = raw_entities
+            rel_count = int(self._reader._get_table("rels_views").num_rows)
+            file_count = int(self._reader._get_table("file_tracking").num_rows)
+            return entity_count, rel_count, file_count
+        except Exception as exc:
+            LOGGER.warning("active_view_counts_failed", error=str(exc))
+            return None
+
     def complete_run(
         self,
         run_uuid: str,
@@ -322,6 +345,7 @@ class BathoBundle:
         file_count: int = 0,
         duration_ms: int | None = None,
         is_patch: bool = False,
+        counts_from_views: bool = False,
     ) -> None:
         now = datetime.now(timezone.utc).isoformat()
         with self._lock:
@@ -378,6 +402,17 @@ class BathoBundle:
                 self._manager.commit_patch(streams, run_uuid)
                 for name in streams:
                     self._reader.invalidate(name)
+
+            if counts_from_views:
+                active_counts = self._active_view_counts()
+                if active_counts is not None:
+                    view_entities, view_rels, view_files = active_counts
+                    for row in self._run_rows:
+                        if row.get("run_uuid") == run_uuid:
+                            row["entity_count"] = view_entities
+                            row["rel_count"] = view_rels
+                            row["file_count"] = view_files
+                            break
 
             self._flush_runs(run_uuid)
             self._flush_changelog(run_uuid)

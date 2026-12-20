@@ -40,11 +40,46 @@ def run_load(options: LoadOptions) -> LoadResult:
 
     artifact_path = options.artifact_path.resolve()
     if not artifact_path.exists():
-        return LoadResult(success=False, message=f"Artifact file not found: {artifact_path}")
+        return LoadResult(success=False, message=f"Artifact path not found: {artifact_path}")
 
     set_active_root(root)
     bundle_dir = resolve_bundle_dir(root)
     meta_path = bundle_dir / "meta.json"
+
+    # G2: accept an unpacked artifact directory as well as a transport ZIP.
+    # Supported directory shapes: the artifact dir itself (contains meta.json),
+    # a repo `.batho` dir (contains artifact/meta.json), or a repo root.
+    source_dir: Path | None = None
+    if artifact_path.is_dir():
+        for candidate in (
+            artifact_path,
+            artifact_path / ".batho" / "artifact",
+            artifact_path / "artifact",
+        ):
+            if (candidate / "meta.json").is_file():
+                source_dir = candidate.resolve()
+                break
+        if source_dir is None:
+            return LoadResult(
+                success=False,
+                message=(
+                    f"Artifact directory has no meta.json (checked {artifact_path}, "
+                    f"{artifact_path / '.batho' / 'artifact'}, and {artifact_path / 'artifact'})"
+                ),
+            )
+        # Loading the already-active directory onto itself is a no-op.
+        if source_dir == bundle_dir.resolve() and meta_path.is_file():
+            try:
+                import json as _json
+                existing = _json.loads(meta_path.read_text(encoding="utf-8"))
+            except Exception:
+                existing = {}
+            return LoadResult(
+                success=True,
+                message="Artifact directory is already the active bundle",
+                generation=int(existing.get("generation", 0) or 0),
+                tables_loaded=len(existing.get("active_files", {}) or {}),
+            )
 
     if meta_path.exists() and not options.force:
         return LoadResult(
@@ -65,10 +100,28 @@ def run_load(options: LoadOptions) -> LoadResult:
     bsg_current_dir = root / ".batho" / "bsg" / "current"
 
     try:
-        manifest = manager.unpack_artifact(
-            artifact_path,
-            bsg_target_dir=bsg_current_dir if options.rebuild_bsg else None,
-        )
+        if source_dir is not None:
+            import json as _json
+            import shutil
+            from batho.modules.storage.arrow_bundle.schemas import BUNDLE_SCHEMA_VERSION
+
+            manifest = _json.loads((source_dir / "meta.json").read_text(encoding="utf-8"))
+            schema_ver = manifest.get("schema_version", "")
+            if schema_ver != BUNDLE_SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"Bundle schema mismatch: found {schema_ver!r}, expected "
+                    f"{BUNDLE_SCHEMA_VERSION!r}. Rebuild with: batho build --full"
+                )
+            active = manifest.get("active_files") or {}
+            missing = [name for name in active.values() if not (source_dir / name).is_file()]
+            if missing:
+                raise RuntimeError(f"Artifact directory is incomplete; missing files: {missing[:5]}")
+            shutil.copytree(source_dir, bundle_dir, dirs_exist_ok=True)
+        else:
+            manifest = manager.unpack_artifact(
+                artifact_path,
+                bsg_target_dir=bsg_current_dir if options.rebuild_bsg else None,
+            )
     except Exception as exc:
         LOGGER.error("load_unpack_failed", error=str(exc))
         return LoadResult(success=False, message=str(exc))

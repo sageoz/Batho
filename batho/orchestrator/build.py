@@ -812,9 +812,14 @@ def run_build(options: BuildOptions) -> BuildResult:
                         _rel = _fp[len(root_str) + 1:] if _fp.startswith(root_str) else _fp
                         if _rel in legacy_files:
                             continue
+                        _synth_file_hash = precompiled_blobs.get(_rel, "")
+                        if not _synth_file_hash:
+                            _synth_full = root / _rel
+                            if _synth_full.is_file():
+                                _synth_file_hash = compute_file_hash(_synth_full) or ""
                         synth_items.append({
                             "file_path": _rel,
-                            "content_hash": "",
+                            "content_hash": _synth_file_hash,
                             "agent_view_data": {"entities": [{
                                 "id": _ent.id,
                                 "name": _ent.name,
@@ -824,6 +829,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                                 "fqn": _ent.fqn,
                                 "signature": _ent.signature,
                                 "is_exported": False,
+                                "content_hash": _ent.content_hash,
                                 # Rule stamps (bsg.*) + extraction keys — the
                                 # writer projection bounds what persists; a
                                 # bare dict here silently dropped every rule
@@ -862,7 +868,9 @@ def run_build(options: BuildOptions) -> BuildResult:
                             ):
                                 continue
                             if rel in store_files:
-                                entities_by_file[rel].append(entity.to_dict())
+                                _entity_dict = entity.to_dict(view="agent")
+                                _entity_dict["content_hash"] = entity.content_hash
+                                entities_by_file[rel].append(_entity_dict)
 
                         # Collect EXTERNAL_SYMBOL entities for the synthetic
                         # __external_symbols__ file. Only "homeless" externals
@@ -1130,6 +1138,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                         rel_count=stored_rel_count,
                         file_count=bsg_file_count,
                         duration_ms=elapsed_ms,
+                        counts_from_views=True,
                     )
 
                     # --- Finalize Run Artifacts ---

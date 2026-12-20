@@ -159,8 +159,12 @@ async def test_status_adds_health_blocks_and_preserves_existing_keys(
             assert isinstance(entry["rows"], int)
 
     cr = sc["count_reconciliation"]
-    assert set(cr) == {"status", "runs_row", "views", "delta", "note"}
+    assert set(cr) == {"status", "runs_row", "views", "details", "delta", "note"}
     assert cr["status"] in {"ok", "drift", "unverifiable"}
+    assert set(cr["details"]) == {"agent_views", "rels_views", "file_tracking"}
+    assert set(cr["details"]["agent_views"]) == {
+        "rows", "unique_entities", "duplicate_rows",
+    }
     if cr["status"] != "unverifiable":
         assert set(cr["runs_row"]) == {
             "run_uuid", "entity_count", "rel_count", "file_count",
@@ -169,6 +173,12 @@ async def test_status_adds_health_blocks_and_preserves_existing_keys(
         assert set(cr["delta"]) == {"entities", "relationships", "files"}
         for value in cr["delta"].values():
             assert isinstance(value, int)
+        assert cr["details"]["agent_views"]["rows"] == cr["views"]["agent_views"]
+        assert (
+            cr["details"]["agent_views"]["unique_entities"]
+            + cr["details"]["agent_views"]["duplicate_rows"]
+            == cr["views"]["agent_views"]
+        )
     assert isinstance(cr["note"], str)
 
     cov = sc["metadata_coverage"]
@@ -181,6 +191,7 @@ async def test_status_adds_health_blocks_and_preserves_existing_keys(
     assert set(cov["gaps"]) == {
         "missing_domain", "missing_category",
         "unquarantined_noise", "pending_stubs",
+        "pending_stubs_unquarantined",
     }
     keys = [entry["key"] for entry in cov["keys"]]
     assert keys == sorted(keys)
@@ -361,10 +372,69 @@ def test_metadata_coverage_excludes_quarantined_by_default() -> None:
     assert cov["gaps"]["missing_category"] == 1
     assert cov["gaps"]["missing_domain"] == 1
     assert cov["gaps"]["pending_stubs"] == 1
+    assert cov["gaps"]["pending_stubs_unquarantined"] == 1
 
     included = metadata_coverage(reader, include_quarantined=True)
     assert included["rows_scanned"] == 3
     assert included["coverage_pct"]["bsg.category"] == 66.7
+    assert included["gaps"]["pending_stubs"] == 1
+    assert included["gaps"]["pending_stubs_unquarantined"] == 1
+
+
+def test_metadata_coverage_pending_stubs_includes_quarantined() -> None:
+    rows_meta = [
+        {"stub_resolution_state": "pending", "bsg.quarantined": True},
+        {"stub_resolution_state": "pending"},
+        {"stub_resolution_state": "resolved"},
+    ]
+    table = pa.table({
+        "entity_id": ["unresolved:a", "unresolved:b", "unresolved:c"],
+        "entity_type": ["EXTERNAL_SYMBOL", "EXTERNAL_SYMBOL", "EXTERNAL_SYMBOL"],
+        "file_id": [1, 1, 1],
+        "metadata_json": [json.dumps(m) for m in rows_meta],
+    })
+    reader = _FakeReader({"agent_views": table})
+    cov = metadata_coverage(reader)
+    # Pending stubs count every pending stub row (matches graph_overview
+    # stub_states.pending); quarantine only filters the actionable subset.
+    assert cov["gaps"]["pending_stubs"] == 2
+    assert cov["gaps"]["pending_stubs_unquarantined"] == 1
+    assert cov["rows_scanned"] == 2
+
+    included = metadata_coverage(reader, include_quarantined=True)
+    assert included["gaps"]["pending_stubs"] == 2
+    assert included["gaps"]["pending_stubs_unquarantined"] == 1
+    assert included["rows_scanned"] == 3
+
+
+def test_reconcile_counts_uses_unique_entity_ids() -> None:
+    agent = pa.table({"entity_id": ["e1", "e1", "e2", "e3"]})
+    reader = _FakeReader({
+        "runs": _runs_table(entity_count=3, rel_count=2, file_count=1),
+        "agent_views": agent,
+        "rels_views": _views_tables()["rels_views"],
+        "file_tracking": _views_tables()["file_tracking"],
+    })
+    result = reconcile_counts(reader)
+    assert result["status"] == "ok"
+    assert result["views"]["agent_views"] == 4
+    assert result["details"]["agent_views"] == {
+        "rows": 4,
+        "unique_entities": 3,
+        "duplicate_rows": 1,
+    }
+    assert result["delta"] == {"entities": 0, "relationships": 0, "files": 0}
+
+    drifted_reader = _FakeReader({
+        "runs": _runs_table(entity_count=2, rel_count=2, file_count=1),
+        "agent_views": agent,
+        "rels_views": _views_tables()["rels_views"],
+        "file_tracking": _views_tables()["file_tracking"],
+    })
+    drifted = reconcile_counts(drifted_reader)
+    assert drifted["status"] == "drift"
+    assert drifted["delta"]["entities"] == 1
+    assert drifted["details"]["agent_views"]["duplicate_rows"] == 1
 
 
 @pytest.mark.asyncio
@@ -492,6 +562,7 @@ async def test_legacy_artifact_degrades_additive_blocks(
     assert set(cov["gaps"]) == {
         "missing_domain", "missing_category",
         "unquarantined_noise", "pending_stubs",
+        "pending_stubs_unquarantined",
     }
 
 

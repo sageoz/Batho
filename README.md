@@ -140,7 +140,7 @@ AI coding agents are powerful, but they burn tokens reading files and hallucinat
 |---|---|
 | [**Batho CLI**](#batho-cli) | Command-line interface for building, patching, exporting, and querying the code graph |
 | [**Batho Structured Graph (BSG)**](#batho-structured-graph-bsg) | Tree-sitter-parsed semantic graph capturing functions, classes, modules, and their relationships — calls, imports, inheritance, and overrides |
-| [**MCP Server**](#mcp-server) | Exposes 29 tools today (25 enabled by default; 4 admin tools disabled; 27/23 with sessions disabled) for structural queries (`get_entity`, `trace_path`, `search_entities`, and more) with built-in file watcher for incremental patching |
+| [**MCP Server**](#mcp-server) | Exposes 29 default-profile tools (25 enabled by default; 4 admin tools disabled; 27/23 with sessions disabled) plus 13 merged read-only tools via profiles (harness 18 / harness-apply 20 / all 42 canonical) for structural queries (`get_entity`, `trace_path`, `search_entities`, and more) with built-in file watcher for incremental patching |
 | [**Batho Skill Pack**](#batho-skill-pack) | 6 pre-configured skills for AI coding agents — one-command install across 22 agents, full spec→implement→review lifecycle |
 | [**Language Support**](#language-support) | 34 languages & config formats — 27 tree-sitter grammars (Python, TypeScript, Rust, Go, Java, C/C++, and more) + 7 native parsers |
 | [**51 Built-in Analysis Plugins**](#51-built-in-analysis-plugins) | 38 auto-loaded core plugins + 13 config-gated external plugins (9 security/quality/optimization interceptors) — with custom rule support |
@@ -268,12 +268,12 @@ Learn more: **[Whitepaper](https://batho.sageoz.org/docs/whitepaper)**
 
 ### MCP Server
 
-Exposes the code graph to AI agents over the Model Context Protocol — retrieval instead of grep. The server reads pre-built `.batho` Arrow IPC artifacts and serves 29 tools today (25 exposed by default; 4 admin tools disabled; 27 tools / 23 exposed when `mcp.sessions.enabled=false`), 7 workflow prompts, and 3 resources over stdio transport.
+Exposes the code graph to AI agents over the Model Context Protocol — retrieval instead of grep. The server reads pre-built `.batho` Arrow IPC artifacts and serves 29 default-profile tools (25 exposed by default; 4 admin tools disabled; 27 tools / 23 exposed when `mcp.sessions.enabled=false`) and 13 merged read-only tools opt-in via profiles (harness 18, harness-apply 20, all 42 canonical), 7 workflow prompts, and 3 resources over stdio transport.
 
 | Field | Detail |
 |---|---|
 | Transport | stdio (MCP standard) |
-| Tools | **29 today** — 25 enabled by default, 4 admin tools disabled (27/23 with sessions disabled; see `batho://schema` for the live list) |
+| Tools | **29 default profile** (25 enabled by default, 4 admin disabled; 27/23 with sessions disabled) · **42 canonical** with 13 merged tools via `harness` (18) / `harness-apply` (20) / `all` (42) profiles; see `batho://schema` and `batho mcp --profile all --list-tools` |
 | Prompts | 7 workflow prompts with explicit tool routing |
 | Resources | 3 (`batho://schema`, `batho://repos`, `batho://session`) |
 | Sessions | Durable SQLite sessions; `batho_session` / `batho_session_status`; auto-resume on stdio; zero-argument resolution explicit > session > sticky > sole artifact > most recent > root |
@@ -286,7 +286,7 @@ Exposes the code graph to AI agents over the Model Context Protocol — retrieva
 
 | Tier | Count | Default | Learn more |
 |---|---|---|---|
-| **Read-only** | 17 | Always enabled | [MCP Tools](#mcp-tools) |
+| **Read-only** | 17 (default profile; +13 merged read-only under `harness`/`harness-apply`/`all`) | Always enabled | [MCP Tools](#mcp-tools) |
 | **Mutating (non-admin)** | 8 | Enabled (registry, refinement loop, sessions, agent self-recovery) | [MCP Tools](#mcp-tools) |
 | **Administrative** | 4 | **Disabled** — run in terminal | [Enabling Tier 3](#enabling-tier-3-tools) |
 
@@ -296,9 +296,9 @@ Admin tools are disabled by default because a full rebuild blocks the conversati
 
 ### MCP Tools
 
-Batho exposes **29 MCP tools today** organized into three tiers. By default, **25 tools** are available to your AI agent — the 4 administrative tools are disabled to keep the agent's tool surface focused on retrieval and diagnostics (matching the Sourcegraph/Cursor/CodeGraph pattern where indexing is a background process and the agent is a pure consumer). Setting `mcp.sessions.enabled=false` removes the two session tools and restores the legacy 27-tool surface (23 exposed). The authoritative live list is served at `batho://schema`.
+Batho exposes **29 MCP tools in the `default` profile** (27 legacy + 2 session) organized into tiers; by default **25** are exposed (the 4 administrative tools are disabled). Tool profiles add **13 merged read-only tools** (`batho_overview`, `batho_query`, `batho_entity`, `batho_file`, `batho_impact`, `batho_context`, `batho_metadata`, `batho_changes`, `batho_communities`, `batho_refine_plan`, `batho_verify`, `batho_capabilities`, `batho_refine_validate`): **`harness` = 18**, **`harness-apply` = 20**, **`all` = 42 canonical tools**. Setting `mcp.sessions.enabled=false` removes the two session tools and restores the legacy 27-tool default surface (23 exposed). The authoritative live list is served at `batho://schema` and `batho mcp --profile <p> --list-tools --json`.
 
-#### All 29 tools
+#### All 29 default-profile tools (13 additional merged tools exist under `harness` / `harness-apply` / `all` profiles)
 
 | Tool | Tier | Toolset | Default | Purpose |
 |---|---|---|---|---|
@@ -383,8 +383,9 @@ Three ways to opt in — pick whichever fits your workflow:
 ```yaml
 mcp:
   enabled: true
+  profile: default # default (29) | harness (18) | harness-apply (20) | all (42)
   tools:
-    disabled: [] # empty list = all 29 tools enabled
+    disabled: [] # empty list = all 29 default-profile tools enabled (all=42 includes merged tools)
     # Or enable specific tools only:
     # disabled: [batho_build, batho_load]  # keeps export + gc enabled
     enabled: null # optional allowlist (overrides disabled if set)
@@ -741,7 +742,7 @@ mcp:
     busy_timeout_ms: 5000
 ```
 
-- `disabled`: blocklist of tool names to hide. Set to `[]` to expose all 29 tools.
+- `disabled`: blocklist of tool names to hide. Set to `[]` to expose all 29 default-profile tools (profile `all` adds the 13 merged tools → 42).
 - `enabled`: optional allowlist. If set, only these tools are registered and `disabled` is ignored.
 - `limits`: response/filter caps (`max_response_bytes`, `max_metadata_value_chars`, `max_source_chars`, `max_filter_list`); see `batho.yaml.example`.
 - `sessions`: durable SQLite session store and lifecycle (`enabled`, `store_path`, TTLs, retention, per-principal quota, context/label caps, `auto_resume`, `track_stats`, `busy_timeout_ms`). `enabled=false` unregisters the session tools → 27 tools / 23 exposed. `store_path=null` uses `~/.batho/mcp-sessions.db`; relative paths must stay inside `.batho/agent/`. Env overrides: `BATHO_MCP_SESSIONS_ENABLED`, `BATHO_MCP_SESSIONS_STORE`, `BATHO_MCP_SESSIONS_AUTO_RESUME`.

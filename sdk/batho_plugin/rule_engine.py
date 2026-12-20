@@ -19,6 +19,7 @@ pipeline backed by JSON Schema validation and a local Green Cache.
 
 from __future__ import annotations
 
+import copy
 import fnmatch
 import hashlib
 import json
@@ -4768,6 +4769,153 @@ def apply_rule_plugins(
     return summary
 
 
+def validate_plugin_content(
+    content: str | dict[str, Any],
+    *,
+    source_name: str = "<inline>",
+    strict: bool = False,
+) -> dict[str, Any]:
+    """Validate inline plugin YAML text or a parsed dict against the BSG schema.
+
+    Performs the same normalization, schema validation, rule compilation,
+    structural checks, conflict detection, and strict-warning promotion as
+    :func:`validate_plugin_file` without touching the filesystem.
+    """
+
+    result: dict[str, Any] = {
+        "valid": False,
+        "plugin_file": source_name,
+        "schema_version": None,
+        "rule_count": 0,
+        "warnings": [],
+        "errors": [],
+        "conflict_warnings": [],
+        "depends_on": [],
+    }
+
+    try:
+        if isinstance(content, str):
+            source_text = content
+            raw_data = yaml.safe_load(source_text)
+        elif isinstance(content, dict):
+            source_text = ""
+            raw_data = copy.deepcopy(content)
+        else:
+            raise ValueError("Plugin content must be YAML text or a mapping")
+
+        plugin_stem = Path(source_name).stem or source_name
+        plugin_doc = _normalize_plugin_document(raw_data, plugin_stem, plugin_stem)
+
+        schema_version = str(plugin_doc.get("schema_version", _SCHEMA_VERSION))
+        result["schema_version"] = schema_version
+        result["depends_on"] = list(plugin_doc.get("depends_on", []) or [])
+
+        _validate_plugin_document(
+            plugin_doc,
+            source_name,
+            source_text,
+            schema_version=schema_version,
+        )
+
+        rules = plugin_doc.get("rules", [])
+        result["rule_count"] = len(rules) if isinstance(rules, list) else 0
+
+        if not plugin_doc.get("enabled", True):
+            result["warnings"].append("Plugin is marked as disabled")
+
+        compiled_rules: list[RuleDefinition] = []
+        seen_rule_ids: dict[str, int] = {}
+        plugin_bidirectional = bool(plugin_doc.get("bidirectional", False))
+        for idx, raw_rule in enumerate(rules if isinstance(rules, list) else []):
+            try:
+                compiled = _rule_from_plugin_rule(
+                    plugin_stem,
+                    raw_rule,
+                    schema_version=schema_version,
+                    plugin_bidirectional=plugin_bidirectional,
+                )
+                compiled_rules.append(compiled)
+                if compiled.rule_id in seen_rule_ids:
+                    result["warnings"].append(
+                        f"duplicate rule_id '{compiled.rule_id}' "
+                        f"at indexes {seen_rule_ids[compiled.rule_id]} and {idx}"
+                    )
+                else:
+                    seen_rule_ids[compiled.rule_id] = idx
+            except _CaptureReferenceError as exc:
+                result["errors"].append(f"Rule {idx}: {exc}")
+            except Exception as exc:
+                result["warnings"].append(f"Rule {idx}: {exc}")
+
+        for compiled in compiled_rules:
+            for rgx in compiled.match.regex_patterns:
+                try:
+                    re.compile(
+                        rgx.pattern,
+                        re.IGNORECASE if rgx.case_insensitive else 0,
+                    )
+                except re.error as exc:
+                    result["warnings"].append(
+                        f"rule '{compiled.name}' has invalid regex '{rgx.pattern}': {exc}"
+                    )
+
+            m = compiled.match
+            if not (
+                m.entity_types
+                or m.name_patterns
+                or m.file_patterns
+                or m.content_patterns
+                or m.regex_patterns
+                or m.usn_tags_any
+                or m.metadata_conditions
+                or m.ast_edges_any
+                or m.ast_edges_all
+                or m.gap_entity_types
+                or m.has_raw_content is not None
+                or m.has_coverage_gap is not None
+                or m.byte_range_start is not None
+                or m.byte_range_end is not None
+                or m.content_hash_pattern is not None
+                or compiled.actions.derive_scope_tier
+                or compiled.actions.derive_service_tag
+            ):
+                result["warnings"].append(
+                    f"rule '{compiled.name}' has no matchers and no derive actions; "
+                    "it will match every entity"
+                )
+
+        conflict_warnings = _detect_rule_conflicts(compiled_rules)
+        result["conflict_warnings"] = conflict_warnings
+
+        if strict and (result["warnings"] or conflict_warnings):
+            for warning in result["warnings"]:
+                result["errors"].append(warning)
+            for conflict in conflict_warnings:
+                result["errors"].append(
+                    f"rule conflict: {conflict['rule_a']} <-> {conflict['rule_b']}: "
+                    f"{conflict['overlap']}"
+                )
+            result["valid"] = not result["errors"]
+        else:
+            result["valid"] = not result["errors"]
+
+    except yaml.YAMLError as exc:
+        line_hint = None
+        mark = getattr(exc, "problem_mark", None)
+        if mark is not None:
+            line_hint = int(mark.line) + 1
+        if line_hint is not None:
+            result["errors"].append(f"YAML parse error at line {line_hint}: {exc}")
+        else:
+            result["errors"].append(f"YAML parse error: {exc}")
+    except ValueError as exc:
+        result["errors"].append(str(exc))
+    except Exception as exc:
+        result["errors"].append(f"Validation failed: {exc}")
+
+    return result
+
+
 def validate_plugin_file(
     plugin_path: Path,
     strict: bool = False,
@@ -4806,124 +4954,20 @@ def validate_plugin_file(
         return result
 
     try:
-        raw_data, source_text = _read_yaml_with_text(plugin_path)
-        plugin_doc = _normalize_plugin_document(
-            raw_data, plugin_path.stem, plugin_path.stem
-        )
-
-        schema_version = str(plugin_doc.get("schema_version", _SCHEMA_VERSION))
-        result["schema_version"] = schema_version
-        result["depends_on"] = list(plugin_doc.get("depends_on", []) or [])
-
-        # Validate against schema
-        _validate_plugin_document(
-            plugin_doc,
-            plugin_path.as_posix(),
-            source_text,
-            schema_version=schema_version,
-        )
-
-        # Count rules
-        rules = plugin_doc.get("rules", [])
-        result["rule_count"] = len(rules) if isinstance(rules, list) else 0
-
-        if not plugin_doc.get("enabled", True):
-            result["warnings"].append("Plugin is marked as disabled")
-
-        compiled_rules: list[RuleDefinition] = []
-        seen_rule_ids: dict[str, int] = {}
-        plugin_bidirectional = bool(plugin_doc.get("bidirectional", False))
-        for idx, raw_rule in enumerate(rules if isinstance(rules, list) else []):
-            try:
-                compiled = _rule_from_plugin_rule(
-                    plugin_path.stem,
-                    raw_rule,
-                    schema_version=schema_version,
-                    plugin_bidirectional=plugin_bidirectional,
-                )
-                compiled_rules.append(compiled)
-                if compiled.rule_id in seen_rule_ids:
-                    result["warnings"].append(
-                        f"duplicate rule_id '{compiled.rule_id}' "
-                        f"at indexes {seen_rule_ids[compiled.rule_id]} and {idx}"
-                    )
-                else:
-                    seen_rule_ids[compiled.rule_id] = idx
-            except _CaptureReferenceError as exc:
-                # T36: capture-reference violations are validation errors
-                # (fail-fast at the plugin boundary), not structural warnings.
-                result["errors"].append(f"Rule {idx}: {exc}")
-            except Exception as exc:
-                result["warnings"].append(f"Rule {idx}: {exc}")
-
-        # Structural checks: regex compilation, empty matchers
-        for compiled in compiled_rules:
-            for rgx in compiled.match.regex_patterns:
-                try:
-                    re.compile(
-                        rgx.pattern,
-                        re.IGNORECASE if rgx.case_insensitive else 0,
-                    )
-                except re.error as exc:
-                    result["warnings"].append(
-                        f"rule '{compiled.name}' has invalid regex '{rgx.pattern}': {exc}"
-                    )
-
-            m = compiled.match
-            if not (
-                m.entity_types
-                or m.name_patterns
-                or m.file_patterns
-                or m.content_patterns
-                or m.regex_patterns
-                or m.usn_tags_any
-                or m.metadata_conditions
-                or m.ast_edges_any
-                or m.ast_edges_all
-                or m.gap_entity_types
-                or m.has_raw_content is not None
-                or m.has_coverage_gap is not None
-                or m.byte_range_start is not None
-                or m.byte_range_end is not None
-                or m.content_hash_pattern is not None
-                or compiled.actions.derive_scope_tier
-                or compiled.actions.derive_service_tag
-            ):
-                result["warnings"].append(
-                    f"rule '{compiled.name}' has no matchers and no derive actions; "
-                    "it will match every entity"
-                )
-
-        # Intra-plugin conflict scan
-        conflict_warnings = _detect_rule_conflicts(compiled_rules)
-        result["conflict_warnings"] = conflict_warnings
-
-        if strict and (result["warnings"] or conflict_warnings):
-            for warning in result["warnings"]:
-                result["errors"].append(warning)
-            for conflict in conflict_warnings:
-                result["errors"].append(
-                    f"rule conflict: {conflict['rule_a']} <-> {conflict['rule_b']}: "
-                    f"{conflict['overlap']}"
-                )
-            result["valid"] = not result["errors"]
-        else:
-            result["valid"] = not result["errors"]
-
-    except yaml.YAMLError as exc:
-        line_hint = None
-        mark = getattr(exc, "problem_mark", None)
-        if mark is not None:
-            line_hint = int(mark.line) + 1
-        if line_hint is not None:
-            result["errors"].append(f"YAML parse error at line {line_hint}: {exc}")
-        else:
-            result["errors"].append(f"YAML parse error: {exc}")
+        source_text = plugin_path.read_text(encoding="utf-8")
     except ValueError as exc:
         result["errors"].append(str(exc))
+        return result
     except Exception as exc:
         result["errors"].append(f"Validation failed: {exc}")
+        return result
 
+    result = validate_plugin_content(
+        source_text,
+        source_name=plugin_path.as_posix(),
+        strict=strict,
+    )
+    result["plugin_file"] = str(plugin_path)
     return result
 
 

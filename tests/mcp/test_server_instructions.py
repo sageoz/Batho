@@ -49,8 +49,8 @@ def test_instructions_document_spec01_optional_parameters():
         "count_reconciliation",
         "active_tables",
         "metadata_coverage",
-        "29 tools today",
-        "25 exposed by default",
+        "Default profile: 29 registered tools",
+        "25 exposed",
         "batho://schema",
         "batho://session",
     ):

@@ -46,8 +46,8 @@ cites graph entities). Pack missing → ask the user to run `batho install`.
   session; action="end" closes it.
 - Global set_default_repo remains the persistent machine-wide default.
 - Read batho://session for the current read-only session snapshot.
-- mcp.sessions.enabled=false removes session tools and restores the legacy
-  27-tool surface (23 exposed by default).
+- mcp.sessions.enabled=false removes the 2 session tools and restores the
+  legacy 27-tool default surface (23 exposed by default).
 
 ## Optional parameters
 - include_metadata=true adds node metadata (bsg.* keys); metadata_keys filters.
@@ -84,12 +84,18 @@ trace_dependency, review_changes, impact_analysis, architecture_overview.
 - No patch runs → run `batho patch --root <path>` first.
 
 ## Tool availability
-29 tools today (25 exposed by default; 4 admin disabled; with sessions
-disabled: 27 tools / 23 exposed). Tier-3 admin tools (batho_build,
-batho_export, batho_load, batho_gc) are absent by default — enable via
-batho.yaml (mcp.tools/mcp.toolsets) or `batho mcp --enable-tool`. Indexing is
-background/CLI; the agent is a pure consumer. See `batho://schema` for the
-authoritative tool list and `batho://session` for current session state.
+Default profile: 29 registered tools (25 exposed; 4 admin disabled; with
+sessions disabled: 27 tools / 23 exposed). Tool profiles add 13 merged
+read-only tools: `harness` 18, `harness-apply` 20, `all` 42 canonical tools
+(`batho mcp --profile ...` / `mcp.profile`). Merged tools: batho_overview,
+batho_query, batho_entity, batho_file, batho_impact, batho_context,
+batho_metadata, batho_changes, batho_communities, batho_refine_plan,
+batho_verify, batho_capabilities, batho_refine_validate. Tier-3 admin tools
+(batho_build, batho_export, batho_load, batho_gc) are absent by default —
+enable via batho.yaml (mcp.tools/mcp.toolsets) or `batho mcp --enable-tool`.
+Indexing is background/CLI; the agent is a pure consumer. See
+`batho://schema` for the authoritative tool list and `batho://session` for
+current session state.
 
 ## Tips
 - response_format: "summary" for orientation, "concise" for queries,

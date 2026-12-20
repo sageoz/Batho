@@ -56,6 +56,7 @@
       "title_changed": true
     },
     "batho_load": {
+      "description_changed": true,
       "output_schema_changed": true,
       "title_changed": true
     },

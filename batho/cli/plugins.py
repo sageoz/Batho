@@ -324,22 +324,10 @@ def _plugin_files_in_dir(directory: Path) -> list[Path]:
 
 
 def _validate_schema(path: Path) -> tuple[dict, bool]:
-    """Stage 1: strict schema validation for one plugin file.
+    """Stage 1: strict schema validation for one plugin file (delegates)."""
+    from batho.modules.enrich.plugin_validation import validate_plugin_schema
 
-    Returns ``(result, gate_eligible)``. Gate eligibility is lenient
-    validity, not strict validity — warnings (e.g. intra-plugin overlap
-    hints) shouldn't block fixture testing; the gate's own checks decide
-    acceptance. Re-validate non-strictly only when strict already failed.
-    """
-    from batho_plugin.rule_engine import validate_plugin_file
-
-    result = validate_plugin_file(path, strict=True)
-    lenient = (
-        result
-        if result.get("valid")
-        else validate_plugin_file(path, strict=False)
-    )
-    return result, bool(lenient.get("valid"))
+    return validate_plugin_schema(path)
 
 
 def _run_fixture_gates(
@@ -347,63 +335,19 @@ def _run_fixture_gates(
     root: Path,
     sample_size: int,
     selectivity_pct: float,
+    *,
+    write_cache: bool = False,
 ) -> None:
-    """Stage 2: run the fixture gate for each gate-eligible result.
+    """Stage 2: run the fixture gate for each gate-eligible result (delegates)."""
+    from batho.modules.enrich.plugin_validation import run_fixture_gates
 
-    The entity sample and builtin rule set are built once and shared across
-    files — loading the artifact is the expensive step. Loader failures and
-    per-file gate exceptions become gate errors instead of crashing the CLI.
-    """
-    from batho.modules.enrich import fixture_gate
-    from batho.modules.enrich.fixture_gate import (
-        load_gate_builtins,
-        load_gate_sample_graph,
+    run_fixture_gates(
+        pending,
+        root,
+        sample_size,
+        selectivity_pct,
+        write_cache=write_cache,
     )
-
-    try:
-        sample_graph, load_err = load_gate_sample_graph(root, sample_size)
-    except Exception as exc:
-        sample_graph, load_err = None, f"artifact load failed: {exc}"
-    gate_builtins = load_gate_builtins(root) if load_err is None else None
-
-    # ENR-06: compile every candidate's rules once so each file's gate also
-    # checks conflicts against sibling candidates — not just builtins/self.
-    sibling_rules: dict[Path, list] = {}
-    if len(pending) > 1 and load_err is None:
-        from batho.modules.enrich.fixture_gate import _candidate_rules_config
-        from batho_plugin.rule_engine import load_effective_rules
-
-        for path, _result in pending:
-            try:
-                cand_rules, _ = load_effective_rules(
-                    _candidate_rules_config(path), root
-                )
-                sibling_rules[path] = cand_rules
-            except Exception:
-                sibling_rules[path] = []
-
-    for path, result in pending:
-        if load_err is not None:
-            result["gate"] = {"passed": False, "errors": [load_err]}
-            continue
-        try:
-            others = [
-                r for p, rs in sibling_rules.items() if p != path for r in rs
-            ]
-            result["gate"] = fixture_gate(
-                path,
-                root,
-                sample_size=sample_size,
-                selectivity_pct=selectivity_pct,
-                sample_graph=sample_graph,
-                builtin_rules=gate_builtins,
-                extra_candidate_rules=others,
-            )
-        except Exception as exc:
-            result["gate"] = {
-                "passed": False,
-                "errors": [f"fixture gate error: {exc}"],
-            }
 
 
 def _print_validate_result(result: dict) -> None:
@@ -423,12 +367,9 @@ def _print_validate_result(result: dict) -> None:
 
 
 def _validate_result_ok(result: dict) -> bool:
-    if not result.get("valid"):
-        return False
-    gate = result.get("gate")
-    if gate is not None and not gate.get("passed"):
-        return False
-    return True
+    from batho.modules.enrich.plugin_validation import validate_result_ok
+
+    return validate_result_ok(result)
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
@@ -468,21 +409,14 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     sample_size = getattr(args, "entities_sample", 2000)
     selectivity = getattr(args, "selectivity", 10.0)
 
-    # Stage 1 — strict schema validation for every file up front.
-    # (`strict=True` already promotes warnings/conflicts to errors, so there
-    # is no separate warnings-tolerant mode to gate behind a flag.)
-    results: list[dict] = []
-    pending_gate: list[tuple[Path, dict]] = []
-    for target in targets:
-        result, gate_eligible = _validate_schema(target)
-        results.append(result)
-        if gate_eligible:
-            pending_gate.append((target, result))
+    from batho.modules.enrich.plugin_validation import validate_plugin_paths
 
-    # Stage 2 — fixture gate, sharing one entity sample + builtin rule set.
-    if pending_gate:
-        _run_fixture_gates(pending_gate, root, sample_size, selectivity)
-
+    results = validate_plugin_paths(
+        targets,
+        root,
+        selectivity_pct=selectivity,
+        sample_size=sample_size,
+    )
     all_ok = all(_validate_result_ok(r) for r in results)
 
     if getattr(args, "json", False):

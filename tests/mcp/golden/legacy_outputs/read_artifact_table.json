@@ -33,61 +33,17 @@
     },
     "rows": [
       {
-        "content_hash": "",
-        "end_line": 1,
-        "entity_id": "batho local project 0.0.0 main/",
-        "entity_type": "MODULE",
-        "file_id": "main.py",
-        "fqn": "main",
-        "is_exported": false,
-        "metadata_json": {
-          "bsg.category": "SOURCE",
-          "bsg.rules": [
-            "Source Code Files by Extension",
-            "Test Bidirectional Gap Coverage",
-            "Test Bidirectional Integrity",
-            "Test Bidirectional Reconstruction",
-            "bsg-derive-scope-tier"
-          ],
-          "bsg.scope_tier": "GLOBAL"
-        },
-        "name": "main",
-        "signature": "main",
-        "start_line": 1
-      },
-      {
-        "content_hash": "",
-        "end_line": 1,
-        "entity_id": "batho local project 0.0.0 models/",
-        "entity_type": "MODULE",
-        "file_id": "models.py",
-        "fqn": "models",
-        "is_exported": false,
-        "metadata_json": {
-          "bsg.category": "SOURCE",
-          "bsg.rules": [
-            "Source Code Files by Extension",
-            "Test Bidirectional Gap Coverage",
-            "Test Bidirectional Integrity",
-            "Test Bidirectional Reconstruction",
-            "bsg-derive-scope-tier"
-          ],
-          "bsg.scope_tier": "GLOBAL"
-        },
-        "name": "models",
-        "signature": "models",
-        "start_line": 1
-      },
-      {
-        "content_hash": "",
-        "end_line": 1,
-        "entity_id": "batho local project 0.0.0 utils/",
-        "entity_type": "MODULE",
+        "content_hash": "41e1f97b1274a932f9f3fb6b1326d8f66dc5a377393d3168b72fd4ce21a5f5df",
+        "end_line": 6,
+        "entity_id": "batho local project 0.0.0 utils/format_output_[40a372]().",
+        "entity_type": "FUNCTION",
         "file_id": "utils.py",
-        "fqn": "utils",
+        "fqn": null,
         "is_exported": false,
         "metadata_json": {
           "bsg.category": "SOURCE",
+          "bsg.index_id": "<RUN_ID>",
+          "bsg.language": "Python",
           "bsg.rules": [
             "Source Code Files by Extension",
             "Test Bidirectional Gap Coverage",
@@ -95,14 +51,14 @@
             "Test Bidirectional Reconstruction",
             "bsg-derive-scope-tier"
           ],
-          "bsg.scope_tier": "GLOBAL"
+          "bsg.scope_tier": "MODULE"
         },
-        "name": "utils",
-        "signature": "utils",
-        "start_line": 1
+        "name": "format_output_[40a372]",
+        "signature": "format_output(data)",
+        "start_line": 5
       },
       {
-        "content_hash": "811cfe97410bae820e7eb1f9a85613165098d32c790adcb0bcb6ba9af8ceac1b",
+        "content_hash": "50d87bf77b2541cf8c8a83a1c03fb6dc71453da89c8a839c2c2bbbbe3c1f3862",
         "end_line": 11,
         "entity_id": "batho local project 0.0.0 main/App#__init___[f4ca89]().",
         "entity_type": "CONSTRUCTOR",
@@ -127,10 +83,35 @@
         "start_line": 10
       },
       {
-        "content_hash": "811cfe97410bae820e7eb1f9a85613165098d32c790adcb0bcb6ba9af8ceac1b",
-        "end_line": 14,
-        "entity_id": "batho local project 0.0.0 main/App#",
+        "content_hash": "595dfe615a31e1962373cb39d90ef581675c78d1f1544ef684726f017cd2f4af",
+        "end_line": 11,
+        "entity_id": "batho local project 0.0.0 models/Admin#",
         "entity_type": "CLASS",
+        "file_id": "models.py",
+        "fqn": null,
+        "is_exported": false,
+        "metadata_json": {
+          "bsg.category": "SOURCE",
+          "bsg.index_id": "<RUN_ID>",
+          "bsg.language": "Python",
+          "bsg.rules": [
+            "Source Code Files by Extension",
+            "Test Bidirectional Gap Coverage",
+            "Test Bidirectional Integrity",
+            "Test Bidirectional Reconstruction",
+            "bsg-derive-scope-tier"
+          ],
+          "bsg.scope_tier": "MODULE"
+        },
+        "name": "Admin",
+        "signature": null,
+        "start_line": 8
+      },
+      {
+        "content_hash": "62ec898bee90d7f9c17aab5f101a34ae97f80ec93033db84086f53ed9b840b73",
+        "end_line": 7,
+        "entity_id": "batho local project 0.0.0 main/main().",
+        "entity_type": "FUNCTION",
         "file_id": "main.py",
         "fqn": null,
         "is_exported": false,
@@ -147,16 +128,16 @@
           ],
           "bsg.scope_tier": "MODULE"
         },
-        "name": "App",
-        "signature": null,
-        "start_line": 9
+        "name": "main",
+        "signature": "main()",
+        "start_line": 4
       },
       {
-        "content_hash": "811cfe97410bae820e7eb1f9a85613165098d32c790adcb0bcb6ba9af8ceac1b",
-        "end_line": 14,
-        "entity_id": "batho local project 0.0.0 main/App#run_[f4ca89]().",
-        "entity_type": "METHOD",
-        "file_id": "main.py",
+        "content_hash": "6b0c919b78bce821600a2a7fffbd85f159898a4c38ca3796b1e5817fc072fbdb",
+        "end_line": 3,
+        "entity_id": "batho local project 0.0.0 utils/helper_[ef2e96]().",
+        "entity_type": "FUNCTION",
+        "file_id": "utils.py",
         "fqn": null,
         "is_exported": false,
         "metadata_json": {
@@ -170,11 +151,34 @@
             "Test Bidirectional Reconstruction",
             "bsg-derive-scope-tier"
           ],
-          "bsg.scope_tier": "CLASS"
+          "bsg.scope_tier": "MODULE"
         },
-        "name": "App.run_[f4ca89]",
-        "signature": "run(self)",
-        "start_line": 13
+        "name": "helper_[ef2e96]",
+        "signature": "helper(obj)",
+        "start_line": 1
+      },
+      {
+        "content_hash": "811cfe97410bae820e7eb1f9a85613165098d32c790adcb0bcb6ba9af8ceac1b",
+        "end_line": 1,
+        "entity_id": "batho local project 0.0.0 main/",
+        "entity_type": "MODULE",
+        "file_id": "main.py",
+        "fqn": "main",
+        "is_exported": false,
+        "metadata_json": {
+          "bsg.category": "SOURCE",
+          "bsg.rules": [
+            "Source Code Files by Extension",
+            "Test Bidirectional Gap Coverage",
+            "Test Bidirectional Integrity",
+            "Test Bidirectional Reconstruction",
+            "bsg-derive-scope-tier"
+          ],
+          "bsg.scope_tier": "GLOBAL"
+        },
+        "name": "main",
+        "signature": "main",
+        "start_line": 1
       },
       {
         "content_hash": "811cfe97410bae820e7eb1f9a85613165098d32c790adcb0bcb6ba9af8ceac1b",
@@ -247,17 +251,15 @@
         "start_line": 6
       },
       {
-        "content_hash": "811cfe97410bae820e7eb1f9a85613165098d32c790adcb0bcb6ba9af8ceac1b",
-        "end_line": 7,
-        "entity_id": "batho local project 0.0.0 main/main().",
-        "entity_type": "FUNCTION",
-        "file_id": "main.py",
-        "fqn": null,
+        "content_hash": "871df50d07c1f5fe204991a3348a19bad9b9053d0053556962a91c67da6c3363",
+        "end_line": 1,
+        "entity_id": "batho local project 0.0.0 models/",
+        "entity_type": "MODULE",
+        "file_id": "models.py",
+        "fqn": "models",
         "is_exported": false,
         "metadata_json": {
           "bsg.category": "SOURCE",
-          "bsg.index_id": "<RUN_ID>",
-          "bsg.language": "Python",
           "bsg.rules": [
             "Source Code Files by Extension",
             "Test Bidirectional Gap Coverage",
@@ -265,11 +267,11 @@
             "Test Bidirectional Reconstruction",
             "bsg-derive-scope-tier"
           ],
-          "bsg.scope_tier": "MODULE"
+          "bsg.scope_tier": "GLOBAL"
         },
-        "name": "main",
-        "signature": "main()",
-        "start_line": 4
+        "name": "models",
+        "signature": "models",
+        "start_line": 1
       },
       {
         "content_hash": "871df50d07c1f5fe204991a3348a19bad9b9053d0053556962a91c67da6c3363",
@@ -304,11 +306,11 @@
         "start_line": 10
       },
       {
-        "content_hash": "871df50d07c1f5fe204991a3348a19bad9b9053d0053556962a91c67da6c3363",
-        "end_line": 11,
-        "entity_id": "batho local project 0.0.0 models/Admin#",
+        "content_hash": "8b864f5c75863e3db6dab95f1d513453403cf335d940111994838feeb664fdc5",
+        "end_line": 14,
+        "entity_id": "batho local project 0.0.0 main/App#",
         "entity_type": "CLASS",
-        "file_id": "models.py",
+        "file_id": "main.py",
         "fqn": null,
         "is_exported": false,
         "metadata_json": {
@@ -324,37 +326,12 @@
           ],
           "bsg.scope_tier": "MODULE"
         },
-        "name": "Admin",
+        "name": "App",
         "signature": null,
-        "start_line": 8
-      },
-      {
-        "content_hash": "871df50d07c1f5fe204991a3348a19bad9b9053d0053556962a91c67da6c3363",
-        "end_line": 11,
-        "entity_id": "batho local project 0.0.0 models/Admin#__init___[fc7ed5]().",
-        "entity_type": "CONSTRUCTOR",
-        "file_id": "models.py",
-        "fqn": null,
-        "is_exported": false,
-        "metadata_json": {
-          "bsg.category": "SOURCE",
-          "bsg.index_id": "<RUN_ID>",
-          "bsg.language": "Python",
-          "bsg.rules": [
-            "Source Code Files by Extension",
-            "Test Bidirectional Gap Coverage",
-            "Test Bidirectional Integrity",
-            "Test Bidirectional Reconstruction",
-            "bsg-derive-scope-tier"
-          ],
-          "bsg.scope_tier": "LOCAL"
-        },
-        "name": "Admin.__init___[fc7ed5]",
-        "signature": "__init__(self, name, level)",
         "start_line": 9
       },
       {
-        "content_hash": "871df50d07c1f5fe204991a3348a19bad9b9053d0053556962a91c67da6c3363",
+        "content_hash": "9f468c357191238512a965b88407075f5c999c118b00f4c0eb2655f7a53ac306",
         "end_line": 3,
         "entity_id": "batho local project 0.0.0 models/User#__init___[88e313]().",
         "entity_type": "CONSTRUCTOR",
@@ -377,56 +354,6 @@
         "name": "User.__init___[88e313]",
         "signature": "__init__(self, name)",
         "start_line": 2
-      },
-      {
-        "content_hash": "871df50d07c1f5fe204991a3348a19bad9b9053d0053556962a91c67da6c3363",
-        "end_line": 6,
-        "entity_id": "batho local project 0.0.0 models/User#",
-        "entity_type": "CLASS",
-        "file_id": "models.py",
-        "fqn": null,
-        "is_exported": false,
-        "metadata_json": {
-          "bsg.category": "SOURCE",
-          "bsg.index_id": "<RUN_ID>",
-          "bsg.language": "Python",
-          "bsg.rules": [
-            "Source Code Files by Extension",
-            "Test Bidirectional Gap Coverage",
-            "Test Bidirectional Integrity",
-            "Test Bidirectional Reconstruction",
-            "bsg-derive-scope-tier"
-          ],
-          "bsg.scope_tier": "MODULE"
-        },
-        "name": "User",
-        "signature": null,
-        "start_line": 1
-      },
-      {
-        "content_hash": "871df50d07c1f5fe204991a3348a19bad9b9053d0053556962a91c67da6c3363",
-        "end_line": 6,
-        "entity_id": "batho local project 0.0.0 models/User#get_name_[f4ca89]().",
-        "entity_type": "METHOD",
-        "file_id": "models.py",
-        "fqn": null,
-        "is_exported": false,
-        "metadata_json": {
-          "bsg.category": "SOURCE",
-          "bsg.index_id": "<RUN_ID>",
-          "bsg.language": "Python",
-          "bsg.rules": [
-            "Source Code Files by Extension",
-            "Test Bidirectional Gap Coverage",
-            "Test Bidirectional Integrity",
-            "Test Bidirectional Reconstruction",
-            "bsg-derive-scope-tier"
-          ],
-          "bsg.scope_tier": "CLASS"
-        },
-        "name": "User.get_name_[f4ca89]",
-        "signature": "get_name(self)",
-        "start_line": 5
       },
       {
         "content_hash": "__external__",
@@ -2809,16 +2736,14 @@
       },
       {
         "content_hash": "d79fd1da645c88e3ff8e965ce321d2ca552e0d6f084019bf14c454592ca879c1",
-        "end_line": 3,
-        "entity_id": "batho local project 0.0.0 utils/helper_[ef2e96]().",
-        "entity_type": "FUNCTION",
+        "end_line": 1,
+        "entity_id": "batho local project 0.0.0 utils/",
+        "entity_type": "MODULE",
         "file_id": "utils.py",
-        "fqn": null,
+        "fqn": "utils",
         "is_exported": false,
         "metadata_json": {
           "bsg.category": "SOURCE",
-          "bsg.index_id": "<RUN_ID>",
-          "bsg.language": "Python",
           "bsg.rules": [
             "Source Code Files by Extension",
             "Test Bidirectional Gap Coverage",
@@ -2826,18 +2751,68 @@
             "Test Bidirectional Reconstruction",
             "bsg-derive-scope-tier"
           ],
-          "bsg.scope_tier": "MODULE"
+          "bsg.scope_tier": "GLOBAL"
         },
-        "name": "helper_[ef2e96]",
-        "signature": "helper(obj)",
+        "name": "utils",
+        "signature": "utils",
         "start_line": 1
       },
       {
-        "content_hash": "d79fd1da645c88e3ff8e965ce321d2ca552e0d6f084019bf14c454592ca879c1",
+        "content_hash": "dac9c9f90341abd82e66270d5d126b76322f1617634adb50cc49ef04b379d250",
         "end_line": 6,
-        "entity_id": "batho local project 0.0.0 utils/format_output_[40a372]().",
-        "entity_type": "FUNCTION",
-        "file_id": "utils.py",
+        "entity_id": "batho local project 0.0.0 models/User#get_name_[f4ca89]().",
+        "entity_type": "METHOD",
+        "file_id": "models.py",
+        "fqn": null,
+        "is_exported": false,
+        "metadata_json": {
+          "bsg.category": "SOURCE",
+          "bsg.index_id": "<RUN_ID>",
+          "bsg.language": "Python",
+          "bsg.rules": [
+            "Source Code Files by Extension",
+            "Test Bidirectional Gap Coverage",
+            "Test Bidirectional Integrity",
+            "Test Bidirectional Reconstruction",
+            "bsg-derive-scope-tier"
+          ],
+          "bsg.scope_tier": "CLASS"
+        },
+        "name": "User.get_name_[f4ca89]",
+        "signature": "get_name(self)",
+        "start_line": 5
+      },
+      {
+        "content_hash": "ec29da8b327fe4bdcb5cf255a894c658779e95ed51c7ceed3273a49efec9d187",
+        "end_line": 14,
+        "entity_id": "batho local project 0.0.0 main/App#run_[f4ca89]().",
+        "entity_type": "METHOD",
+        "file_id": "main.py",
+        "fqn": null,
+        "is_exported": false,
+        "metadata_json": {
+          "bsg.category": "SOURCE",
+          "bsg.index_id": "<RUN_ID>",
+          "bsg.language": "Python",
+          "bsg.rules": [
+            "Source Code Files by Extension",
+            "Test Bidirectional Gap Coverage",
+            "Test Bidirectional Integrity",
+            "Test Bidirectional Reconstruction",
+            "bsg-derive-scope-tier"
+          ],
+          "bsg.scope_tier": "CLASS"
+        },
+        "name": "App.run_[f4ca89]",
+        "signature": "run(self)",
+        "start_line": 13
+      },
+      {
+        "content_hash": "ee7e3bffae47723e775ae31974792da2a03eb2b40e748ccf8837a2e3ce618fca",
+        "end_line": 6,
+        "entity_id": "batho local project 0.0.0 models/User#",
+        "entity_type": "CLASS",
+        "file_id": "models.py",
         "fqn": null,
         "is_exported": false,
         "metadata_json": {
@@ -2853,9 +2828,34 @@
           ],
           "bsg.scope_tier": "MODULE"
         },
-        "name": "format_output_[40a372]",
-        "signature": "format_output(data)",
-        "start_line": 5
+        "name": "User",
+        "signature": null,
+        "start_line": 1
+      },
+      {
+        "content_hash": "fa481d0ff90cd1ffa735d3d4ec3c9f3d8808d1bc16633dcf1d3e55856524c7e4",
+        "end_line": 11,
+        "entity_id": "batho local project 0.0.0 models/Admin#__init___[fc7ed5]().",
+        "entity_type": "CONSTRUCTOR",
+        "file_id": "models.py",
+        "fqn": null,
+        "is_exported": false,
+        "metadata_json": {
+          "bsg.category": "SOURCE",
+          "bsg.index_id": "<RUN_ID>",
+          "bsg.language": "Python",
+          "bsg.rules": [
+            "Source Code Files by Extension",
+            "Test Bidirectional Gap Coverage",
+            "Test Bidirectional Integrity",
+            "Test Bidirectional Reconstruction",
+            "bsg-derive-scope-tier"
+          ],
+          "bsg.scope_tier": "LOCAL"
+        },
+        "name": "Admin.__init___[fc7ed5]",
+        "signature": "__init__(self, name, level)",
+        "start_line": 9
       }
     ],
     "total_unfiltered": 3615,

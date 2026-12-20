@@ -39,16 +39,29 @@
       "delta": {
         "entities": 0,
         "files": 0,
-        "relationships": -4
+        "relationships": 0
       },
-      "note": "latest completed run <RUN_ID> differs from active views (entities +0, relationships -4, files +0); post-run enrichment or stale run counts — delta reported, not zeroed",
+      "details": {
+        "agent_views": {
+          "duplicate_rows": 0,
+          "rows": 3615,
+          "unique_entities": 3615
+        },
+        "file_tracking": {
+          "rows": 4
+        },
+        "rels_views": {
+          "rows": 15
+        }
+      },
+      "note": "latest completed run <RUN_ID> counts match active views (entities=3615, relationships=15, files=4)",
       "runs_row": {
         "entity_count": 3615,
         "file_count": 4,
-        "rel_count": 19,
+        "rel_count": 15,
         "run_uuid": "<RUN_ID>"
       },
-      "status": "drift",
+      "status": "ok",
       "views": {
         "agent_views": 3615,
         "file_tracking": 4,
@@ -74,6 +87,7 @@
         "missing_category": 3598,
         "missing_domain": 3615,
         "pending_stubs": 1,
+        "pending_stubs_unquarantined": 1,
         "unquarantined_noise": 0
       },
       "keys": [
@@ -168,7 +182,7 @@
     ],
     "resolved_via": "sole_artifact",
     "server": {
-      "tool_count": 27,
+      "tool_count": 29,
       "transport": "stdio",
       "version": "2.0.1"
     },

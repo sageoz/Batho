@@ -111,6 +111,22 @@ class TestSyntaxGlueFiltering:
             f"SYNTAX_GLUE leaked into hollow topology: {hollow_types}"
         )
 
+    def test_agent_blob_includes_per_entity_content_hash(
+        self, zstd_compressor, zstd_decompressor
+    ) -> None:
+        entity = _make_entity("f", EntityType.FUNCTION).model_copy(
+            update={"content_hash": "entity-hash"}
+        )
+        _, _, agent_blob, _, _, _ = _serialize_extraction_result(
+            entities=[entity],
+            relationships=[],
+            filepath="test.py",
+            content_hash="file-hash",
+            zstd_compressor=zstd_compressor,
+        )
+        agent_data = msgpack.unpackb(zstd_decompressor.decompress(agent_blob))
+        assert agent_data["e"][0]["h"] == "entity-hash"
+
     def test_only_syntax_glue_entities(self, zstd_compressor, zstd_decompressor) -> None:
         """Edge case: all entities are SYNTAX_GLUE — agent view should be empty."""
         glue_entities = [

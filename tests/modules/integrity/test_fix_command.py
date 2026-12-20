@@ -9,7 +9,13 @@ import pytest
 
 from batho.modules.integrity.engine import FixEngine, FixContext, FixResult, FixSummary
 from batho.modules.integrity.report import ReportGenerator
-from batho.modules.integrity.models import CheckReport, CheckStatus
+from batho.modules.integrity.models import (
+    CheckReport,
+    CheckStatus,
+    Issue,
+    RepairResult,
+    Severity,
+)
 
 
 class TestFixEngine:
@@ -152,6 +158,74 @@ class TestReportGenerator:
 
         assert "Batho Fix Report" in report
         assert "quick" in report
+        assert "All checks passed or issues were fixed!" in report
+
+    def test_text_report_footer_warns_on_unresolved_noncritical_finding(self):
+        """Dry-run / non-critical unresolved findings must not show all-clear."""
+        issue = Issue(
+            type="transient_warning",
+            severity=Severity.WARNING,
+            description="non-critical finding left unresolved",
+        )
+        summary = FixSummary(
+            checks_passed=0,
+            checks_failed=1,
+            findings_warning=1,
+            duration_ms=10,
+        )
+        result = FixResult(
+            started_at="2024-01-01T00:00:00",
+            completed_at="2024-01-01T00:00:01",
+            root="/test",
+            bundle_dir="/test/.batho/artifact",
+            mode="quick",
+            summary=summary,
+            check_results=[CheckReport(
+                phase="blobs",
+                status=CheckStatus.FAILED,
+                issues=[issue],
+            )],
+            repairs=[],
+        )
+
+        assert result.summary.exit_code == 0
+        report = ReportGenerator(format="text").generate(result)
+        assert "All checks passed or issues were fixed!" not in report
+        assert "Some issues could not be automatically fixed" in report
+
+    def test_text_report_footer_all_clear_when_finding_repaired(self):
+        issue = Issue(
+            type="transient_warning",
+            severity=Severity.WARNING,
+            description="repaired finding",
+        )
+        summary = FixSummary(
+            checks_passed=0,
+            checks_fixed=1,
+            findings_warning=1,
+            repairs_attempted=1,
+            repairs_successful=1,
+            duration_ms=10,
+        )
+        result = FixResult(
+            started_at="2024-01-01T00:00:00",
+            completed_at="2024-01-01T00:00:01",
+            root="/test",
+            bundle_dir="/test/.batho/artifact",
+            mode="quick",
+            summary=summary,
+            check_results=[CheckReport(
+                phase="blobs",
+                status=CheckStatus.FIXED,
+                issues=[issue],
+                repairs=[RepairResult(issue=issue, success=True)],
+            )],
+            repairs=[RepairResult(issue=issue, success=True)],
+        )
+
+        assert result.summary.exit_code == 0
+        report = ReportGenerator(format="text").generate(result)
+        assert "All checks passed or issues were fixed!" in report
 
     def test_generate_json_report(self):
         """Verify that ReportGenerator outputs a valid JSON report.

@@ -119,7 +119,7 @@
       "nodes": [
         {
           "end_line": 6,
-          "file": "",
+          "file": "models.py",
           "fqn": null,
           "id": "batho local project 0.0.0 models/User#",
           "is_exported": false,

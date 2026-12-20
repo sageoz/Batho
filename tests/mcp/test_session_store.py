@@ -48,7 +48,7 @@ from batho.mcp.sessions import (
     validate_session_id,
 )
 
-BASE = datetime(2026, 12, 18, 12, 0, 0, tzinfo=timezone.utc)
+BASE = datetime.now(timezone.utc).replace(microsecond=0)
 PRINCIPAL = "local:0123456789abcdef"
 OTHER_PRINCIPAL = "local:fedcba9876543210"
 

@@ -492,6 +492,7 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
         new_internal_id: int,
         file_count: int = 0,
         entity_count: int = 0,
+        rel_count: int = 0,
     ) -> None:
         """Complete an apply run: rule_stats + security_audit + enrich
         artifacts, then refresh `.batho/report/` + `.batho/review/review.md`
@@ -628,6 +629,12 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
         # plugin report (pack registration + last hook telemetry) so the
         # rewritten overview.md keeps its Plugins section.
         base_plugin_report = _base_artifacts.get("plugin_report") or None
+        # Carry the build/patch telemetry forward. A missing telemetry blob on
+        # an apply run reads as a null plugin_fingerprint on the next patch,
+        # which escalates to a full re-extraction (plugin_fingerprint_drift)
+        # and rewrites every tracked file. Each apply's base is the previous
+        # run, so apply-on-apply preserves the original provenance.
+        base_telemetry_metrics = _base_artifacts.get("telemetry_metrics") or None
         db.finalize_run_artifacts(
             new_internal_id,
             artifacts={
@@ -636,6 +643,7 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
                 # Propagate so chained applies (apply on top of apply) keep
                 # the Plugins section — each apply's base is the previous run.
                 "plugin_report": base_plugin_report,
+                "telemetry_metrics": base_telemetry_metrics,
                 **_enrich,
             },
             blob_config=cfg.get("artifact_blobs", {}),
@@ -698,9 +706,20 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
             new_run_uuid, root_path=str(root),
             git_commit=git_commit, git_branch=git_branch,
         )
-        db.complete_run(new_run_uuid, is_patch=True, file_count=0)
+        db.complete_run(
+            new_run_uuid,
+            is_patch=True,
+            entity_count=len(graph.entities),
+            rel_count=len(graph.relationships),
+            file_count=len(tracking),
+            counts_from_views=True,
+        )
         _finalize_apply_run(
-            new_run_uuid, new_internal_id, entity_count=len(graph.entities)
+            new_run_uuid,
+            new_internal_id,
+            file_count=len(tracking),
+            entity_count=len(graph.entities),
+            rel_count=len(graph.relationships),
         )
         result.run_uuid = new_run_uuid
         result.message = "no entities changed — artifact already enriched"
@@ -749,7 +768,10 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
         ]
         writer.write_file_artifact(
             file_id,
-            agent={"entities": [e.to_dict(view="agent") for e in file_ents]},
+            agent={"entities": [
+                {**e.to_dict(view="agent"), "content_hash": e.content_hash}
+                for e in file_ents
+            ]},
             storage={"entities": [e.to_dict(view="storage") for e in file_ents]},
             rels=rels_out,
             content_hash=tr.get("content_hash", ""),
@@ -760,13 +782,16 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
         new_run_uuid,
         is_patch=True,
         entity_count=len(graph.entities),
-        file_count=files_written,
+        rel_count=len(graph.relationships),
+        file_count=len(tracking),
+        counts_from_views=True,
     )
     _finalize_apply_run(
         new_run_uuid,
         new_internal_id,
-        file_count=files_written,
+        file_count=len(tracking),
         entity_count=len(graph.entities),
+        rel_count=len(graph.relationships),
     )
     result.run_uuid = new_run_uuid
     result.files_rewritten = files_written

@@ -132,7 +132,9 @@ class BathoBundleWriter:
                 self._agent_buf["start_line"].append(int(ent.get("start_line") or ent.get("line") or 0))
                 self._agent_buf["end_line"].append(ent.get("end_line"))
                 self._agent_buf["signature"].append(ent.get("signature"))
-                self._agent_buf["content_hash"].append(content_hash)
+                self._agent_buf["content_hash"].append(
+                    ent.get("content_hash") or content_hash
+                )
                 self._agent_buf["is_exported"].append(bool(ent.get("is_exported", False)))
                 self._agent_buf["fqn"].append(ent.get("fqn"))
                 # Stub rows keep their extraction-time metadata (pending

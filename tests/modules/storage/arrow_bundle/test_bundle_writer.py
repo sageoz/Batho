@@ -120,6 +120,26 @@ class TestBathoBundleWriter:
         assert len(writer._agent_buf["entity_id"]) == 1
         assert writer._agent_buf["entity_id"][0] == "e1"
 
+    def test_agent_rows_use_per_entity_content_hash_with_file_fallback(self, tmp_path):
+        """Per-entity hashes win; rows without one fall back to the file hash."""
+        writer = BathoBundleWriter(tmp_path, run_id=1)
+        writer.write_file_artifact(
+            file_id=1,
+            agent={"entities": [
+                {"id": "e1", "name": "a", "type": "function",
+                 "start_line": 1, "content_hash": "entity-hash"},
+                {"id": "e2", "name": "b", "type": "module", "start_line": 1},
+                {"id": "e3", "name": "c", "type": "function",
+                 "start_line": 1, "content_hash": ""},
+            ]},
+            storage={"entities": []},
+            rels=[],
+            content_hash="file-hash",
+        )
+        assert writer._agent_buf["content_hash"] == [
+            "entity-hash", "file-hash", "file-hash",
+        ]
+
     def test_write_multiple_files_accumulates(self, tmp_path):
         """Verify that writing artifacts for multiple files accumulates them in the internal buffer."""
         writer = BathoBundleWriter(tmp_path, run_id=1)

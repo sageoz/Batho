@@ -73,6 +73,7 @@ def _line_range(start_line: int | None, end_line: int | None) -> str:
 
 
 DEFAULT_MAX_SOURCE_CHARS = 100_000
+DEFAULT_MAX_EDGES = 500
 
 
 def select_storage_row(storage_rows: list[dict] | None) -> dict | None:
@@ -645,6 +646,7 @@ def build_dual_output(
     include_source: bool = False,
     max_source_chars: int = DEFAULT_MAX_SOURCE_CHARS,
     projection: NodeProjection | None = None,
+    max_edges: int = DEFAULT_MAX_EDGES,
 ) -> tuple[str, dict]:
     if response_format == "detailed":
         markdown = format_detailed(
@@ -678,8 +680,9 @@ def build_dual_output(
     source_row_by_id = {
         sid: select_storage_row(rows) for sid, rows in storage_groups.items() if rows
     }
-    nodes = [
-        build_node_dict(
+    nodes = []
+    for r in agent_rows:
+        node = build_node_dict(
             r,
             storage_row=source_row_by_id.get(r.get("entity_id", "")) if include_source else None,
             include_metadata=include_metadata,
@@ -688,13 +691,18 @@ def build_dual_output(
             include_source=include_source,
             max_source_chars=max_source_chars,
         )
-        for r in agent_rows
-    ]
+        if not node.get("file"):
+            node["file"] = file_paths.get(r.get("file_id", -1), "")
+        nodes.append(node)
     nodes = [project_node(node, projection) for node in nodes]
     edges = [build_edge_dict(r, resolver=resolver) for r in rels_rows]
 
     tn = total_nodes if total_nodes is not None else len(agent_rows)
     te = total_edges if total_edges is not None else len(rels_rows)
+    edges_truncated = False
+    if max_edges is not None and max_edges > 0 and len(edges) > max_edges:
+        edges = edges[:max_edges]
+        edges_truncated = True
 
     meta = build_meta(
         total_nodes=tn, total_edges=te,
@@ -704,6 +712,8 @@ def build_dual_output(
         tokens_used=estimate_tokens(truncated_md), token_budget=max_tokens,
         applied_filters=applied_filters,
     )
+    if edges_truncated:
+        meta["edges_truncated"] = True
 
     structured = {"graph": {"nodes": nodes, "edges": edges}, "meta": meta}
     return truncated_md, structured

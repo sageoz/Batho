@@ -433,12 +433,12 @@ def test_docs_config_and_instructions_truth():
     for text in (readme, yaml_example, config_doc, models, INSTRUCTIONS):
         assert "20 tools" not in text
 
-    assert "29 tools today" in readme
+    assert "29 default-profile tools" in readme
     assert "25 exposed by default" in readme
     assert "batho://session" in readme
     assert "27 tools / 23" in readme
-    assert "29 tools today" in INSTRUCTIONS
-    assert "25 exposed by default" in INSTRUCTIONS
+    assert "Default profile: 29 registered tools" in INSTRUCTIONS
+    assert "25 exposed" in INSTRUCTIONS
     assert "batho://session" in INSTRUCTIONS
 
     fields = (

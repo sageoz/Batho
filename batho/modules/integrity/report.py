@@ -224,12 +224,24 @@ class ReportGenerator:
 
         # Footer
         exit_code = report.summary.exit_code
-        if exit_code == 0:
-            lines.append("✨ All checks passed or issues were fixed!")
-        elif exit_code == 1:
+        has_unrepaired = bool(failed_issues)
+        if not has_unrepaired:
+            for cr in report.check_results:
+                for issue in cr.issues:
+                    if issue.severity == Severity.INFO:
+                        continue
+                    repair_res = next((r for r in cr.repairs if r.issue == issue), None)
+                    if not repair_res or not repair_res.success:
+                        has_unrepaired = True
+                        break
+                if has_unrepaired:
+                    break
+        if exit_code == 2:
+            lines.append("🚨 Critical issues found! Database integrity is compromised.")
+        elif exit_code == 1 or report.summary.checks_failed > 0 or has_unrepaired:
             lines.append("⚠️  Some issues could not be automatically fixed. Manual intervention may be required.")
         else:
-            lines.append("🚨 Critical issues found! Database integrity is compromised.")
+            lines.append("✨ All checks passed or issues were fixed!")
 
         lines.append("")
 

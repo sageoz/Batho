@@ -1,7 +1,7 @@
-"""Batho MCP tools — 29 tools for code-graph intelligence and repository lifecycle management.
+"""Batho MCP tools — 29 core tools (27 legacy + 2 session) plus 13 merged read-only tools (42 canonical).
 
 25 tools are exposed by default; 4 admin tools are disabled by default. With
-``mcp.sessions.enabled=false`` the surface is the legacy 27 tools (23 exposed
+``mcp.sessions.enabled=false`` the default surface is the legacy 27 tools (23 exposed
 by default). See ``batho://schema`` for the authoritative tool list.
 """
 
@@ -61,6 +61,7 @@ from batho.mcp.metadata import (
     validate_metadata_filters,
     validate_metadata_keys,
 )
+from batho.mcp.profiles import PROFILE_TOOLS, resolve_profile
 from batho.mcp.registry import RepoRegistry, RepoEntry
 from batho.mcp.status import (
     active_tables as status_active_tables,
@@ -235,6 +236,43 @@ def _mark_schema(schema: dict[str, Any]) -> dict[str, Any]:
             if isinstance(sub, dict):
                 _mark_schema(sub)
     return schema
+
+
+_ERROR_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "error": {"const": True},
+        "error_type": {"type": "string"},
+        "message": {"type": "string"},
+        "retryable": {"type": "boolean"},
+        "hint": {"type": "string"},
+        "details": {"type": "object"},
+    },
+    "required": ["error", "error_type", "message", "retryable"],
+    "additionalProperties": True,
+}
+
+
+def _tool_output_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Mark a success output schema and allow the standard error envelope.
+
+    MCP hosts validate structuredContent against outputSchema even for
+    isError results. Error ToolResults carry ``{error, error_type, message,
+    retryable, hint?, details?}``, so every tool output schema must accept
+    either the success shape or the shared error envelope (anyOf).
+    """
+    success = _mark_schema(schema)
+    error = _mark_schema({
+        "type": "object",
+        "properties": dict(_ERROR_OUTPUT_SCHEMA["properties"]),
+        "required": list(_ERROR_OUTPUT_SCHEMA["required"]),
+        "additionalProperties": True,
+    })
+    return {
+        "type": "object",
+        SCHEMA_MARKER_KEY: SCHEMA_MARKER_VERSION,
+        "anyOf": [success, error],
+    }
 
 
 _PAGINATION_SCHEMA: dict[str, Any] = {
@@ -987,6 +1025,7 @@ _META_OUTPUT_SCHEMA: dict[str, Any] = {
         "quarantined_suppressed": {"type": "integer"},
         "stub_refs_merged": {"type": "integer"},
         "response_truncated": {"type": "boolean"},
+        "edges_truncated": {"type": "boolean"},
         "pagination": _PAGINATION_SCHEMA,
     },
     "additionalProperties": True,
@@ -1027,7 +1066,8 @@ _NODE_OUTPUT_SCHEMA: dict[str, Any] = {
             "additionalProperties": True,
         },
     },
-    "required": ["id", "type", "name"],
+    # `fields` projection may omit any node field (e.g. ["id","name"]), so
+    # no node fields are required by the schema.
     "additionalProperties": True,
 }
 
@@ -2511,10 +2551,13 @@ def register_tools(
     limits: McpLimitsConfig | dict[str, Any] | None = None,
     sessions_config: Any = None,
     session_service: Any = None,
+    profile: str | None = None,
 ) -> SessionSurface:
     """Register all Batho MCP tools on the FastMCP app.
 
-    All 29 tools (27 legacy + 2 session tools) are registered via decorators,
+    All 29 core tools (27 legacy + 2 session tools) are registered via decorators;
+    13 merged tools are auto-discovered from ``batho.mcp.merged`` under non-default
+    profiles (harness 18, harness-apply 20, all 42).
     then disabled tools are removed from the app's tool registry so they
     disappear from ``tools/list``. Of the 29, 25 are exposed by default (the 4
     administrative tools batho_build, batho_export, batho_load, batho_gc are
@@ -2540,7 +2583,11 @@ def register_tools(
             constructed from this config (root = default_root).
         session_service: Optional pre-constructed SessionService; when its
             config has enabled=false no session tools are registered.
+        profile: Optional tool profile name (``default``, ``harness``,
+            ``harness-apply``, ``all``). ``None`` preserves the default
+            profile surface.
     """
+    effective_profile = resolve_profile(profile)
     global _pool
     _pool = _ReaderPool(registry=registry)
     status_server_state: dict[str, Any] = {"tool_count": 0, "transport": "stdio"}
@@ -2578,12 +2625,16 @@ def register_tools(
 
     # Secure-by-default: if caller did not specify a filter, disable the
     # expensive/administrative Tier-3 tools so the agent surface stays
-    # focused on retrieval + diagnostics.
-    if disabled_tools is None and enabled_tools is None:
-        disabled_tools = set(DEFAULT_DISABLED_TOOLS)
-    disabled_tools = disabled_tools or set()
+    # focused on retrieval + diagnostics. Non-default profiles are
+    # profile-scoped and never apply DEFAULT_DISABLED_TOOLS automatically.
+    if effective_profile == "default":
+        if disabled_tools is None and enabled_tools is None:
+            disabled_tools = set(DEFAULT_DISABLED_TOOLS)
+        disabled_tools = disabled_tools or set()
+    else:
+        disabled_tools = set(disabled_tools or ())
 
-    # All 29 tool names (27 legacy + 2 session tools) — used to compute the
+    # All 29 core tool names (27 legacy + 2 session tools) — used to compute the
     # removal set when an allowlist is specified (remove everything NOT in
     # the allowlist).
     _ALL_TOOL_NAMES = {
@@ -2603,6 +2654,27 @@ def register_tools(
             # Allowlist mode: remove everything not in the allowlist
             return _ALL_TOOL_NAMES - enabled_tools
         return disabled_tools
+
+    allowed_names: frozenset[str] = frozenset()
+    if effective_profile != "default":
+        effective_allowed = set(PROFILE_TOOLS[effective_profile])
+        if enabled_tools is not None:
+            effective_allowed &= set(enabled_tools)
+        if disabled_tools:
+            effective_allowed -= set(disabled_tools)
+        allowed_names = frozenset(effective_allowed)
+
+    def _app_tool_names() -> set[str]:
+        names: set[str] = set()
+        try:
+            for component in app.local_provider._components.values():
+                if isinstance(component, Tool):
+                    name = getattr(component, "name", None)
+                    if isinstance(name, str):
+                        names.add(name)
+        except Exception:
+            return set(_ALL_TOOL_NAMES)
+        return names
 
     def _inject_banner(res: ToolResult, repo_name: str, file_path: str | None = None) -> ToolResult:
         if not watcher:
@@ -2625,7 +2697,7 @@ def register_tools(
 
     @app.tool(
         title="List Repos",
-        output_schema=LIST_REPOS_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(LIST_REPOS_OUTPUT_SCHEMA),
         meta=_tool_meta("registry", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
@@ -2681,7 +2753,7 @@ def register_tools(
 
     @app.tool(
         title="Add Repo",
-        output_schema=ADD_REPO_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(ADD_REPO_OUTPUT_SCHEMA),
         meta=_tool_meta("registry", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True),
     )
@@ -2770,7 +2842,7 @@ def register_tools(
 
     @app.tool(
         title="Remove Repo",
-        output_schema=REMOVE_REPO_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(REMOVE_REPO_OUTPUT_SCHEMA),
         meta=_tool_meta("registry", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True),
     )
@@ -2805,7 +2877,7 @@ def register_tools(
 
     @app.tool(
         title="Set Default Repo",
-        output_schema=SET_DEFAULT_REPO_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(SET_DEFAULT_REPO_OUTPUT_SCHEMA),
         meta=_tool_meta("registry", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
@@ -2855,7 +2927,7 @@ def register_tools(
 
     @app.tool(
         title="Graph Overview",
-        output_schema=OVERVIEW_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(OVERVIEW_OUTPUT_SCHEMA),
         meta=_tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
@@ -3077,7 +3149,7 @@ def register_tools(
 
     @app.tool(
         title="Graph Query",
-        output_schema=GRAPH_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(GRAPH_OUTPUT_SCHEMA),
         meta=_tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
@@ -3248,6 +3320,33 @@ def register_tools(
 
         if metadata_filters:
             table = _filter_table_by_metadata(table, metadata_filters)
+
+        # G6: symbol_roles are edge roles; restrict nodes to entities that
+        # participate in at least one relationship matching the role mask so
+        # a role filter never returns an unrelated full node population.
+        if role_mask is not None and table.num_rows > 0:
+            _role_rels = reader._get_table("rels_views")
+            if _role_rels.num_rows > 0 and "roles" in _role_rels.schema.names:
+                participating: set[str] = set()
+                for _s, _t, _r in zip(
+                    _role_rels.column("source_id").to_pylist(),
+                    _role_rels.column("target_id").to_pylist(),
+                    _role_rels.column("roles").to_pylist(),
+                ):
+                    if (_r or 0) & role_mask:
+                        if _s:
+                            participating.add(_s)
+                        if _t:
+                            participating.add(_t)
+                if participating:
+                    table = table.filter(
+                        pc.is_in(
+                            table.column("entity_id"),
+                            value_set=pa.array(list(participating), type=pa.large_utf8()),
+                        )
+                    )
+                else:
+                    table = table.slice(0, 0)
 
         total_nodes = table.num_rows
         rows = table.slice(offset, limit).to_pylist()
@@ -3438,7 +3537,7 @@ def register_tools(
 
     @app.tool(
         title="Get Entity",
-        output_schema=GRAPH_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(GRAPH_OUTPUT_SCHEMA),
         meta=_tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
@@ -3593,7 +3692,7 @@ def register_tools(
 
     @app.tool(
         title="Trace Path",
-        output_schema=TRACE_PATH_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(TRACE_PATH_OUTPUT_SCHEMA),
         meta=_tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
@@ -3966,7 +4065,7 @@ def register_tools(
 
     @app.tool(
         title="Get File Graph",
-        output_schema=FILE_GRAPH_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(FILE_GRAPH_OUTPUT_SCHEMA),
         meta=_tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
@@ -4106,7 +4205,7 @@ def register_tools(
 
     @app.tool(
         title="File Connectivity",
-        output_schema=FILE_CONNECTIVITY_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(FILE_CONNECTIVITY_OUTPUT_SCHEMA),
         meta=_tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
@@ -4264,7 +4363,7 @@ def register_tools(
 
     @app.tool(
         title="Search Entities",
-        output_schema=SEARCH_ENTITIES_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(SEARCH_ENTITIES_OUTPUT_SCHEMA),
         meta=_tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
@@ -4536,7 +4635,7 @@ def register_tools(
 
     @app.tool(
         title="Get Communities",
-        output_schema=GET_COMMUNITIES_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(GET_COMMUNITIES_OUTPUT_SCHEMA),
         meta=_tool_meta("refinement", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
@@ -4609,8 +4708,8 @@ def register_tools(
             pid = r.get("parent_id")
             if pid is None:
                 return None
-            parent = by_id.get(int(pid))
-            return (parent or {}).get("heuristic_label")
+            parent = by_id.get(int(pid)) or {}
+            return parent.get("llm_label") or parent.get("heuristic_label")
 
         def _dominant_dirs(r: dict[str, Any], top: int = 3) -> list[str]:
             counts: dict[str, int] = {}
@@ -4666,7 +4765,7 @@ def register_tools(
                     digest = compute_member_digest(r.get("member_entity_ids") or [])
                 summary_rows.append({
                     "community_id": cid,
-                    "label": r.get("heuristic_label") or r.get("llm_label") or r.get("name"),
+                    "label": r.get("llm_label") or r.get("heuristic_label") or r.get("name"),
                     "level": r.get("level"),
                     "parent": _parent_label(r),
                     "entity_count": int(r.get("entity_count") or 0),
@@ -4856,7 +4955,7 @@ def register_tools(
 
     @app.tool(
         title="Profile Entities",
-        output_schema=PROFILE_ENTITIES_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(PROFILE_ENTITIES_OUTPUT_SCHEMA),
         meta=_tool_meta("refinement", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
@@ -5341,7 +5440,7 @@ def register_tools(
 
     @app.tool(
         title="Refine Report",
-        output_schema=REFINE_REPORT_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(REFINE_REPORT_OUTPUT_SCHEMA),
         meta=_tool_meta("refinement", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
@@ -5691,7 +5790,7 @@ def register_tools(
 
     @app.tool(
         title="Get Delta",
-        output_schema=GET_DELTA_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(GET_DELTA_OUTPUT_SCHEMA),
         meta=_tool_meta("retrieval", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
@@ -5754,7 +5853,7 @@ def register_tools(
 
     @app.tool(
         title="Refine Trial",
-        output_schema=REFINE_TRIAL_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(REFINE_TRIAL_OUTPUT_SCHEMA),
         meta=_tool_meta("refinement", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True, idempotentHint=False),
     )
@@ -5867,7 +5966,7 @@ def register_tools(
 
     @app.tool(
         title="Refine Apply",
-        output_schema=REFINE_APPLY_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(REFINE_APPLY_OUTPUT_SCHEMA),
         meta=_tool_meta("refinement", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True, idempotentHint=True),
     )
@@ -5943,27 +6042,23 @@ def register_tools(
             from batho.cli.plugins import (
                 _default_plugins_dir,
                 _plugin_files_in_dir,
-                _run_fixture_gates,
-                _validate_result_ok,
-                _validate_schema,
+            )
+            from batho.modules.enrich.plugin_validation import (
+                validate_plugin_paths,
+                validate_result_ok,
             )
             plugin_dir = _default_plugins_dir(root)
             targets = _plugin_files_in_dir(plugin_dir) if plugin_dir.is_dir() else []
-            results: list[dict[str, Any]] = []
-            pending_gate: list[tuple[Path, dict]] = []
-            for target in targets:
-                v_result, gate_eligible = _validate_schema(target)
-                results.append(v_result)
-                if gate_eligible:
-                    pending_gate.append((target, v_result))
-            if pending_gate:
-                _run_fixture_gates(
-                    pending_gate, root, 2000, float(selectivity) if selectivity else 10.0
-                )
-            all_ok = all(_validate_result_ok(r) for r in results)
+            results: list[dict[str, Any]] = validate_plugin_paths(
+                targets,
+                root,
+                selectivity_pct=float(selectivity) if selectivity else 10.0,
+                sample_size=2000,
+            )
+            all_ok = all(validate_result_ok(r) for r in results)
             file_errors = []
             for r in results:
-                if _validate_result_ok(r):
+                if validate_result_ok(r):
                     continue
                 errs = [str(e) for e in (r.get("errors") or [])]
                 # Fixture-gate failures live in gate.rules[].verdict/reasons,
@@ -6268,7 +6363,7 @@ def register_tools(
 
     @app.tool(
         title="Read Artifact Table",
-        output_schema=READ_ARTIFACT_TABLE_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(READ_ARTIFACT_TABLE_OUTPUT_SCHEMA),
         meta=_tool_meta("refinement", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
@@ -6566,7 +6661,7 @@ def register_tools(
 
     @app.tool(
         title="Batho Status",
-        output_schema=BATHO_STATUS_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(BATHO_STATUS_OUTPUT_SCHEMA),
         meta=_tool_meta("diagnostics", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
@@ -6742,7 +6837,7 @@ def register_tools(
 
     @app.tool(
         title="Batho List Runs",
-        output_schema=BATHO_LIST_RUNS_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(BATHO_LIST_RUNS_OUTPUT_SCHEMA),
         meta=_tool_meta("diagnostics", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
@@ -6816,7 +6911,7 @@ def register_tools(
 
     @app.tool(
         title="Batho Build",
-        output_schema=BATHO_BUILD_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(BATHO_BUILD_OUTPUT_SCHEMA),
         meta=_tool_meta("admin", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=True, destructiveHint=True),
     )
@@ -6895,7 +6990,7 @@ def register_tools(
 
     @app.tool(
         title="Batho Patch",
-        output_schema=BATHO_PATCH_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(BATHO_PATCH_OUTPUT_SCHEMA),
         meta=_tool_meta("admin", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=True, destructiveHint=True, idempotentHint=True),
     )
@@ -6993,7 +7088,7 @@ def register_tools(
 
     @app.tool(
         title="Batho Export",
-        output_schema=BATHO_EXPORT_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(BATHO_EXPORT_OUTPUT_SCHEMA),
         meta=_tool_meta("admin", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=True, destructiveHint=True),
     )
@@ -7098,7 +7193,7 @@ def register_tools(
 
     @app.tool(
         title="Batho History",
-        output_schema=BATHO_HISTORY_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(BATHO_HISTORY_OUTPUT_SCHEMA),
         meta=_tool_meta("diagnostics", True),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
     )
@@ -7150,7 +7245,7 @@ def register_tools(
             changes = db.get_run_file_changelog(run_id)
             lines = [f"## Diff for Run `{run_id}`", ""]
             if not changes:
-                lines.append("No node changes recorded for this run.")
+                lines.append("No node changes recorded for this run (node changelog is populated by patch runs; build/plugins_apply runs may have no per-node changelog — use batho_list_runs/batho_status).")
             else:
                 by_kind = defaultdict(list)
                 for c in changes:
@@ -7177,7 +7272,7 @@ def register_tools(
             )
             lines = [f"## History for Entity `{entity_id}`", ""]
             if not history:
-                lines.append("No history found for entity.")
+                lines.append("No history found for entity (node history is recorded by patch runs; use batho_list_runs/batho_status to inspect build/plugins_apply runs).")
             else:
                 for entry in history:
                     lines.append(f"- `{entry.get('base_run_uuid')}` → `{entry.get('run_uuid')}` [{entry.get('change_kind')}]")
@@ -7188,7 +7283,7 @@ def register_tools(
             results = db.get_file_changelog_raw(norm_fp)
             lines = [f"## Node Changes for File `{norm_fp}`", ""]
             if not results:
-                lines.append("No node changes found for this file.")
+                lines.append("No node changes found for this file (node changelog is recorded by patch runs; use batho_list_runs/batho_status for other run types).")
             else:
                 for item in results:
                     lines.append(f"- [{item.get('change_kind')}] **{item.get('entity_name')}** [{item.get('entity_type')}] (`{item.get('base_run_uuid')}` → `{item.get('run_uuid')}`)")
@@ -7211,7 +7306,7 @@ def register_tools(
 
     @app.tool(
         title="Batho GC",
-        output_schema=BATHO_GC_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(BATHO_GC_OUTPUT_SCHEMA),
         meta=_tool_meta("admin", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True),
     )
@@ -7273,7 +7368,7 @@ def register_tools(
 
     @app.tool(
         title="Batho Fix",
-        output_schema=BATHO_FIX_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(BATHO_FIX_OUTPUT_SCHEMA),
         meta=_tool_meta("admin", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True),
     )
@@ -7373,7 +7468,7 @@ def register_tools(
 
     @app.tool(
         title="Batho Load",
-        output_schema=BATHO_LOAD_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(BATHO_LOAD_OUTPUT_SCHEMA),
         meta=_tool_meta("admin", False),
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True),
     )
@@ -7382,17 +7477,20 @@ def register_tools(
         repo: str | None = None,
         force: bool = False,
     ) -> ToolResult:
-        """Unpack a transport artifact ZIP into .batho/artifact/.
+        """Unpack an artifact into .batho/artifact/ from a transport ZIP or unpacked artifact directory.
 
         USE to install a pre-built artifact received from another machine or
-        CI (a Pack ZIP from batho_export json_mode=False). DO NOT USE on
-        non-zip files or corrupted archives, and do NOT use when the artifact
-        can be rebuilt locally (batho_build is cheaper). Returns the unpacked
-        generation and table count.
+        CI (a Pack ZIP from batho_export json_mode=False), or to restore an
+        unpacked artifact directory (for example `.batho` or `.batho/artifact`)
+        produced by a build/copy. DO NOT USE on corrupted archives, and do NOT
+        use when the artifact can be rebuilt locally (batho_build is cheaper).
+        Returns the installed generation and table count.
 
         Args:
-            artifact_path: Relative path to the input ZIP transport file, under the repo root.
-            repo: Name of the registered repo to unpack into.
+            artifact_path: Relative path (under the repo root) to the input ZIP
+                transport file OR an unpacked artifact directory containing
+                meta.json (e.g. `.batho` or `.batho/artifact`).
+            repo: Name of the registered repo to install into.
             force: Overwrite existing artifact without prompting.
         """
         try:
@@ -7406,8 +7504,9 @@ def register_tools(
         except PathSecurityError as exc:
             return _err(f"Artifact path rejected: {exc}", error_type=CLIENT_ERROR,
                         hint="artifact_path must be a relative path under the repo root.")
-        if not zip_file.exists() or not zip_file.is_file():
-            return _err(f"Artifact file not found: {artifact_path}", error_type=CLIENT_ERROR)
+        if not zip_file.exists():
+            return _err(f"Artifact path not found: {artifact_path}", error_type=CLIENT_ERROR,
+                        hint="Pass a repo-root-relative ZIP transport file or an unpacked artifact directory (e.g. .batho or .batho/artifact).")
 
         from batho.orchestrator.load import run_load, LoadOptions
 
@@ -7428,7 +7527,8 @@ def register_tools(
             gen = res_dict.get("generation", 0)
             tables_loaded = res_dict.get("tables_loaded", 0)
 
-            markdown = f"## Artifact Loaded Successfully\n\n- Target repo: `{repo_name}`\n- Source ZIP: `{artifact_path}`\n- Generation: {gen}\n- Tables unpacked: {tables_loaded}"
+            source_label = "unpacked artifact directory" if zip_file.is_dir() else "ZIP transport file"
+            markdown = f"## Artifact Loaded Successfully\n\n- Target repo: `{repo_name}`\n- Source: `{artifact_path}` ({source_label})\n- Generation: {gen}\n- Tables unpacked: {tables_loaded}"
 
             structured = {
                 "success": True,
@@ -7459,7 +7559,7 @@ def register_tools(
     # run (which register the tools) rather than conditionally wrapping
     # each function definition, to avoid re-indenting 19 multi-line bodies.
     # -------------------------------------------------------------------
-    for tool_name in _tools_to_remove():
+    def _remove_tool(tool_name: str) -> None:
         try:
             app.local_provider.remove_tool(tool_name)
             LOGGER.info("mcp_tool_disabled", tool=tool_name)
@@ -7467,15 +7567,45 @@ def register_tools(
             # Tool may not exist if it was never registered; safe to skip.
             pass
 
+    if effective_profile == "default":
+        for tool_name in _tools_to_remove():
+            _remove_tool(tool_name)
+    else:
+        for tool_name in sorted(_app_tool_names() - set(allowed_names)):
+            _remove_tool(tool_name)
+
+        from batho.mcp.merged import MergedToolContext, register_merged_tools
+
+        merged_ctx = MergedToolContext(
+            registry=registry,
+            default_root=default_root,
+            session_service=session_service_obj,
+            session_bindings=session_bindings,
+            config=sessions_cfg_obj,
+            limits=limits_obj,
+            profile=effective_profile,
+            allowed_names=allowed_names,
+            app=app,
+            _tool_names_getter=_app_tool_names,
+        )
+        register_merged_tools(app, merged_ctx)
+        for tool_name in sorted(_app_tool_names() - set(allowed_names)):
+            _remove_tool(tool_name)
+
     try:
         status_server_state["tool_count"] = sum(
             1 for component in app.local_provider._components.values()
             if isinstance(component, Tool)
         )
     except Exception:
-        status_server_state["tool_count"] = len(
-            _ALL_TOOL_NAMES - _tools_to_remove()
-        )
+        if effective_profile == "default":
+            status_server_state["tool_count"] = len(
+                _ALL_TOOL_NAMES - _tools_to_remove()
+            )
+        else:
+            status_server_state["tool_count"] = len(
+                _app_tool_names() & set(allowed_names)
+            )
 
     if session_service_obj is not None:
         app.add_middleware(

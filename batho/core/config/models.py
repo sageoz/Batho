@@ -322,7 +322,7 @@ class McpToolsConfig(BaseModel):
     disabled: blocklist of tool names not registered on the MCP app.
               None = unset — the server resolves mcp.toolsets or its
               secure-by-default set (batho_build, batho_export, batho_load,
-              batho_gc). Set to [] to expose all 29 tools to the agent
+              batho_gc). Set to [] to expose all 29 default-profile tools (42 with merged profiles: all)
               (25 exposed by default; 27/23 when mcp.sessions.enabled=false;
               see batho://schema).
     enabled:  optional allowlist. If set, ONLY these tools are registered
@@ -374,6 +374,9 @@ class McpSessionsConfig(BaseModel):
 class McpConfig(BaseModel):
     """MCP server configuration."""
     enabled: bool = Field(default=True)
+    profile: Literal["default", "harness", "harness-apply", "all"] = Field(
+        default="default"
+    )
     tools: McpToolsConfig = Field(default_factory=McpToolsConfig)
     # Named tool groups resolved to a disabled set by the MCP server
     # (batho/mcp/server.py). Only consulted when tools.disabled /

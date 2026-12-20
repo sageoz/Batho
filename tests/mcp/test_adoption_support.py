@@ -136,7 +136,21 @@ def test_dual_output_tools_declare_output_schema(app):
         schema = tool_map[name].output_schema
         assert schema, f"Tool {name} missing output_schema"
         assert schema.get("type") == "object", f"Tool {name} schema not object"
-        assert "properties" in schema, f"Tool {name} schema has no properties"
+        branches = schema.get("anyOf")
+        assert (
+            isinstance(branches, list) and branches
+        ), f"Tool {name} schema missing anyOf success/error envelope"
+        success = next(
+            (
+                branch
+                for branch in branches
+                if isinstance(branch, dict)
+                and branch.get("type") == "object"
+                and "properties" in branch
+            ),
+            None,
+        )
+        assert success is not None, f"Tool {name} schema has no success properties"
 
 
 def test_graph_output_schema_shape(app):

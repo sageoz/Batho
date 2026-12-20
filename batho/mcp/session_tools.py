@@ -83,6 +83,43 @@ def _mark_schema(schema: dict[str, Any]) -> dict[str, Any]:
     return schema
 
 
+_ERROR_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "error": {"const": True},
+        "error_type": {"type": "string"},
+        "message": {"type": "string"},
+        "retryable": {"type": "boolean"},
+        "hint": {"type": "string"},
+        "details": {"type": "object"},
+    },
+    "required": ["error", "error_type", "message", "retryable"],
+    "additionalProperties": True,
+}
+
+
+def _tool_output_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Mark a success output schema and allow the standard error envelope.
+
+    MCP hosts validate structuredContent against outputSchema even for
+    isError results. Error ToolResults carry ``{error, error_type, message,
+    retryable, hint?, details?}``, so every tool output schema must accept
+    either the success shape or the shared error envelope (anyOf).
+    """
+    success = _mark_schema(schema)
+    error = _mark_schema({
+        "type": "object",
+        "properties": dict(_ERROR_OUTPUT_SCHEMA["properties"]),
+        "required": list(_ERROR_OUTPUT_SCHEMA["required"]),
+        "additionalProperties": True,
+    })
+    return {
+        "type": "object",
+        SCHEMA_MARKER_KEY: SCHEMA_MARKER_VERSION,
+        "anyOf": [success, error],
+    }
+
+
 def _session_stats_schema() -> dict[str, Any]:
     return {
         "type": "object",
@@ -831,7 +868,7 @@ def register_session_tools(
 
     @app.tool(
         title="Batho Session",
-        output_schema=SESSION_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(SESSION_OUTPUT_SCHEMA),
         meta=_tool_meta(False),
         annotations=ToolAnnotations(
             readOnlyHint=False,
@@ -1107,7 +1144,7 @@ def register_session_tools(
 
     @app.tool(
         title="Batho Session Status",
-        output_schema=SESSION_STATUS_OUTPUT_SCHEMA,
+        output_schema=_tool_output_schema(SESSION_STATUS_OUTPUT_SCHEMA),
         meta=_tool_meta(True),
         annotations=ToolAnnotations(
             readOnlyHint=True,

@@ -81,13 +81,19 @@ flags:
 # MCP server tool exposure
 mcp:
   enabled: true
+  # Tool profile: default (29 legacy+session; 25 exposed) | harness (18:
+  # 13 merged read-only + 3 legacy + 2 session) | harness-apply (20: +refine_trial,
+  # refine_apply) | all (42 canonical). CLI --profile overrides this.
+  profile: default
   tools:
     # Tools not registered on the MCP app (disappear from tools/list).
     # Default: expensive administrative tools are CLI-only — the agent
     # detects missing/stale artifacts and instructs the user to run them
     # in the terminal, matching the Sourcegraph/Cursor/CodeGraph pattern.
-    # 29 tools today; this default hides the 4 admin tools (25 exposed).
-    # Set to [] to expose all 29 tools to the agent (see batho://schema).
+    # Default profile: 29 tools (27 legacy + 2 session); this default hides
+    # the 4 admin tools (25 exposed). Set to [] to expose all 29 default-profile
+    # tools. Profiles add 13 merged read-only tools: harness 18, harness-apply 20,
+    # all 42 (see batho://schema / `batho mcp --profile all --list-tools`).
     disabled: [batho_build, batho_export, batho_load, batho_gc]
     # Optional allowlist — if set, ONLY these tools are registered
     # (disabled is ignored). null = no allowlist filtering.
@@ -127,7 +133,7 @@ mcp:
   # Durable MCP sessions (Spec 01 SR-3). All keys are optional; defaults shown.
   # Env overrides: BATHO_MCP_SESSIONS_ENABLED, BATHO_MCP_SESSIONS_STORE,
   # BATHO_MCP_SESSIONS_AUTO_RESUME. Setting enabled=false unregisters the two
-  # session tools and restores the 27-tool surface (23 exposed by default).
+  # session tools and restores the legacy 27-tool default surface (23 exposed).
   sessions:
     enabled: true
     # Default: ~/.batho/mcp-sessions.db. Relative paths resolve against the
