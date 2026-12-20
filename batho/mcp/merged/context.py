@@ -1892,9 +1892,17 @@ def register(app: FastMCP, ctx: Any) -> None:
 
             included: list[dict[str, Any]] = []
             tokens_used = 0
+            budget_exceeded = False
             for item in ordered[offset:]:
                 cost = estimate_tokens(_canonical_json(item))
                 if tokens_used + cost > token_budget:
+                    if not included:
+                        # Progress guarantee: an oversized first candidate is
+                        # still returned (flagged over budget) so pagination
+                        # always advances past the current offset.
+                        included.append(item)
+                        tokens_used += cost
+                        budget_exceeded = True
                     break
                 included.append(item)
                 tokens_used += cost
@@ -1902,7 +1910,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             next_offset = (
                 next_cursor if next_cursor < len(ordered) else None
             )
-            truncated = next_offset is not None
+            truncated = next_offset is not None or budget_exceeded
             citations = _dedupe_citations(included)
 
             meta: dict[str, Any] = {
@@ -1918,6 +1926,8 @@ def register(app: FastMCP, ctx: Any) -> None:
                 "truncated": truncated,
                 "next_offset": next_offset,
             }
+            if budget_exceeded:
+                meta["content_truncated"] = True
             structured: dict[str, Any] = {
                 "artifact_generation": generation,
                 "scope": scope_payload,

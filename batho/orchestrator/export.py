@@ -62,7 +62,17 @@ class ExportResult:
 # ---------------------------------------------------------------------------
 
 VALID_VIEWS = frozenset(
-    ["storage", "agent", "overview", "files", "symbols", "dependencies", "delta", "rel"]
+    [
+        "storage",
+        "agent",
+        "overview",
+        "files",
+        "symbols",
+        "dependencies",
+        "delta",
+        "rel",
+        "attempts",
+    ]
 )
 
 VALID_CATEGORIES = frozenset(["source", "test", "doc", "config", "infra", "all"])

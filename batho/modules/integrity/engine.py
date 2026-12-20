@@ -18,6 +18,13 @@ from .models import CheckReport, CheckStatus, Issue, RepairResult, Severity
 
 LOGGER = get_logger(__name__, component="integrity")
 
+AUDIT_LOG_FILENAME: str = "audit.jsonl"
+TARGET_ALIASES: dict[str, str] = {"db": "bundle"}
+VALID_TARGETS: frozenset[str] = frozenset(
+    {"all", "bundle", "state", "blobs", "graph"}
+)
+VALID_PHASES: frozenset[int] = frozenset({1, 2, 3, 4})
+
 
 @dataclass
 class FixContext:
@@ -66,10 +73,47 @@ class FixContext:
         entry['hash'] = hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
         self._previous_hash = entry['hash']
         self.audit_log.append(entry)
-        LOGGER.info("audit_log_entry", **entry)
+
+    def _audit_log_path(self) -> Path | None:
+        artifact_dir = getattr(self.db, "artifact_dir", None)
+        if isinstance(artifact_dir, (str, Path)) and str(artifact_dir):
+            return Path(artifact_dir).parent / AUDIT_LOG_FILENAME
+        if isinstance(self.root, (str, Path)) and str(self.root):
+            return Path(self.root) / ".batho" / AUDIT_LOG_FILENAME
+        return None
 
     def persist_audit_log(self) -> None:
-        """Log audit entries (Arrow bundle has no writable audit table; log only)."""
+        """Persist chained audit entries once as JSONL and emit each entry once."""
+        if not self.audit_log:
+            return
+        path = self._audit_log_path()
+        if path is None:
+            LOGGER.warning(
+                "audit_log_unpersisted",
+                run_id=self.run_id,
+                entries=len(self.audit_log),
+            )
+            for entry in self.audit_log:
+                LOGGER.info("audit_log_entry", **entry)
+            self.audit_log.clear()
+            return
+
+        payload = "\n".join(
+            json.dumps(entry, sort_keys=True, default=str)
+            for entry in self.audit_log
+        )
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(payload + "\n")
+        except OSError as exc:
+            LOGGER.warning(
+                "audit_log_persist_failed",
+                run_id=self.run_id,
+                path=str(path),
+                entries=len(self.audit_log),
+                error=str(exc),
+            )
         for entry in self.audit_log:
             LOGGER.info("audit_log_entry", **entry)
         self.audit_log.clear()
@@ -175,6 +219,18 @@ class FixEngine:
             parallel=self.parallel,
         )
 
+        target = TARGET_ALIASES.get(self.target, self.target)
+        if target not in VALID_TARGETS:
+            raise ValueError(
+                f"Unknown integrity target: {self.target!r}. "
+                f"Valid targets: {sorted(VALID_TARGETS)}"
+            )
+        if self.phase is not None and self.phase not in VALID_PHASES:
+            raise ValueError(
+                f"Invalid integrity phase: {self.phase!r}. "
+                f"Valid phases: {sorted(VALID_PHASES)}"
+            )
+
         # Check bundle exists
         from batho.modules.storage.arrow_bundle import resolve_bundle_dir
         bundle_dir = resolve_bundle_dir(self.root)
@@ -216,11 +272,22 @@ class FixEngine:
                 if self.phase == p_num:
                     run_this = True
             else:
-                if self.target == "all" or self.target == p_name:
+                if target == "all" or target == p_name:
                     run_this = True
             
             if run_this:
                 scheduled[p_num] = (p_name, checker)
+
+        if not scheduled:
+            LOGGER.error(
+                "fix_no_phases_scheduled",
+                target=self.target,
+                phase=self.phase,
+            )
+            raise ValueError(
+                f"No integrity phases scheduled for target={self.target!r}, "
+                f"phase={self.phase!r}"
+            )
 
         check_reports: list[CheckReport] = []
 

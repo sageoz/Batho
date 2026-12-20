@@ -7,67 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from batho.modules.storage.arrow_store.store import _stub_target_matches
-
 
 @pytest.fixture
 def tmp_batho_dir():
     with tempfile.TemporaryDirectory() as d:
         yield Path(d)
-
-
-class TestStubTargetMatches:
-    """Round-4 audit: the _patch_rel_blobs stub matcher.
-
-    The legacy ``split(":")[1]`` probe compared the caller *scope* segment
-    against the dangling ref name, so scoped stub IDs
-    (``unresolved:<scope>::<ref>``) never matched and their blob rels were
-    never patched to the resolved target. The ref key must be taken after the
-    last ``::`` (dot-normalized ref keys), with a last-segment fallback
-    mirroring ``lookup_candidates``.
-    """
-
-    def _matches(self, r_tgt, want):
-        from batho.modules.storage.arrow_store.store import _stub_target_matches
-        return _stub_target_matches(r_tgt, want)
-
-    def test_scoped_stub_new_format_matches_bare_ref(self):
-        assert _stub_target_matches(
-            "unresolved:batho 1.0 main().::helper", "helper"
-        )
-
-    def test_scoped_stub_dotted_ref_key(self):
-        assert _stub_target_matches(
-            "unresolved:run().::std.io.Write", "std.io.Write"
-        )
-
-    def test_last_segment_fallback(self):
-        # Dangling ref name was normalized to the last segment during lookup.
-        assert _stub_target_matches("unresolved:scope::std.io.Write", "Write")
-
-    def test_legacy_unscoped_stub(self):
-        assert _stub_target_matches("unresolved:helper", "helper")
-
-    def test_legacy_scope_laden_ref_key(self):
-        # Legacy artifact: ref key still carries '::'. Last segment matches.
-        assert _stub_target_matches("unresolved:scope::std::io::Write", "Write")
-
-    def test_scope_segment_never_matches(self):
-        # The old split(":")[1] behavior would have compared the scope —
-        # a scope must never satisfy the match.
-        assert not _stub_target_matches("unresolved:other_scope::helper", "other")
-
-    def test_different_symbol_no_match(self):
-        assert not _stub_target_matches("unresolved:scope::helper", "unrelated")
-
-    def test_empty_ref_key_no_match(self):
-        assert not _stub_target_matches("unresolved:scope::", "helper")
-
-    def test_exact_match_short_circuit_still_holds(self):
-        # The exact-equality branch in _patch_rel_blobs handles identical
-        # strings; the matcher is only consulted for unresolved:-prefixed
-        # targets, where bare-name equality also holds via the ref key.
-        assert _stub_target_matches("unresolved:helper", "helper")
 
 
 def test_store_init_creates_current_dir(tmp_batho_dir):

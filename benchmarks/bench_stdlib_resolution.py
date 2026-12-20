@@ -4,10 +4,14 @@ Reads a built Batho artifact and checks what fraction of the repo's actual
 stdlib imports are correctly resolved as EXTERNAL_SYMBOL entities.
 If no artifact path is provided, runs stdlib indexing in-memory only.
 """
+
+from __future__ import annotations
+
 import sys
-import time
 import tempfile
+import time
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -72,9 +76,21 @@ def bench_stdlib_resolution_rate(artifact_path: str | None = None):
         print("  (Run: python bench_stdlib_resolution.py /path/to/.batho/artifact)")
         return 0.0
 
-    from batho.modules.storage.arrow_bundle import BathoBundleReader
+    from batho.mcp.search_ranking import language_for_path
+    from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
+
     reader = BathoBundleReader(Path(artifact_path))
-    all_entities = reader.get_all_entities()
+    file_paths_by_id: dict[int, str] = {}
+    for file_path, row in reader.get_all_file_tracking().items():
+        fid = row.get("file_id")
+        if isinstance(fid, int) and not isinstance(fid, bool):
+            file_paths_by_id[fid] = str(file_path)
+    language_by_file_id: dict[int, str] = {
+        fid: language_for_path(path) for fid, path in file_paths_by_id.items()
+    }
+    all_entities: list[dict[str, Any]] = reader._get_table(
+        "agent_views"
+    ).to_pylist()
 
     # Build set of all stdlib module names across all languages
     table = StdlibSymbolTable()
@@ -90,7 +106,7 @@ def bench_stdlib_resolution_rate(artifact_path: str | None = None):
     per_lang_resolved: dict[str, set[str]] = {}
 
     for e in all_entities:
-        etype = e.get("entity_type", "").upper()
+        etype = str(e.get("entity_type", "")).upper()
         name = e.get("name", "")
         if not name:
             continue
@@ -101,8 +117,14 @@ def bench_stdlib_resolution_rate(artifact_path: str | None = None):
             first_segment = name.split(".")[0].split("/")[0]
             all_resolved.add(first_segment)
 
-        # Track per-language for I9
-        lang = e.get("language", "").lower()
+        # Track per-language for I9 via the owning file path (agent_views
+        # carries file_id, not language).
+        fid = e.get("file_id")
+        lang = (
+            language_by_file_id.get(fid, "").lower()
+            if isinstance(fid, int) and not isinstance(fid, bool)
+            else ""
+        )
         if lang:
             per_lang_entities.setdefault(lang, set()).add(name)
             if etype in ("EXTERNAL_SYMBOL", "EXTERNAL"):

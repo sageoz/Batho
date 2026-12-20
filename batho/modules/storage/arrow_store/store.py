@@ -140,23 +140,6 @@ PSEUDO_TARGET_PREFIXES = (
 )
 
 
-def _stub_target_matches(r_tgt: str, unresolved_target: str) -> bool:
-    """Match a scoped stub rel target against a dangling ref name.
-
-    The ref key sits after the last ``::`` (scoped stubs carry a
-    dot-normalized ref key since the stub ref-key fix) or directly after the
-    ``unresolved:`` prefix (legacy unscoped IDs). Both sides are normalized to
-    dotted form; the full ref key or its last segment must match, mirroring
-    ``lookup_candidates``' normalization. The legacy ``split(":")[1]`` probe
-    grabbed the caller *scope* segment and could never match a scoped stub.
-    """
-    ref_key = r_tgt[len("unresolved:"):].rsplit("::", 1)[-1].strip()
-    want = str(unresolved_target).replace("::", ".").strip()
-    if not ref_key or not want:
-        return False
-    return ref_key == want or ref_key.rsplit(".", 1)[-1] == want.rsplit(".", 1)[-1]
-
-
 class BsgScratchStore:
     """Arrow IPC + zstd scratch store for BSG build/patch runs.
 
@@ -435,11 +418,16 @@ class BsgScratchStore:
     # Phase H: resolve dangling references (pure Python, no SQL)
     # ------------------------------------------------------------------
 
-    def resolve_dangling(self, db: Any) -> int:
-        """Resolve dangling references using in-memory dict join + proximity scoring.
+    def resolve_dangling(self, db: Any = None) -> int:
+        """Resolve dangling references within the BSG scratch store only.
 
-        Mirrors the logic of engine.resolve_dangling_references() but operates
-        on Arrow files instead of legacy SQLite tables.
+        Uses in-memory dict join + proximity scoring, appends resolved rows to
+        ``relationships.ipc``, and clears ``dangling.ipc``. The Arrow Bundle
+        artifact is never mutated: ``rels_views`` is not rewritten here.
+        Passing a non-None ``db`` emits an explicit
+        ``dangling_rels_view_update_unsupported`` warning so callers do not
+        mistake this scratch-store repair for artifact-view reconciliation.
+
         Returns the count of successfully resolved relationships.
         """
         if not self.dangling_path.exists():
@@ -554,7 +542,6 @@ class BsgScratchStore:
                 src_key_to_file[ekey] = efile
 
         rels_to_insert: list[tuple] = []
-        resolution_map: dict[str, list[dict]] = defaultdict(list)
 
         for src_key, ref_name, rel_type in zip(src_keys_list, tgt_names_list, rel_types_list):
             if not ref_name or not rel_type:
@@ -573,16 +560,6 @@ class BsgScratchStore:
                 tgt_key = id_to_key.get(target_id)
                 if tgt_key is not None:
                     rels_to_insert.append((src_key, tgt_key, rel_type, self.run_internal_id, "{}"))
-                    src_id = self._entity_val.get(src_key)
-                    if src_id and src_file:
-                        resolution_map[src_file].append(
-                            {
-                                "source_id": src_id,
-                                "relation_type": rel_type,
-                                "unresolved_target": ref_name,
-                                "resolved_target": target_id,
-                            }
-                        )
 
         if rels_to_insert:
             # Deduplicate against existing relationships
@@ -615,13 +592,17 @@ class BsgScratchStore:
                     # Re-compact relationships to merge resolved rels
                     self._recompact_relationships_only()
 
-        # Patch bsg_rel_view blobs in Arrow Bundle file_artifacts
-        if resolution_map and db is not None:
-            self._patch_rel_blobs(db, resolution_map)
+        resolved_count = len(rels_to_insert)
+        if db is not None:
+            LOGGER.warning(
+                "dangling_rels_view_update_unsupported",
+                run_uuid=self.run_uuid,
+                resolved_count=resolved_count,
+                note="resolve_dangling updates the BSG scratch store only; rels_views is not rewritten",
+            )
 
         # Overwrite dangling with empty table (resolution complete)
         write_empty_dangling(self.dangling_path)
-        resolved_count = len(rels_to_insert)
         LOGGER.info("dangling_resolved", count=resolved_count, run_uuid=self.run_uuid)
         return resolved_count
 
@@ -655,67 +636,6 @@ class BsgScratchStore:
         compact_relationships(deduped, self.relationships_path)
         if stream_path.exists():
             stream_path.unlink(missing_ok=True)
-
-    def _patch_rel_blobs(self, db: Any, resolution_map: dict[str, list[dict]]) -> None:
-        """Update bsg_rel_view blobs in Arrow Bundle file_artifacts for resolved targets."""
-        import io
-        import msgpack
-        import zstandard as zstd
-
-        cctx = zstd.ZstdCompressor(level=3)
-        dctx = zstd.ZstdDecompressor()
-
-        for file_path, resolutions in resolution_map.items():
-            try:
-                with db.connection(read_only=True) as conn:
-                    row = conn.execute(
-                        """SELECT bsg_rel_view FROM file_artifacts
-                           WHERE run_id = ? AND file_id = (SELECT id FROM string_dict WHERE val = ?)""",
-                        (self.run_internal_id, file_path),
-                    ).fetchone()
-                if not row or not row["bsg_rel_view"]:
-                    continue
-
-                rels_blob = row["bsg_rel_view"]
-                rels_decompressed = dctx.decompress(rels_blob)
-                rels_minified = msgpack.unpackb(rels_decompressed)
-
-                updated = False
-                for rel in rels_minified:
-                    r_src = rel.get("s")
-                    r_type = rel.get("rt")
-                    r_tgt = rel.get("t")
-                updated = False
-                for rel in rels_minified:
-                    r_src = rel.get("s")
-                    r_type = rel.get("rt")
-                    r_tgt = rel.get("t")
-                    for res in resolutions:
-                        is_match = False
-                        if r_src == res["source_id"] and r_type == res["relation_type"]:
-                            if r_tgt == res["unresolved_target"]:
-                                is_match = True
-                            elif isinstance(r_tgt, str) and r_tgt.startswith("unresolved:"):
-                                is_match = _stub_target_matches(r_tgt, res["unresolved_target"])
-                        if is_match:
-                            rel["t"] = res["resolved_target"]
-                            updated = True
-                            break
-                        if is_match:
-                            rel["t"] = res["resolved_target"]
-                            updated = True
-                            break
-
-                if updated:
-                    new_blob = cctx.compress(msgpack.packb(rels_minified))
-                    with db.transaction() as conn:
-                        conn.execute(
-                            """UPDATE file_artifacts SET bsg_rel_view = ?
-                               WHERE run_id = ? AND file_id = (SELECT id FROM string_dict WHERE val = ?)""",
-                            (new_blob, self.run_internal_id, file_path),
-                        )
-            except Exception as e:
-                LOGGER.warning("failed_to_patch_rel_blob", file_path=file_path, error=str(e))
 
     # ------------------------------------------------------------------
     # Patch support: open current/ store filtered for changed files
