@@ -1,0 +1,60 @@
+# Cross-package underscore-name imports that remain after the Wave 0 gate.
+# Format:
+#   source_file | target_module | imported_name[, imported_name...] | FINDING-ID[, FINDING-ID...]
+# This file is a shrinking allowlist: every entry must cite a finding ID, and
+# tests/architecture/test_import_direction.py fails on both new violations and
+# stale entries (fix a finding -> remove its entry).
+
+batho/cli/communities.py | batho.orchestrator.build | _ensure_agent_layout_best_effort | ARCH-CLI-002, ARCH-ENRICH-001, ARCH-ORCH-005
+batho/cli/communities.py | batho.orchestrator.plugins_apply | _load_graph_from_artifact | ARCH-CLI-002, ARCH-ENRICH-001, ARCH-ORCH-005
+batho/cli/install.py | batho.install.mcp_config | _mcp_table | ARCH-ENRICH-001
+batho/cli/plugins.py | batho_plugin.rule_engine | _agent_plugins_dir_for, _discover_packaged_plugins, _effective_custom_rules_dir, _plugin_alias, _resolve_custom_rules_path | ARCH-ENRICH-001, ARCH-SDK-008
+batho/core/schemas.py | batho.utils.hash | _is_binary | ARCH-XCUT-002
+batho/mcp/merged/capabilities.py | batho.mcp.status | _read_table, _table_rows | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/capabilities.py | batho.mcp.tools | _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/changes.py | batho.mcp.tools | _PAGINATION_SCHEMA, _check_artifact_for_repo, _err, _file_paths_map, _manifest_gen, _mark_schema, _pagination_block, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/communities.py | batho.mcp.tools | _PAGINATION_SCHEMA, _check_artifact_for_repo, _err, _manifest_gen, _pagination_block, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/context.py | batho.mcp.tools | _canonicalize_untrusted_path, _coerce_limits, _err, _file_paths_map, _mark_schema, _quarantined_entity_ids, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/entity.py | batho.mcp.tools | _coerce_limits, _err, _file_paths_map, _manifest_gen, _mark_schema, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema, _validate_rel_filters | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/file.py | batho.mcp.tools | _coerce_limits, _err, _manifest_gen, _mark_schema, _pagination_block, _resolve_field_projection, _resolve_repo, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/file.py | batho.utils.path_sanitizer | _canonicalize_untrusted_path | ARCH-MCP-MERGED-038
+batho/mcp/merged/impact.py | batho.mcp.tools | _PAGINATION_SCHEMA, _canonicalize_untrusted_path, _check_artifact_for_repo, _check_rel_filter_columns, _coerce_limits, _err, _file_paths_map, _manifest_gen, _mark_schema, _pagination_block, _quarantined_entity_ids, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema, _validate_rel_filters | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/metadata.py | batho.mcp.errors | _err | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/metadata.py | batho.mcp.tools | _PAGINATION_SCHEMA, _check_artifact_for_repo, _coerce_limits, _manifest_gen, _pagination_block, _quarantined_entity_ids, _resolve_repo, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/overview.py | batho.mcp.status | _read_table, _table_rows | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/overview.py | batho.mcp.tools | _check_artifact_for_repo, _err, _mark_schema, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/query.py | batho.mcp.tools | _EDGE_OUTPUT_SCHEMA, _PAGINATION_SCHEMA, _canonicalize_untrusted_path, _check_rel_filter_columns, _coerce_limits, _err, _expand_entity_categories, _file_paths_map, _filter_table_by_metadata, _manifest_gen, _mark_schema, _pagination_block, _quarantined_entity_ids, _resolve_repo, _tool_meta, _tool_output_schema, _validate_rel_filters | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/refine_plan.py | batho.mcp.errors | _err | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/refine_plan.py | batho.mcp.status | _file_paths_by_id, _raw_refinement_config, _read_table, _table_rows | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/refine_plan.py | batho.mcp.tools | _check_artifact_for_repo, _manifest_gen, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/refine_plan.py | batho.modules.enrich.gap_report | _is_noise_path, _noise_sets | ARCH-MCP-MERGED-038
+batho/mcp/merged/refine_plan.py | batho.orchestrator.refine_loop | _scan_plugin_hashes | ARCH-MCP-MERGED-038
+batho/mcp/merged/refine_plan.py | batho_plugin.rule_engine | _plugin_file_state | ARCH-MCP-MERGED-038
+batho/mcp/merged/refine_validate.py | batho.mcp.status | _read_table, _table_rows | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/refine_validate.py | batho.mcp.tools | _check_artifact_for_repo, _err, _mark_schema, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/merged/refine_validate.py | batho.modules.graph.community | _CLUSTERING_RELATIONS | ARCH-MCP-MERGED-038
+batho/mcp/merged/verify.py | batho.mcp.tools | _check_artifact_for_repo, _err, _file_paths_map, _manifest_gen, _mark_schema, _resolve_repo, _resolve_repo_target, _tool_meta, _tool_output_schema | ARCH-MCP-002, ARCH-MCP-015
+batho/mcp/status.py | batho.modules.enrich.gap_report | _noise_sets | ARCH-MCP-015, ARCH-XCUT-002
+batho/mcp/tools.py | batho.cli.plugins | _default_plugins_dir, _plugin_files_in_dir | ARCH-CLI-002, ARCH-MCP-015, ARCH-XCUT-003
+batho/mcp/tools.py | batho.modules.enrich.gap_report | _noise_sets | ARCH-MCP-015, ARCH-XCUT-002
+batho/mcp/tools.py | batho.orchestrator.refine_loop | _scan_plugin_hashes | ARCH-MCP-015, ARCH-XCUT-002
+batho/mcp/tools.py | batho.utils.path_sanitizer | _canonicalize_untrusted_path | ARCH-MCP-015, ARCH-XCUT-002
+batho/mcp/tools.py | batho_plugin.rule_engine | _plugin_file_state | ARCH-MCP-015, ARCH-SDK-008
+batho/modules/enrich/community_review.py | batho.orchestrator.plugins_apply | _load_graph_from_artifact | ARCH-ORCH-005, ARCH-XCUT-002
+batho/modules/enrich/fixture_gate.py | batho.orchestrator.plugins_apply | _load_graph_from_artifact | ARCH-ORCH-005, ARCH-XCUT-002
+batho/modules/enrich/fixture_gate.py | batho_plugin.rule_engine | _detect_rule_conflicts | ARCH-SDK-008, ARCH-XCUT-002
+batho/modules/enrich/gap_report.py | batho.orchestrator.plugins_apply | _load_graph_from_artifact | ARCH-ORCH-005, ARCH-XCUT-002
+batho/modules/enrich/report.py | batho.orchestrator.plugins_apply | _load_graph_from_artifact | ARCH-ORCH-005, ARCH-XCUT-002
+batho/modules/enrich/scoring.py | batho.orchestrator.plugins_apply | _load_graph_from_artifact | ARCH-ORCH-005, ARCH-XCUT-002
+batho/modules/extraction/pipeline.py | batho.modules.storage.arrow_bundle.helpers | _minify_graph_payload | ARCH-XCUT-002
+batho/modules/graph/builder/codegraph.py | batho.modules.extraction.submodules.parser_factory.registry | _EXT_TO_LANG | ARCH-XCUT-002
+batho/modules/graph/rule_completion.py | batho.modules.storage.arrow_bundle.writer | _STUB_POSTPASS_META_KEYS | ARCH-XCUT-002
+batho/modules/integrity/checkers/graph_checker.py | batho.core.config.loader | _get_config_cached_for_root | ARCH-XCUT-002
+batho/modules/integrity/checkers/graph_checker.py | batho.modules.storage.arrow_bundle.helpers | _expand_graph_payload | ARCH-XCUT-002
+batho/modules/storage/arrow_bundle/bundle.py | batho.core.config.loader | _get_config_cached_for_root | ARCH-XCUT-002
+batho/modules/storage/arrow_bundle/incremental.py | batho.modules.graph.incremental | _collect_candidate_files | ARCH-XCUT-002
+batho/orchestrator/build.py | batho.modules.storage.arrow_bundle.helpers | _accumulate_scratch_rows, _expand_graph_payload | ARCH-ORCH-005
+batho/orchestrator/build.py | batho.utils.hash | _is_binary | ARCH-ORCH-005
+batho/orchestrator/patch.py | batho.modules.graph.builder.codegraph | _merge_external_scope | ARCH-ORCH-005
+batho/orchestrator/plugins_apply.py | batho.modules.storage.arrow_bundle.writer | _AGENT_METADATA_EXTRA_KEYS, _STUB_POSTPASS_META_KEYS | ARCH-ORCH-005
+sdk/batho_plugin/external/__init__.py | batho_plugin.packs | _is_rule_plugin_file | ARCH-SDK-008

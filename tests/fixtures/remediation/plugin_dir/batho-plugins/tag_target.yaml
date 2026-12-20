@@ -1,0 +1,17 @@
+schema_version: bsg-plugin.v2
+plugin_id: tag_target
+name: Tag Target
+version: 1.0.0
+enabled: true
+rules:
+  - rule_id: tag-target
+    name: tag-target
+    description: Tag target entities for the determinism fixture
+    severity: info
+    priority: 10
+    enabled: true
+    matchers:
+      entity_types: [function, class, method]
+      name_patterns: ["target"]
+    actions:
+      add_usn_tags: [targettag]

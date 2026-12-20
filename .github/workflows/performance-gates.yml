@@ -1,0 +1,45 @@
+name: Performance Gates
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: performance-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark-gates:
+    name: Benchmark gate harness
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --all-extras
+
+      - name: Run benchmark gates
+        run: |
+          uv run python benchmarks/gate_harness.py \
+            --root . \
+            --gates cold,patch,stdlib \
+            --cold-budget 60 \
+            --patch-fixed-budget-ms 4000 \
+            --patch-files 500 \
+            --patch-files2 1000 \
+            --change-sets 1,10 \
+            --repeats 2
