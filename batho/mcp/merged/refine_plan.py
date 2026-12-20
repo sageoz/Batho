@@ -29,6 +29,7 @@ from batho.mcp._support import (
     tool_output_schema,
 )
 from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
+from batho.mcp.merged.communities import build_candidate_graph_view
 from batho.mcp.metadata import parse_metadata
 from batho.mcp.status import read_table_or_none, table_rows, file_paths_by_id
 from batho.modules.agent_layer.residuals import read_residuals
@@ -831,7 +832,7 @@ def _community_worklist(
         candidates = list(bundle_candidates)
         candidates_source = "bundle"
     else:
-        candidates = _derive_candidates(all_rows, root)
+        candidates = _derive_candidates(all_rows, root, reader=reader)
         candidates_source = "derived"
     if scope is not None:
         kept_ids = all_row_ids
@@ -870,6 +871,8 @@ def _community_worklist(
 def _derive_candidates(
     rows: list[dict[str, Any]],
     root: Path,
+    *,
+    reader: Any = None,
 ) -> list[dict[str, Any]]:
     try:
         from batho.modules.graph.community_decisions import build_candidates
@@ -905,7 +908,7 @@ def _derive_candidates(
         return list(
             build_candidates(
                 rows,
-                None,
+                build_candidate_graph_view(reader, rows),
                 min_community_entities=min_entities,
                 max_cluster_size=max_cluster,
             )

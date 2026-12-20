@@ -602,7 +602,7 @@ class _CandidateGraphView:
         return self._degrees.get(entity_id, 0)
 
 
-def _candidate_graph_view(
+def build_candidate_graph_view(
     reader: Any,
     rows: list[dict[str, Any]],
 ) -> Any:
@@ -677,7 +677,7 @@ def _derive_candidates(
         cfg.get("max_cluster_size", DEFAULT_MAX_CLUSTER_SIZE),
         DEFAULT_MAX_CLUSTER_SIZE,
     )
-    graph = _candidate_graph_view(reader, rows)
+    graph = build_candidate_graph_view(reader, rows)
     try:
         return list(
             build_candidates(
