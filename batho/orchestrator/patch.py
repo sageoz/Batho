@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
-from batho.core.config import get_config_cached, set_active_root
+from batho.core.config import get_config_for_root, set_active_root
 from batho.utils.logging import get_logger
 from batho.utils.memory_monitor import get_rss_mb, should_flush_for_memory
 
@@ -419,7 +419,7 @@ def run_patch(options: PatchOptions) -> PatchResult:
             return PatchResult(success=False, warnings=[msg])
 
         base_run_internal_id = db.get_run_internal_id(base_run_uuid)
-        cfg = get_config_cached()
+        cfg = get_config_for_root(root)
         _cp_hits_total: dict = {}
         _cp_plugins: dict = {}
         memory_cfg = cfg.get("memory", {})
@@ -675,18 +675,17 @@ def run_patch(options: PatchOptions) -> PatchResult:
 
         if added_or_modified:
             bsg_cfg = dict(cfg.get("bsg", {}))
+            bsg_cache_enabled = bool(
+                (bsg_cfg.get("cache") or {}).get("enabled", True)
+            )
             cache_cfg = dict(bsg_cfg.get("cache", {}))
             cache_cfg["enabled"] = True
             cache_cfg["path"] = str(bundle_dir)
             bsg_cfg["cache"] = cache_cfg
 
             # --- Extraction AST cache configuration ---
-            extraction_cfg = cfg.get("extraction", {})
-            if isinstance(extraction_cfg, BaseModel):
-                extraction_cfg = extraction_cfg.model_dump()
-            extraction_cache_cfg = extraction_cfg.get("cache", {})
             ast_cache_dir = None
-            if extraction_cache_cfg.get("enabled", True):
+            if bsg_cache_enabled:
                 cache_dir = cfg.get("paths", {}).get("cache_dir")
                 if cache_dir:
                     ast_cache_dir = str(Path(cache_dir))

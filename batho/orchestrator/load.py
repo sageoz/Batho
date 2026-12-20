@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from batho.core.config import set_active_root
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="orchestrator.load")
@@ -42,7 +41,6 @@ def run_load(options: LoadOptions) -> LoadResult:
     if not artifact_path.exists():
         return LoadResult(success=False, message=f"Artifact path not found: {artifact_path}")
 
-    set_active_root(root)
     bundle_dir = resolve_bundle_dir(root)
     meta_path = bundle_dir / "meta.json"
 

@@ -203,10 +203,10 @@ def _load_rows_and_graph(root):
     return db, rows, graph
 
 
-def _community_cfg() -> dict:
-    from batho.core.config.loader import get_config_cached
+def _community_cfg(root) -> dict:
+    from batho.core.config.loader import get_config_for_root
 
-    cfg = get_config_cached()
+    cfg = get_config_for_root(root)
     community_cfg = (cfg.get("community_detection") or {})
     if hasattr(community_cfg, "model_dump"):
         community_cfg = community_cfg.model_dump()
@@ -375,7 +375,7 @@ def run_communities_apply(
     if rows is None:
         return {"status": "no_communities", "fragments_merged": fragments_merged}
 
-    community_cfg = _community_cfg()
+    community_cfg = _community_cfg(root)
     max_card_tokens = int(community_cfg.get("max_card_tokens", 200))
     expected_hash = compute_bundle_hash(rows, graph, max_card_tokens)
 
@@ -515,14 +515,14 @@ def run_communities_apply(
             }
         refinement_score = None
         try:
-            from batho.core.config.loader import get_config_cached
+            from batho.core.config.loader import get_config_for_root
             from batho.modules.enrich.scoring import build_val_bpb
 
             refinement_score = build_val_bpb(
                 profile,
                 arts.get("enrich_score"),
                 summary,
-                get_config_cached().get("refinement_loop"),
+                get_config_for_root(root).get("refinement_loop"),
             )
         except Exception as exc:
             LOGGER.warning("refinement_score_failed", error=str(exc))

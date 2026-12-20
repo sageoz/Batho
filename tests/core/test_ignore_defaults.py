@@ -186,30 +186,34 @@ class TestSkipBreakdown:
         import structlog.testing
 
         import batho.modules.graph.builder.codegraph as codegraph_mod
-        from batho.core.config import get_config_cached
+        from batho.core.config import get_config_with_root, set_active_root
         from batho.modules.graph.builder.codegraph import CodeGraphIndexer
 
         (tmp_path / ".gitignore").write_text("ignored.txt\n", encoding="utf-8")
         (tmp_path / "ignored.txt").write_text("x", encoding="utf-8")
         (tmp_path / "main.py").write_text("x = 1\n", encoding="utf-8")
 
-        cfg = copy.deepcopy(get_config_cached())
+        cfg = copy.deepcopy(get_config_with_root(tmp_path))
         cfg.setdefault("indexer", {})["ignore_defaults"] = False
         monkeypatch.setattr(codegraph_mod, "get_config_cached", lambda: cfg)
 
-        indexer = CodeGraphIndexer(
-            cache_path=str(tmp_path / ".cache_test"), root=str(tmp_path)
-        )
+        set_active_root(tmp_path)
         try:
-            with structlog.testing.capture_logs() as logs:
-                indexer.build_graph(
-                    root=str(tmp_path),
-                    max_workers=1,
-                    verbose=False,
-                    ast_cache_enabled=False,
-                )
+            indexer = CodeGraphIndexer(
+                cache_path=str(tmp_path / ".cache_test"), root=str(tmp_path)
+            )
+            try:
+                with structlog.testing.capture_logs() as logs:
+                    indexer.build_graph(
+                        root=str(tmp_path),
+                        max_workers=1,
+                        verbose=False,
+                        ast_cache_enabled=False,
+                    )
+            finally:
+                indexer.close()
         finally:
-            indexer.close()
+            set_active_root(None)
 
         events = [e for e in logs if e.get("event") == "ignore_skip_breakdown"]
         assert events, "ignore_skip_breakdown log not emitted"

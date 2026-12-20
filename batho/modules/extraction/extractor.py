@@ -68,11 +68,11 @@ def _sanitize_identifier(name: str) -> str:
 
 def _file_to_descriptors(filepath: str) -> list[tuple[str, DescriptorSuffix]]:
     from pathlib import Path
-    from batho.core.config import get_active_root
+    from batho.core.config import ConfigRootNotSetError, get_active_root
     path_obj = Path(filepath)
     try:
         path_obj = path_obj.relative_to(get_active_root())
-    except ValueError:
+    except (ValueError, ConfigRootNotSetError):
         pass
     posix_path = path_obj.with_suffix("").as_posix()
     parts = [p for p in posix_path.split("/") if p]

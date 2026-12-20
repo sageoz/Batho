@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from batho.core.config import set_active_root
+from batho.core.config import get_config_for_root, set_active_root
 from batho.modules.storage.arrow_bundle.writer import (
     _AGENT_METADATA_EXTRA_KEYS,
     _STUB_POSTPASS_META_KEYS,
@@ -311,7 +311,6 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
         )
     set_active_root(root)
 
-    from batho.core.config.loader import get_config_cached
     from batho_plugin.rule_engine import (
         apply_rule_plugins,
         build_rule_telemetry,
@@ -325,7 +324,7 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
     from batho.modules.storage.arrow_bundle import resolve_bundle_dir
     from batho.modules.storage.arrow_bundle.bundle import BathoBundle
 
-    cfg = get_config_cached()
+    cfg = get_config_for_root(root)
     # ENR-09: guard before BathoBundle construction — it eagerly mkdirs
     # .batho/artifact/; `plugins apply` on a bare checkout shouldn't create it.
     if not resolve_bundle_dir(root).exists():

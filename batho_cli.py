@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 from batho import __version__
-from batho.core.config.loader import get_config_cached
+from batho.core.config.loader import get_config_for_root, set_active_root
 from batho.utils.logging import configure_logging_from_dict
 
 
@@ -64,13 +65,14 @@ def main() -> None:
         parser.print_help()
         sys.exit(0)
 
-    # Resolve config from the target --root directory, not the invocation CWD.
-    if hasattr(args, "root") and args.root is not None:
-        from pathlib import Path
-        from batho.core.config import set_active_root
-        set_active_root(Path(args.root).resolve())
-
-    configure_logging_from_dict(get_config_cached()["logging"])
+    root_arg = getattr(args, "root", None)
+    root = (
+        Path(root_arg).resolve()
+        if root_arg is not None
+        else Path.cwd().resolve()
+    )
+    set_active_root(root)
+    configure_logging_from_dict(get_config_for_root(root)["logging"])
 
     if hasattr(args, "func"):
         exit_code = args.func(args)

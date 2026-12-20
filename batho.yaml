@@ -55,7 +55,6 @@ graph:
 flags:
   fail_on_warning: false
   strict: false
-  audit_log_enabled: true
 mcp:
   enabled: true
   tools:
@@ -78,7 +77,6 @@ rules:
   custom_rules_dir: null
   custom_rules_inline: []
   strict_validation: false
-  cache_ttl: 3600
   fail_on_rule_error: false
 plugins:
   overrides: {}
@@ -91,13 +89,7 @@ plugins:
   reextract_on_drift: true
   telemetry:
     hooks_metadata: false
-  host:
-    dispatch_order: priority_then_id
 artifact_blobs:
-  file_artifacts:
-    bsg_agent_view: true
-    bsg_storage_view: true
-    bsg_rel_view: true
   run_artifacts:
     context_overview: true
     telemetry_metrics: true
@@ -122,10 +114,8 @@ bsg:
   parallel:
     enabled: true
     max_workers: 16
-    chunk_size: 50
   cache:
     enabled: true
-    max_size_mb: 1024
     ttl_days: 30
   symbol_resolution:
     enabled: true
@@ -134,16 +124,12 @@ bsg:
     error_recovery: true
     skip_comments: false
   bidirectional:
-    enabled: true
     include_gaps: true
-    verify_integrity: false
-    storage_view: false
 dependency:
   enabled: true
   introspection:
     enabled: true
     mode: shallow
-    venv_auto_detect: true
     timeout_seconds: 5
     full_scan: false
     popular_packages_db_path: null
@@ -152,15 +138,7 @@ dependency:
   stdlib:
     enabled: true
     languages: null
-  cache:
-    enabled: true
-    ttl_days: 90
-  max_deps_per_manifest: 500
 extraction:
-  cache:
-    enabled: true
-    ttl_days: 30
-    max_entries: 5000
   extract_parameters: false
   extract_type_parameters: false
   rationale_markers:
@@ -209,7 +187,6 @@ refinement_loop:
   unattended_enabled: false
   budget_minutes: 45.0
   recovery_budget_pct: 10.0
-  adjudication_call_budget: 50
   min_delta: 0.005
   protected_metrics:
   - hidden
@@ -227,7 +204,6 @@ refinement_loop:
     dangling_edge_pct: 5.0
   stall:
     drift_k: 3
-  ci_require: none
   strict_comparability: false
 skills:
   auto_install: true

@@ -14,45 +14,28 @@ from batho.utils.path_sanitizer import PathSecurityError
 
 
 class TestSetActiveRoot:
-    """BUG-01: Verify cache is busted when active root changes."""
+    """ARCH-CORE-002: root-keyed cache — switching active root keeps other roots cached."""
 
-    def test_set_active_root_clears_config_cache(self, tmp_path: Path):
-        """Verify that calling set_active_root clears the configuration lru_cache.
+    def test_set_active_root_retains_root_keyed_cache(self, tmp_path: Path):
+        from batho.core.config import get_config_for_root, set_active_root
+        from batho.core.config.loader import ConfigProvider, _DEFAULT_PROVIDER
 
-        Scenario:
-            An active root is set, populating the config cache. Then, the active root is changed.
-
-        Execution Flow:
-            1. Clear the config cache and populate it with initial tmp_path.
-            2. Verify the cache size is at least 1.
-            3. Switch active root by calling set_active_root(new_root).
-            4. Verify the cache size is cleared (currsize == 0).
-            5. Access cache with new root and verify it is re-populated.
-
-        Expectations:
-            - The lru_cache for _get_config_cached_for_root is cleared on active root changes.
-            - Cache size goes down to 0 after set_active_root, and increases on subsequent reads.
-        """
-        # Populate the cache first
-        _get_config_cached_for_root.cache_clear()
-        initial = _get_config_cached_for_root(tmp_path)
-        info_before = _get_config_cached_for_root.cache_info()
-        assert info_before.currsize >= 1
-
-        # Switch root — this must clear the cache
+        _DEFAULT_PROVIDER.invalidate()
+        initial = get_config_for_root(tmp_path)
         new_root = tmp_path / "subdir"
         new_root.mkdir()
         set_active_root(new_root)
 
-        info_after = _get_config_cached_for_root.cache_info()
-        assert info_after.currsize == 0, (
-            "set_active_root did not clear the config cache"
-        )
+        assert tmp_path.resolve() in _DEFAULT_PROVIDER.cached_roots()
+        second = get_config_for_root(new_root)
+        assert new_root.resolve() in _DEFAULT_PROVIDER.cached_roots()
+        assert initial is get_config_for_root(tmp_path)
+        assert second is get_config_for_root(new_root)
 
-        # Side-effect: next call re-populates the cache
-        _ = _get_config_cached_for_root(new_root)
-        assert _get_config_cached_for_root.cache_info().currsize >= 1
-
+        provider = ConfigProvider()
+        provider.get(tmp_path)
+        provider.invalidate(tmp_path)
+        assert tmp_path.resolve() not in provider.cached_roots()
 
 class TestSafeNestedHelpers:
     """BUG-10: _safe_get_nested and _safe_set_nested guard against invalid keys."""

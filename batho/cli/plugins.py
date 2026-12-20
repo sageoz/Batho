@@ -174,10 +174,9 @@ def _cmd_fingerprint(args: argparse.Namespace) -> int:
     from batho_plugin.fingerprint import fingerprint_from_host
 
     root = getattr(args, "root", None) or Path(".")
-    from batho.core.config.loader import get_config_cached, set_active_root
+    from batho.core.config.loader import get_config_for_root
 
-    set_active_root(root)
-    cfg = get_config_cached()
+    cfg = get_config_for_root(root)
     plugins_cfg = cfg.get("plugins", {}) or {}
     try:
         host = load_host(config={"plugins": plugins_cfg})
@@ -198,10 +197,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     from batho_plugin.fingerprint import fingerprint_from_host
 
     root = getattr(args, "root", None) or Path(".")
-    from batho.core.config.loader import get_config_cached, set_active_root
+    from batho.core.config.loader import get_config_for_root
 
-    set_active_root(root)
-    cfg = get_config_cached()
+    cfg = get_config_for_root(root)
     plugins_cfg = cfg.get("plugins", {}) or {}
 
     report: dict = {"root": str(Path(root).resolve())}
@@ -279,14 +277,13 @@ def _default_plugins_dir(root: Path) -> Path:
     empty string disables directory scanning; the returned sentinel path
     never exists, so callers observe an empty plugin set.
     """
-    from batho.core.config.loader import get_config_cached, set_active_root
+    from batho.core.config.loader import get_config_for_root
     from batho_plugin.rule_engine import (
         _agent_plugins_dir_for,
         _effective_custom_rules_dir,
     )
 
-    set_active_root(root)
-    cfg = get_config_cached()
+    cfg = get_config_for_root(root)
     dir_value = (cfg.get("rules", {}) or {}).get("custom_rules_dir")
     if dir_value is None:
         try:
@@ -473,7 +470,7 @@ def _yaml_head_meta(path: Path) -> dict[str, str]:
 
 def _cmd_list(args: argparse.Namespace) -> int:
     """§8.1: show plugin class, type, stages, and version."""
-    from batho.core.config.loader import get_config_cached, set_active_root
+    from batho.core.config.loader import get_config_for_root
     from batho_plugin.rule_engine import (
         _discover_packaged_plugins,
         _plugin_alias,
@@ -481,8 +478,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
     )
 
     root = Path(args.root).resolve()
-    set_active_root(root)
-    cfg = get_config_cached()
+    cfg = get_config_for_root(root)
     rules_cfg = cfg.get("rules", {}) or {}
     plugins_cfg = cfg.get("plugins", {}) or {}
     external_cfg = rules_cfg.get("plugins_external") or plugins_cfg.get(

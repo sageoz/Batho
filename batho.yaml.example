@@ -1,6 +1,5 @@
 # Batho unified root configuration — v1.2.0
 # Copy this file to ./batho.yaml and edit values for your environment.
-# All state is persisted in a single SQLite artifact: artifact_<dirname>.batho
 schema_version: batho-config.v1
 
 logging:
@@ -76,7 +75,6 @@ graph:
 flags:
   fail_on_warning: false
   strict: false
-  audit_log_enabled: true   # Enable patch audit trail in run_artifacts
 
 # MCP server tool exposure
 mcp:
@@ -156,7 +154,6 @@ dependency:
   introspection:
     enabled: true           # Introspect installed packages (Python venv, etc.)
     mode: shallow           # shallow (exports only) | deep (recursive)
-    venv_auto_detect: true  # Look for .venv in root automatically
     timeout_seconds: 5      # Subprocess timeout for introspecting one package
     # true = attempt every declared dependency (subject to the env-skip
     # policy and no-ecosystem classification); false = only packages in
@@ -182,10 +179,6 @@ dependency:
                             # ["python", "javascript", "go", "rust"]
     # Introspection now supports npm, Cargo, Go modules, and Maven artifacts
     # in addition to Python packages.
-  cache:
-    enabled: true           # Persist indexed symbols across runs
-    ttl_days: 90
-  max_deps_per_manifest: 500
 
 # Multi-repo / monorepo workspace scoping (optional — omit entirely for
 # single-package repos). Each discovered manifest dir maps to a package
@@ -212,13 +205,9 @@ memory:
   rss_flush_threshold_mb: 1000.0  # persist-and-release early, below critical
   max_per_worker_mb: 150.0       # RAM-based worker cap; conservative for Python + tree-sitter
 
-# Fine-grained control over which blobs are written to the SQLite artifact.
+# Fine-grained control over which run-artifact blobs are written.
 # Disable blobs you don't need to reduce artifact size.
 artifact_blobs:
-  file_artifacts:           # Blobs per file in file_artifacts table
-    bsg_agent_view: true    # LLM-optimised structural nodes (lightweight)
-    bsg_storage_view: true  # Full-fidelity delta blobs (raw_content, syntax_glue)
-    bsg_rel_view: true      # Relationships array
   run_artifacts:            # Blobs per run in run_artifacts table
     context_overview: true  # Language / file category / entity distribution
     telemetry_metrics: true # Duration phases, cache stats, file/entity counts
@@ -259,7 +248,6 @@ rules:
   custom_rules_dir: null
   custom_rules_inline: []   # Inline rules (same schema as file-based)
   strict_validation: false  # Fail on invalid plugin/custom rules
-  cache_ttl: 3600           # Rule cache TTL in seconds
   fail_on_rule_error: false
 
   # Example custom rules:
@@ -290,9 +278,6 @@ plugins:
   reextract_on_drift: true  # patch: full re-extract when plugin fingerprint drifts (set false to warn-only)
   telemetry:
     hooks_metadata: false   # debug: stamp bsg.hooks provenance (plugin ids) on entities
-  host:
-    dispatch_order: priority_then_id  # reserved: only valid value; hooks dispatch
-                                      # priority-desc then plugin_id-asc (config lock)
   overrides: {}
   # Example override:
   # overrides:
@@ -304,11 +289,9 @@ bsg:
   parallel:
     enabled: true
     max_workers: 16         # Max parallel BSG workers (1-32)
-    chunk_size: 50          # Files per parallel chunk
 
   cache:
     enabled: true
-    max_size_mb: 1024       # In-process BSG cache size limit
     ttl_days: 30            # BSG cache entry TTL
 
   symbol_resolution:
@@ -320,17 +303,10 @@ bsg:
     skip_comments: false
 
   bidirectional:
-    enabled: true           # Enable bidirectional BSG (lossless reconstruction)
     include_gaps: true      # Emit SYNTAX_GLUE entities for 100% byte coverage
-    verify_integrity: false # Enforce hash verification during reconstruction
-    storage_view: false     # Persist raw_content in storage view (larger artifact)
 
-# Extraction module — AST caching and parser configuration
+# Extraction module — parser and rationale configuration
 extraction:
-  cache:
-    enabled: true           # Persist parsed AST to disk for cross-session reuse
-    ttl_days: 30             # Days before cached AST entries expire
-    max_entries: 5000        # Maximum cached files (oldest evicted first)
   # Opt-in entity extraction flags (default: false to avoid entity-count inflation)
   extract_parameters: false       # Extract function/method parameters as PARAMETER entities
   extract_type_parameters: false  # Extract generic type parameters (T, K, V) as TYPE_PARAMETER entities
@@ -366,15 +342,15 @@ community_detection:
 # defaults live in ~/.config/batho/batho.yaml (or $BATHO_CONFIG) and repo
 # batho.yaml overrides per repo (deep merge — partial maps inherit the rest).
 # Safety keys `mode`/`unattended_enabled` may be NARROWED by any layer but
-# WIDENED only by env (BATHO_REFINEMENT_MODE / BATHO_REFINEMENT_UNATTENDED):
-# a repo checkout cannot re-enable unattended mutation your global config
-# disabled. Session env: BATHO_REFINEMENT_MODE=shadow|apply.
+# WIDENED only by the global user config or BATHO_* env
+# (BATHO_REFINEMENT_MODE / BATHO_REFINEMENT_UNATTENDED): a repo checkout
+# alone can never arm unattended mutation. Session env:
+# BATHO_REFINEMENT_MODE=shadow|apply.
 refinement_loop:
   mode: shadow               # shadow (evaluate + record, never publish) | apply
   unattended_enabled: false  # flips to true ONLY after the val_bpb §9 readiness tests pass
   budget_minutes: 45         # wall-clock; pre-invocation enforced; minimum default
   recovery_budget_pct: 10    # budget reserve usable only by recovery passes
-  adjudication_call_budget: 50  # per Level-D community-adjudication batch
   min_delta: 0.005           # absolute pressure improvement required on the target axis
   protected_metrics: [hidden, noise, integrity]  # zero-regression tolerance
   # score_weights:           # renormalized over active components at score time
@@ -391,7 +367,6 @@ refinement_loop:
   #                          # targets are `stub` pressure, not corruption)
   # stall:
   #   drift_k: 3             # consecutive non-accepted attempts ⇒ Stalled
-  ci_require: none           # none | converged | residuals_ok (CI gating)
   strict_comparability: false  # require component-set + denominator equality
 
 # Agent skill-pack management (`batho skills` + auto-sync on `batho mcp` start)

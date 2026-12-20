@@ -12,7 +12,6 @@ from pydantic import ValidationError
 from batho.core.config.models import (
     PluginCoreConfig,
     PluginExternalConfig,
-    PluginHostConfig,
     PluginTelemetryConfig,
     PluginsConfig,
 )
@@ -26,7 +25,6 @@ def test_defaults() -> None:
     assert cfg.fingerprint_in_cache is True
     assert cfg.reextract_on_drift is True
     assert cfg.telemetry.hooks_metadata is False
-    assert cfg.host.dispatch_order == "priority_then_id"
     assert cfg.overrides == {}
 
 
@@ -43,7 +41,7 @@ def test_unknown_submodel_keys_rejected() -> None:
     with pytest.raises(ValidationError):
         PluginTelemetryConfig.model_validate({"bogus": 1})
     with pytest.raises(ValidationError):
-        PluginHostConfig.model_validate({"dispatch_order": "shuffled"})
+        PluginsConfig.model_validate({"host": {"dispatch_order": "shuffled"}})
 
 
 def test_external_select_allowlist() -> None:
@@ -70,7 +68,6 @@ def test_full_section_roundtrip() -> None:
             "fingerprint_in_cache": False,
             "reextract_on_drift": False,
             "telemetry": {"hooks_metadata": True},
-            "host": {"dispatch_order": "priority_then_id"},
         }
     )
     assert cfg.core.required is False
@@ -82,7 +79,7 @@ def test_full_section_roundtrip() -> None:
     assert "metadata_schema" not in dumped
     assert set(dumped) == {
         "overrides", "core", "external", "fingerprint_in_cache",
-        "reextract_on_drift", "telemetry", "host",
+        "reextract_on_drift", "telemetry",
     }
 
 
