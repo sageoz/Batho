@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator, Literal
 
+from batho.orchestrator.lifecycle import dependency_edge_lists
 from batho.utils.logging import get_logger
 from batho.core.config import set_active_root
 
@@ -287,32 +288,14 @@ def _generate_symbols_view(bsg_map: "BSGMap") -> dict:
 
 def _generate_dependencies_view(bsg_map: "BSGMap") -> dict:
     """Generate a dependency graph view."""
-    deps_list = []
-    for file_path in sorted(bsg_map.dependencies.keys()):
-        targets = bsg_map.dependencies[file_path]
-        if targets:
-            deps_list.append({
-                "file": file_path,
-                "depends_on": sorted(targets),
-                "dependency_count": len(targets),
-            })
-
-    # Build reverse-dependencies
-    rdeps: dict[str, list[str]] = {}
-    for file_path, targets in bsg_map.dependencies.items():
-        for t in targets:
-            rdeps.setdefault(t, []).append(file_path)
-
+    deps_list, reverse_dependencies = dependency_edge_lists(bsg_map)
     return {
         "view_type": "dependencies",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "file_count": len(bsg_map.by_file),
         "dependency_edge_count": sum(len(v) for v in bsg_map.dependencies.values()),
         "dependencies": deps_list,
-        "reverse_dependencies": [
-            {"file": t, "required_by": sorted(sources)}
-            for t, sources in sorted(rdeps.items())
-        ],
+        "reverse_dependencies": reverse_dependencies,
     }
 
 
@@ -370,24 +353,7 @@ def _generate_relationships_view(bsg_map: "BSGMap") -> dict:
             relationships.append(rel.to_dict())
         else:
             relationships.append(dict(rel))
-
-    # Build dependencies list
-    deps_list = []
-    for file_path in sorted(bsg_map.dependencies.keys()):
-        targets = bsg_map.dependencies[file_path]
-        if targets:
-            deps_list.append({
-                "file": file_path,
-                "depends_on": sorted(targets),
-                "dependency_count": len(targets),
-            })
-
-    # Build reverse-dependencies
-    rdeps: dict[str, list[str]] = {}
-    for file_path, targets in bsg_map.dependencies.items():
-        for t in targets:
-            rdeps.setdefault(t, []).append(file_path)
-
+    deps_list, reverse_dependencies = dependency_edge_lists(bsg_map)
     return {
         "view_type": "rel",
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -396,10 +362,7 @@ def _generate_relationships_view(bsg_map: "BSGMap") -> dict:
         "file_count": len(bsg_map.by_file),
         "dependency_edge_count": sum(len(v) for v in bsg_map.dependencies.values()),
         "dependencies": deps_list,
-        "reverse_dependencies": [
-            {"file": t, "required_by": sorted(sources)}
-            for t, sources in sorted(rdeps.items())
-        ],
+        "reverse_dependencies": reverse_dependencies,
     }
 
 

@@ -64,7 +64,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from batho.utils.file_io import InterProcessLock, write_atomically
+from batho.orchestrator.lifecycle import repo_mutation_lock, try_acquire_repo_lock
+from batho.utils.file_io import write_atomically
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="orchestrator.refine_loop")
@@ -72,17 +73,11 @@ LOGGER = get_logger(__name__, component="orchestrator.refine_loop")
 SCRATCH_DIRNAME = ".batho-scratch"
 
 
-def _acquire_mutation_lock(root: Path) -> tuple[InterProcessLock | None, str]:
-    from batho.modules.storage.arrow_bundle.paths import batho_lock_path
-
-    lock_path = batho_lock_path(root)
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    lock = InterProcessLock(lock_path)
-    try:
-        lock.__enter__()
-    except RuntimeError as exc:
-        LOGGER.warning("refine_lock_contended", error=str(exc))
-        return None, str(exc)
+def _acquire_mutation_lock(root: Path) -> tuple[Any | None, str]:
+    lock, error = try_acquire_repo_lock(root)
+    if lock is None:
+        LOGGER.warning("refine_lock_contended", error=error)
+        return None, error
     return lock, ""
 
 # Target axes the metadata loop may optimize (val_bpb spec VB-2): plugins
@@ -345,12 +340,8 @@ def _copy_scratch(root: Path, attempt_id: str) -> Path:
     artifact + config; the candidate plugins ride along inside the copied
     agent layer, so the scratch apply uses the FULL effective ruleset —
     identical to a real apply by construction."""
-    from batho.modules.storage.arrow_bundle.paths import batho_lock_path
-
     scratch_root = root / SCRATCH_DIRNAME / attempt_id
-    lock_path = batho_lock_path(root)
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with InterProcessLock(lock_path):
+    with repo_mutation_lock(root):
         if scratch_root.exists():
             shutil.rmtree(scratch_root)
         scratch_root.mkdir(parents=True)

@@ -7,11 +7,7 @@ exits early directing the user to `batho patch`.
 
 from __future__ import annotations
 
-import gc
-import json
-import os
 import time
-import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -21,16 +17,31 @@ from batho.core.config import get_config_cached, set_active_root
 from batho.core.schemas import EntityType
 from batho.utils.hash import is_binary, compute_file_hash
 from batho.utils.logging import get_logger
-from batho.utils.memory_monitor import get_rss_mb, should_flush_for_memory
-from batho.modules.graph.incremental import get_head_commit, get_current_branch, is_git_repo
+from batho.orchestrator.lifecycle import (
+    apply_bsg_runtime_overrides,
+    cleanup_run_resources,
+    create_run_handle,
+    emit_workspace_manifests,
+    estimate_batch_size_bytes,
+    finalize_run_enrich,
+    flush_batch_with_rss_guard,
+    generate_run_id,
+    log_dependency_gate_and_skips,
+    log_effective_community_detection_config,
+    log_effective_memory_config,
+    mark_run_failed,
+    merge_completion_hits,
+    open_repo_lock,
+    project_agent_entities,
+    project_storage_delta_entities,
+    refresh_communities,
+    resolve_ast_cache_dir,
+)
 from batho.orchestrator.shared import (
     apply_no_plugins_env,
     clear_communities_ipc,
     compute_run_metrics,
     decode_precompiled_batch,
-    ensure_agent_layout_best_effort,
-    plugin_report_payload,
-    stale_community_review_payload,
 )
 
 LOGGER = get_logger(__name__, component="orchestrator.build")
@@ -109,42 +120,9 @@ def _run_rule_completion_pass(
         return empty
 
 
-def _generate_run_id() -> str:
-    """Generate a unique run ID (timestamp + short uuid)."""
-    ts = int(time.time())
-    short = uuid.uuid4().hex[:8]
-    return f"build_{ts}_{short}"
-
-
 # ---------------------------------------------------------------------------
 # Main orchestrator
 # ---------------------------------------------------------------------------
-
-
-def _estimate_batch_size_bytes(batch_item: dict) -> int:
-    """Estimate the size of a batch item in bytes for persistence."""
-    if batch_item.get("_use_precompiled"):
-        return (
-            len(batch_item.get("agent_blob", b""))
-            + len(batch_item.get("storage_blob", b""))
-            + len(batch_item.get("rels_blob", b""))
-        )
-    else:
-        try:
-            import orjson
-            dumps = orjson.dumps
-        except ImportError:
-            import json
-            dumps = lambda x: json.dumps(x).encode("utf-8")
-        
-        size = 0
-        if "agent_view_data" in batch_item:
-            size += len(dumps(batch_item["agent_view_data"]))
-        if "storage_delta_data" in batch_item:
-            size += len(dumps(batch_item["storage_delta_data"]))
-        if "relationships_data" in batch_item:
-            size += len(dumps(batch_item["relationships_data"]))
-        return size
 
 
 def run_build(options: BuildOptions) -> BuildResult:
@@ -168,10 +146,8 @@ def run_build(options: BuildOptions) -> BuildResult:
             success=False,
             warnings=[f"Repository root is not a directory: {root}"],
         )
-    from batho.utils.file_io import InterProcessLock
     batho_dir = root / ".batho"
-    batho_dir.mkdir(parents=True, exist_ok=True)
-    lock = InterProcessLock(batho_dir / "batho.lock")
+    lock = open_repo_lock(root)
 
     db = None
     store = None
@@ -211,7 +187,6 @@ def run_build(options: BuildOptions) -> BuildResult:
                 bsg_cfg = cfg.get("bsg", {})
                 memory_cfg = cfg.get("memory", {})
                 community_cfg = cfg.get("community_detection", {})
-                rss_flush_threshold_mb = float(memory_cfg.get("rss_flush_threshold_mb", 1000.0))
 
                 # --- Plugin host (T22, PLUGIN_ARCHITECTURE_SPEC §4.4) ---
                 # Initialized once per build; injected into workers via the
@@ -246,13 +221,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                         "plugin-derived metadata will be absent",
                     )
 
-                LOGGER.info(
-                    "effective_memory_config",
-                    warning_threshold_mb=memory_cfg.get("warning_threshold_mb", 800.0),
-                    critical_threshold_mb=memory_cfg.get("critical_threshold_mb", 1500.0),
-                    rss_flush_threshold_mb=rss_flush_threshold_mb,
-                    max_per_worker_mb=memory_cfg.get("max_per_worker_mb", 150.0),
-                )
+                rss_flush_threshold_mb = log_effective_memory_config(memory_cfg)
 
                 from batho.utils.progress import ProgressEngine, ProgressGate
 
@@ -263,12 +232,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                     ),
                     config=cfg.get("progress"),
                 )
-                LOGGER.info(
-                    "effective_community_detection_config",
-                    enabled=community_cfg.get("enabled", True),
-                    skip_threshold=community_cfg.get("skip_threshold", 200_000),
-                    sample_threshold=community_cfg.get("sample_threshold", 100_000),
-                )
+                log_effective_community_detection_config(community_cfg)
 
                 max_file_size_kb = options.max_file_size_kb or indexer_cfg.get("max_file_size_kb", 500)
 
@@ -279,43 +243,20 @@ def run_build(options: BuildOptions) -> BuildResult:
                 bidi_cfg["include_gaps"] = include_gaps_flag
                 bsg_cfg["bidirectional"] = bidi_cfg
 
-                cache_cfg = dict(bsg_cfg.get("cache", {}))
-                cache_cfg["enabled"] = True
-                cache_cfg["path"] = str(bundle_dir)
-                bsg_cfg["cache"] = cache_cfg
-
-                if options.max_workers:
-                    parallel_cfg = dict(bsg_cfg.get("parallel", {}))
-                    parallel_cfg["max_workers"] = options.max_workers
-                    bsg_cfg["parallel"] = parallel_cfg
+                bsg_cfg = apply_bsg_runtime_overrides(
+                    bsg_cfg, bundle_dir, max_workers=options.max_workers
+                )
 
                 # --- Extraction AST cache configuration ---
-                extraction_cfg = cfg.get("extraction", {})
-                if isinstance(extraction_cfg, BaseModel):
-                    extraction_cfg = extraction_cfg.model_dump()
-                extraction_cache_cfg = extraction_cfg.get("cache", {})
-                ast_cache_dir = None
-                if extraction_cache_cfg.get("enabled", True):
-                    cache_dir = cfg.get("paths", {}).get("cache_dir")
-                    if cache_dir:
-                        ast_cache_dir = str(Path(cache_dir))
-                    else:
-                        ast_cache_dir = str(root / ".batho" / "cache")
+                ast_cache_dir = resolve_ast_cache_dir(cfg, root)
 
                 # --- Initialize Arrow Bundle ---
                 db = BathoBundle(root)
-                run_uuid = _generate_run_id()
-                git_commit: str | None = None
-                git_branch: str | None = None
-                if is_git_repo(root):
-                    git_commit = get_head_commit(root)
-                    git_branch = get_current_branch(root)
-                run_internal_id = db.create_run(
-                    run_uuid,
-                    root_path=str(root),
-                    git_commit=git_commit,
-                    git_branch=git_branch,
-                )
+                run_uuid = generate_run_id("build")
+                run_handle = create_run_handle(db, run_uuid, root)
+                git_commit = run_handle.git_commit
+                git_branch = run_handle.git_branch
+                run_internal_id = run_handle.internal_id
                 run_id = run_uuid
                 LOGGER.info("build_started", root=str(root), run_id=run_id)
                 from batho.modules.graph.builder.codegraph import CodeGraphIndexer
@@ -384,39 +325,11 @@ def run_build(options: BuildOptions) -> BuildResult:
                         no_ecosystem=dep_stats.deps_no_ecosystem,
                         duration_ms=round(dep_duration_ms, 2),
                     )
-                    if dep_stats.deps_gate_dropped:
-                        LOGGER.info(
-                            "dependency_gate_drops",
-                            dropped=dep_stats.deps_gate_dropped,
-                            hint="declared deps not in the popular DB were not attempted; set dependency.introspection.full_scan: true to attempt all declared deps",
-                        )
-                    if dep_stats.deps_skipped_no_env or dep_stats.deps_no_symbols:
-                        LOGGER.info(
-                            "dependency_introspection_skips",
-                            hint="create the missing environment (e.g. python -m venv .venv, npm install) and re-run to introspect these deps",
-                            skipped_no_env=dep_stats.deps_skipped_no_env,
-                            no_symbols=dep_stats.deps_no_symbols,
-                        )
+                    log_dependency_gate_and_skips(dep_stats)
                     ph_deps.close()
 
                     # --- Persist workspace manifest data (T8) ---
-                    try:
-                        from batho.modules.dependency import build_workspace_manifest_rows
-                        from batho.modules.storage.arrow_bundle.schemas import WORKSPACE_MANIFESTS_SCHEMA
-                        # Reuse the specs DependencyIndexer just parsed
-                        # instead of re-walking/re-parsing every manifest.
-                        ws_rows = build_workspace_manifest_rows(
-                            root, deps=dep_indexer.manifest_deps
-                        )
-                        if ws_rows:
-                            db.commit_simple_table(
-                                "workspace_manifests",
-                                ws_rows,
-                                WORKSPACE_MANIFESTS_SCHEMA,
-                                run_uuid,
-                            )
-                    except Exception as exc:
-                        LOGGER.warning("workspace_manifests_emit_failed", error=str(exc))
+                    emit_workspace_manifests(db, root, run_uuid, dep_indexer)
 
                 def write_precompiled_callback(file_rel: str, blob_data: dict) -> None:
                     nonlocal precompiled_write_batch, precompiled_current_batch_bytes
@@ -437,36 +350,14 @@ def run_build(options: BuildOptions) -> BuildResult:
                     )
                     t_batch_prep_ms += (time.monotonic() - t_prep_0) * 1000
 
-                    batch_size = cfg.get("persistence", {}).get("batch_size", 500)
-                    batch_bytes_threshold = cfg.get("persistence", {}).get("batch_bytes_threshold", 15_728_640)
-                    should_rss_flush = should_flush_for_memory(rss_flush_threshold_mb)
-                    if (
-                        len(precompiled_write_batch) >= batch_size
-                        or precompiled_current_batch_bytes >= batch_bytes_threshold
-                        or should_rss_flush
-                    ):
-                        if should_rss_flush:
-                            rss_before = get_rss_mb()
-                        _flush_precompiled_batch()
-                        if should_rss_flush:
-                            gc.collect()
-                            rss_after = get_rss_mb()
-                            recovered = round(rss_before - rss_after, 1)
-                            if recovered < 0:
-                                LOGGER.warning(
-                                    "rss_flush_released_memory",
-                                    rss_before_mb=round(rss_before, 1),
-                                    rss_after_mb=round(rss_after, 1),
-                                    recovered_mb=recovered,
-                                    warning="gc.collect increased RSS; memory pressure may persist",
-                                )
-                            elif recovered > 0:
-                                LOGGER.info(
-                                    "rss_flush_released_memory",
-                                    rss_before_mb=round(rss_before, 1),
-                                    rss_after_mb=round(rss_after, 1),
-                                    recovered_mb=recovered,
-                                )
+                    flush_batch_with_rss_guard(
+                        _flush_precompiled_batch,
+                        count=len(precompiled_write_batch),
+                        current_bytes=precompiled_current_batch_bytes,
+                        batch_size=cfg.get("persistence", {}).get("batch_size", 500),
+                        bytes_threshold=cfg.get("persistence", {}).get("batch_bytes_threshold", 15_728_640),
+                        rss_flush_threshold_mb=rss_flush_threshold_mb,
+                    )
 
                 with CodeGraphIndexer(
                     cache_path=str(root), root=str(root), ast_cache_dir=ast_cache_dir
@@ -493,7 +384,10 @@ def run_build(options: BuildOptions) -> BuildResult:
 
                     if indexer.build_stats["files_parsed"] + indexer.build_stats["files_cached"] == 0:
                         LOGGER.warning("build_no_entities", root=str(root))
-                        db.fail_run(run_uuid, error_message="No indexable files found")
+                        mark_run_failed(
+                            db, run_uuid, "No indexable files found",
+                            event="build_fail_run_error",
+                        )
                         return BuildResult(
                             success=False,
                             run_id=run_id,
@@ -512,75 +406,25 @@ def run_build(options: BuildOptions) -> BuildResult:
 
                     # --- Community Detection ---
                     community_cfg = cfg.get("community_detection", {})
-                    # Stale-marker: set when detection failed but a prior
-                    # communities.ipc survived — the review bundle must not
-                    # regenerate fresh stats over stale rows (zero-state
-                    # override at the enrich collect below).
                     communities_stale = False
                     if community_cfg.get("enabled", True):
                         ph_graph = progress_engine.open_phase("graph", unit="communities")
-                        try:
-                            from batho.modules.graph.community import detect_communities, communities_to_rows
-                            from batho.modules.storage.arrow_bundle.schemas import COMMUNITIES_SCHEMA
-                            from batho.modules.storage.arrow_bundle.writer import read_ipc_table
-                            t_comm_0 = time.monotonic()
-                            communities = detect_communities(graph, community_cfg)
-                            comm_rows = communities_to_rows(communities)
-
-                            # Fresh rows carry empty llm_* columns — carry
-                            # forward prior labels whose card input is
-                            # unchanged (keyed on card_input_hash) so a rebuild
-                            # can't erase paid labels or the incremental gate.
-                            try:
-                                from batho.modules.graph.community_labels import carry_forward_labels
-                                prev_comm_path = db.active_table_path("communities")
-                                _prev_rows = (
-                                    read_ipc_table(prev_comm_path).to_pylist()
-                                    if prev_comm_path is not None else []
-                                )
-                                _max_card = int(
-                                    community_cfg.get("max_card_tokens", 200)
-                                )
-                                _carried = carry_forward_labels(
-                                    comm_rows, _prev_rows, graph, _max_card
-                                )
-                                if _carried:
-                                    LOGGER.info("community_labels_carried", carried=_carried)
-                            except Exception as exc:
-                                LOGGER.warning("community_labels_carry_failed", error=str(exc))
-
-                            # Spec-03: replay the agent refinement journal —
-                            # merges/splits/labels survive rebuilds by
-                            # membership-digest matching, per-community.
-                            try:
-                                from batho.modules.graph.community_replay import replay_from_journal
-                                replay_from_journal(comm_rows, bundle_dir, community_cfg, graph)
-                            except Exception as exc:
-                                LOGGER.warning("refinement_replay_wiring_failed", error=str(exc))
-
-                            db.commit_simple_table(
-                                "communities", comm_rows, COMMUNITIES_SCHEMA, run_uuid
-                            )
-                            comm_duration_ms = (time.monotonic() - t_comm_0) * 1000
+                        outcome = refresh_communities(
+                            db,
+                            graph,
+                            bundle_dir,
+                            community_cfg,
+                            run_uuid=run_uuid,
+                            failed_event="community_detection_failed",
+                            stale_reason="community_detection_failed",
+                        )
+                        if outcome.applied:
                             LOGGER.info(
                                 "community_detection_complete",
-                                communities=len(communities),
-                                duration_ms=round(comm_duration_ms, 2),
+                                communities=outcome.communities,
+                                duration_ms=round(outcome.duration_ms, 2),
                             )
-                        except Exception as exc:
-                            LOGGER.warning("community_detection_failed", error=str(exc))
-                            # Keep the old generation — it is valuable for label
-                            # carry-forward on transient failure — but name
-                            # the staleness: the review bundle must not
-                            # present those rows as fresh.
-                            stale_comm_path = db.active_table_path("communities")
-                            communities_stale = stale_comm_path is not None
-                            if communities_stale:
-                                LOGGER.warning(
-                                    "communities_ipc_stale",
-                                    path=str(stale_comm_path),
-                                    reason="community_detection_failed",
-                                )
+                        communities_stale = outcome.stale
                         ph_graph.close()
                     else:
                         # Detection disabled: clear rows from an earlier
@@ -834,43 +678,8 @@ def run_build(options: BuildOptions) -> BuildResult:
                             if not file_entities:
                                 file_entities = entities_by_file.get(file_rel, [])
 
-                            agent_entities = []
-                            for e in file_entities:
-                                e_dict = e.to_dict(view="agent") if hasattr(e, "to_dict") else e
-                                agent_entities.append({
-                                    "id": e_dict.get("id"),
-                                    "name": e_dict.get("name"),
-                                    "type": e_dict.get("type") or e_dict.get("entity_type"),
-                                    "start_line": e_dict.get("start_line"),
-                                    "end_line": e_dict.get("end_line"),
-                                    "signature": e_dict.get("signature"),
-                                    "content_hash": e.content_hash if hasattr(e, "content_hash") else e_dict.get("content_hash", ""),
-                                    # metadata carries rule stamps (bsg.*) —
-                                    # dropping it here silently undid worker
-                                    # rule evaluation for legacy-path files
-                                    # (writer projection bounds what persists).
-                                    "metadata": e_dict.get("metadata"),
-                                })
-
-                            delta_entities = []
-                            for e in file_entities:
-                                e_dict = e.to_dict(view="storage") if hasattr(e, "to_dict") else e
-                                delta_entities.append({
-                                    "id": e_dict.get("id"),
-                                    "raw_content": e_dict.get("raw_content"),
-                                    "syntax_glue": {
-                                        "leading_whitespace": e_dict.get("leading_whitespace", ""),
-                                        "trailing_whitespace": e_dict.get("trailing_whitespace", ""),
-                                    },
-                                    "raw_bytes": e_dict.get("raw_bytes"),
-                                    "start_byte": e_dict.get("start_byte"),
-                                    "end_byte": e_dict.get("end_byte"),
-                                    "parent_id": e_dict.get("parent_id"),
-                                    "ast_node_type": e_dict.get("ast_node_type"),
-                                    "children_order": e_dict.get("children_order"),
-                                    "metadata": e_dict.get("metadata"),
-                                    "content_hash": e_dict.get("content_hash"),
-                                })
+                            agent_entities = project_agent_entities(file_entities)
+                            delta_entities = project_storage_delta_entities(file_entities)
 
                             agent_view_data = {"entities": agent_entities}
                             storage_delta_data = {
@@ -892,40 +701,18 @@ def run_build(options: BuildOptions) -> BuildResult:
                             }
                             legacy_write_batch.append(item)
                             t_batch_prep_ms += (time.monotonic() - t_prep_0) * 1000
-                            legacy_current_batch_bytes += _estimate_batch_size_bytes(item)
+                            legacy_current_batch_bytes += estimate_batch_size_bytes(item)
                             ph_persist.update(1)
 
-                            batch_size = cfg.get("persistence", {}).get("batch_size", 500)
-                            batch_bytes_threshold = cfg.get("persistence", {}).get("batch_bytes_threshold", 15_728_640)
-                            should_rss_flush = should_flush_for_memory(rss_flush_threshold_mb)
-                            if (
-                                len(legacy_write_batch) >= batch_size
-                                or legacy_current_batch_bytes >= batch_bytes_threshold
-                                or should_rss_flush
+                            if flush_batch_with_rss_guard(
+                                lambda: _flush_legacy_batch(legacy_write_batch),
+                                count=len(legacy_write_batch),
+                                current_bytes=legacy_current_batch_bytes,
+                                batch_size=cfg.get("persistence", {}).get("batch_size", 500),
+                                bytes_threshold=cfg.get("persistence", {}).get("batch_bytes_threshold", 15_728_640),
+                                rss_flush_threshold_mb=rss_flush_threshold_mb,
                             ):
-                                if should_rss_flush:
-                                    rss_before = get_rss_mb()
-                                _flush_legacy_batch(legacy_write_batch)
                                 legacy_current_batch_bytes = 0
-                                if should_rss_flush:
-                                    gc.collect()
-                                    rss_after = get_rss_mb()
-                                    recovered = round(rss_before - rss_after, 1)
-                                    if recovered < 0:
-                                        LOGGER.warning(
-                                            "rss_flush_released_memory",
-                                            rss_before_mb=round(rss_before, 1),
-                                            rss_after_mb=round(rss_after, 1),
-                                            recovered_mb=recovered,
-                                            warning="gc.collect increased RSS; memory pressure may persist",
-                                        )
-                                    elif recovered > 0:
-                                        LOGGER.info(
-                                            "rss_flush_released_memory",
-                                            rss_before_mb=round(rss_before, 1),
-                                            rss_after_mb=round(rss_after, 1),
-                                            recovered_mb=recovered,
-                                        )
 
                         if legacy_write_batch:
                             _flush_legacy_batch(legacy_write_batch)
@@ -1070,96 +857,20 @@ def run_build(options: BuildOptions) -> BuildResult:
                         _rule_stats_payload = {
                             **_rule_stats_payload, "run_kind": "build"
                         }
-                        # Merge completion-pass hits: entities stamped by the
-                        # post-extraction pass are invisible to worker
-                        # telemetry — without this, rules hitting primarily
-                        # through the completion pass (post-pass-key rules,
-                        # noise rules on module entities) show phantom
-                        # zero-hit fitness at build. plugin_hits is defined
-                        # as the per-rule hit sum, so completion hits must
-                        # aggregate into it too — otherwise the payload is
-                        # internally inconsistent (rule present in rule_hits,
-                        # its plugin absent from plugin_hits). per_rule
-                        # remains worker-time-only by contract: completion-
-                        # pass-only rules get no per_rule row, their hits
-                        # visible via rule_hits / rule_perf / plugin_hits.
-                        _cp_hits = (_completion_result or {}).get("hits") or {}
-                        if _cp_hits:
-                            _cp_plugins = (_completion_result or {}).get("plugins") or {}
-                            _merged_rule_hits = dict(
-                                _rule_stats_payload.get("rule_hits") or {}
-                            )
-                            _merged_perf = {
-                                k: dict(v)
-                                for k, v in (
-                                    _rule_stats_payload.get("rule_perf") or {}
-                                ).items()
-                            }
-                            _merged_plugin_hits = dict(
-                                _rule_stats_payload.get("plugin_hits") or {}
-                            )
-                            for _rn, _cnt in _cp_hits.items():
-                                _merged_rule_hits[_rn] = (
-                                    _merged_rule_hits.get(_rn, 0) + _cnt
-                                )
-                                _row = _merged_perf.setdefault(
-                                    _rn,
-                                    {
-                                        "plugin": _cp_plugins.get(_rn, ""),
-                                        "hits": 0,
-                                        "match_calls": 0,
-                                        "total_ns": 0,
-                                        "avg_ns": 0,
-                                    },
-                                )
-                                if not _row.get("plugin"):
-                                    _row["plugin"] = _cp_plugins.get(_rn, "")
-                                _row["hits"] = int(_row.get("hits") or 0) + _cnt
-                                _cp_plugin_id = _cp_plugins.get(_rn, "")
-                                if _cp_plugin_id:
-                                    _merged_plugin_hits[_cp_plugin_id] = (
-                                        _merged_plugin_hits.get(_cp_plugin_id, 0)
-                                        + _cnt
-                                    )
-                            _rule_stats_payload = {
-                                **_rule_stats_payload,
-                                "rule_hits": _merged_rule_hits,
-                                "rule_perf": _merged_perf,
-                                "plugin_hits": _merged_plugin_hits,
-                            }
+                        _completion_result = _completion_result or {}
+                        _rule_stats_payload = merge_completion_hits(
+                            _rule_stats_payload,
+                            _completion_result.get("hits") or {},
+                            _completion_result.get("plugins") or {},
+                        )
 
                     # enrich_profile + enrich_score — gap report + rule fitness
                     # written into the same run-artifacts row (best-effort).
-                    from batho.modules.enrich import (
-                        collect_enrich_artifacts,
-                        write_enrich_reports,
-                    )
-                    _enrich = collect_enrich_artifacts(
-                        db, run_internal_id, run_id, root,
-                        rule_stats_payload=_rule_stats_payload,
-                        entity_count=metrics["context_overview"].get(
-                            "total_entities"
-                        ),
-                    )
-                    # Stale communities.ipc (detection failed) must not
-                    # masquerade as fresh review stats — rewrite the bundle
-                    # as zero-state so consumers see the honest "no current
-                    # communities" view.
-                    if communities_stale:
-                        _enrich["community_review"] = (
-                            stale_community_review_payload(db, root)
-                        )
-
-                    # Persisted as a run artifact so `plugins apply` (which
-                    # runs no hook plugins itself) can re-render the same
-                    # Plugins section instead of silently dropping it.
-                    _plugin_report = (
-                        plugin_report_payload(plugin_host, telemetry)
-                        if plugin_host is not None
-                        else None
-                    )
-                    db.finalize_run_artifacts(
+                    finalize_run_enrich(
+                        db,
                         run_internal_id,
+                        run_id,
+                        root,
                         artifacts={
                             "context_overview": metrics["context_overview"],
                             "telemetry_metrics": telemetry,
@@ -1168,23 +879,14 @@ def run_build(options: BuildOptions) -> BuildResult:
                             "artifact_payload": metrics["artifact_payload"],
                             "delta_stats": None,
                             "rule_stats": _rule_stats_payload,
-                            "plugin_report": _plugin_report,
-                            **_enrich,
                         },
+                        rule_stats_payload=_rule_stats_payload,
+                        entity_count=metrics["context_overview"].get("total_entities"),
+                        communities_stale=communities_stale,
+                        plugin_host=plugin_host,
+                        telemetry=telemetry,
                         blob_config=artifact_blobs_cfg,
                     )
-                    write_enrich_reports(
-                        root,
-                        profile=_enrich.get("enrich_profile"),
-                        score=_enrich.get("enrich_score"),
-                        community_review=_enrich.get("community_review"),
-                        context_overview=metrics.get("context_overview"),
-                        plugin_report=_plugin_report,
-                        refinement_score=_enrich.get("refinement_score"),
-                    )
-                    # Spec-03 §9: `.batho/agent/{decisions,plugins}/` exists
-                    # after any build — best-effort, never fails the run.
-                    ensure_agent_layout_best_effort(root)
                     LOGGER.info(
                         "build_complete",
                         run_id=run_id,
@@ -1217,23 +919,11 @@ def run_build(options: BuildOptions) -> BuildResult:
                 LOGGER.error("build_failed", error=str(exc))
                 if progress_engine is not None:
                     progress_engine.abort()
-                if db is not None and run_uuid:
-                    try:
-                        db.fail_run(run_uuid, error_message=str(exc))
-                    except Exception:
-                        pass
+                mark_run_failed(db, run_uuid, exc, event="build_fail_run_error")
                 raise
             finally:
-                if graph is not None:
-                    try:
-                        graph.close()  # no-op for InMemoryGraph; frees Arrow mmap + staging
-                    except Exception:
-                        pass
-                if store is not None:
-                    try:
-                        store.cleanup_streams()
-                    except Exception:
-                        pass
+                # graph.close() is a no-op for InMemoryGraph; frees Arrow mmap + staging
+                cleanup_run_resources(graph=graph, store=store)
     except Exception as exc:
         LOGGER.error("build_unhandled_exception", error=str(exc))
         return BuildResult(

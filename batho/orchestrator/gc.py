@@ -13,8 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from batho.modules.storage.arrow_bundle import get_bundle, resolve_bundle_dir
-from batho.modules.storage.arrow_bundle.paths import batho_lock_path
-from batho.utils.file_io import InterProcessLock
+from batho.orchestrator.lifecycle import LockContendedError, repo_mutation_lock
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="orchestrator.gc")
@@ -43,18 +42,12 @@ def run_gc(options: GCOptions) -> dict[str, Any]:
     db = get_bundle(root)
 
     if options.command in {"run", "runs", "vacuum", "orphans"}:
-        lock_path = batho_lock_path(root)
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        lock = InterProcessLock(lock_path)
         try:
-            lock.__enter__()
-        except RuntimeError as exc:
+            with repo_mutation_lock(root):
+                return _run_gc_command(options, db, bundle_dir)
+        except LockContendedError as exc:
             LOGGER.warning("gc_lock_contended", error=str(exc))
             return {"success": False, "message": str(exc)}
-        try:
-            return _run_gc_command(options, db, bundle_dir)
-        finally:
-            lock.__exit__(None, None, None)
     return _run_gc_command(options, db, bundle_dir)
 
 

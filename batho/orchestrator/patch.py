@@ -6,11 +6,9 @@ Git is no longer used for change detection; it is only captured for metadata.
 
 from __future__ import annotations
 
-import gc
 import hashlib
 import json
 import time
-import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -18,20 +16,36 @@ from typing import Any
 from pydantic import BaseModel
 from batho.core.config import get_config_for_root, set_active_root
 from batho.utils.logging import get_logger
-from batho.utils.memory_monitor import get_rss_mb, should_flush_for_memory
 
 from batho.modules.compression.bsg_map import BSGMap
-from batho.modules.graph.builder.codegraph import InMemoryGraph
 from batho.utils.hash import compute_file_hash
 from batho.modules.storage.arrow_bundle.incremental import FileChangeType
+from batho.orchestrator.lifecycle import (
+    apply_bsg_runtime_overrides,
+    cleanup_run_resources,
+    create_run_handle,
+    emit_workspace_manifests,
+    estimate_batch_size_bytes,
+    finalize_run_enrich,
+    flush_batch_with_rss_guard,
+    generate_run_id,
+    load_communities_graph_from_artifact,
+    log_dependency_gate_and_skips,
+    log_effective_community_detection_config,
+    log_effective_memory_config,
+    mark_run_failed,
+    merge_completion_hits,
+    open_repo_lock,
+    project_agent_entities,
+    project_storage_delta_entities,
+    refresh_communities,
+    resolve_ast_cache_dir,
+)
 from batho.orchestrator.shared import (
     apply_no_plugins_env,
     clear_communities_ipc,
     compute_run_metrics,
     decode_precompiled_batch,
-    ensure_agent_layout_best_effort,
-    plugin_report_payload,
-    stale_community_review_payload,
 )
 
 LOGGER = get_logger(__name__, component="orchestrator.patch")
@@ -135,35 +149,30 @@ class PatchResult:
     nodes_renamed: int = 0
 
 
-def _generate_run_id() -> str:
-    ts = int(time.time())
-    short = uuid.uuid4().hex[:8]
-    return f"patch_{ts}_{short}"
-
-
 _MANIFEST_FILES = [
     "pyproject.toml", "setup.cfg", "package.json", "Cargo.toml",
     "go.mod", "pom.xml",
 ]
 
-# Gradle manifest patterns (searched via ManifestParser._find_manifests).
+# Gradle manifest patterns (searched via ManifestParser.find_manifests).
 _GRADLE_PATTERNS = ["build.gradle", "build.gradle.kts"]
 
 
 def _compute_manifests_hash(root: Path) -> str:
     """Hash all manifest files that ManifestParser would parse.
 
-    Uses the same discovery logic as ManifestParser._find_manifests so that
-    nested manifests (e.g. subdir/Cargo.toml in a Rust workspace) are included
-    in the cache key. Without this, modifying a nested manifest without
-    changing any root-level manifest would produce a stale cache hit.
+    Uses the same public discovery API as the dependency indexer
+    (``ManifestParser.find_manifests``) so nested manifests (e.g.
+    subdir/Cargo.toml in a Rust workspace) are included in the cache key.
+    Without this, modifying a nested manifest without changing any root-level
+    manifest would produce a stale cache hit.
     """
     from batho.modules.dependency.manifest_parser import ManifestParser
 
     h = hashlib.sha256()
     # Pattern-based manifests: root + nested (up to _MAX_SEARCH_DEPTH)
     for pattern in _MANIFEST_FILES + _GRADLE_PATTERNS:
-        for path in ManifestParser._find_manifests(root, pattern):
+        for path in ManifestParser.find_manifests(root, pattern):
             try:
                 rel = str(path.relative_to(root))
             except ValueError:
@@ -322,32 +331,6 @@ def _load_project_scope_from_store(
     return scope
 
 
-def _estimate_batch_size_bytes(batch_item: dict) -> int:
-    """Estimate the size of a batch item in bytes for persistence."""
-    if batch_item.get("_use_precompiled"):
-        return (
-            len(batch_item.get("agent_blob", b""))
-            + len(batch_item.get("storage_blob", b""))
-            + len(batch_item.get("rels_blob", b""))
-        )
-    else:
-        try:
-            import orjson
-            dumps = orjson.dumps
-        except ImportError:
-            import json
-            dumps = lambda x: json.dumps(x).encode("utf-8")
-        
-        size = 0
-        if "agent_view_data" in batch_item:
-            size += len(dumps(batch_item["agent_view_data"]))
-        if "storage_delta_data" in batch_item:
-            size += len(dumps(batch_item["storage_delta_data"]))
-        if "relationships_data" in batch_item:
-            size += len(dumps(batch_item["relationships_data"]))
-        return size
-
-
 def run_patch(options: PatchOptions) -> PatchResult:
     """Incremental patch of an existing .batho artifact bundle."""
     apply_no_plugins_env(getattr(options, "no_plugins", False))
@@ -398,10 +381,8 @@ def run_patch(options: PatchOptions) -> PatchResult:
     delta_store = None
     progress_engine = None
     try:
-        from batho.utils.file_io import InterProcessLock
         batho_dir = root / ".batho"
-        batho_dir.mkdir(parents=True, exist_ok=True)
-        lock = InterProcessLock(batho_dir / "batho.lock")
+        lock = open_repo_lock(root)
         with lock:
 
             db = get_bundle(root)
@@ -417,7 +398,6 @@ def run_patch(options: PatchOptions) -> PatchResult:
             _cp_plugins: dict = {}
             memory_cfg = cfg.get("memory", {})
             community_cfg = cfg.get("community_detection", {})
-            rss_flush_threshold_mb = float(memory_cfg.get("rss_flush_threshold_mb", 1000.0))
 
             # --- Plugin host + fingerprint drift (T22/T23, spec §4.4/§9) ---
             # Patch extraction must use the same plugin path as build, and the
@@ -478,19 +458,8 @@ def run_patch(options: PatchOptions) -> PatchResult:
                 config=cfg.get("progress"),
             )
 
-            LOGGER.info(
-                "effective_memory_config",
-                warning_threshold_mb=memory_cfg.get("warning_threshold_mb", 800.0),
-                critical_threshold_mb=memory_cfg.get("critical_threshold_mb", 1500.0),
-                rss_flush_threshold_mb=rss_flush_threshold_mb,
-                max_per_worker_mb=memory_cfg.get("max_per_worker_mb", 150.0),
-            )
-            LOGGER.info(
-                "effective_community_detection_config",
-                enabled=community_cfg.get("enabled", True),
-                skip_threshold=community_cfg.get("skip_threshold", 200_000),
-                sample_threshold=community_cfg.get("sample_threshold", 100_000),
-            )
+            rss_flush_threshold_mb = log_effective_memory_config(memory_cfg)
+            log_effective_community_detection_config(community_cfg)
 
             max_file_size_kb = options.max_file_size_kb or cfg.get("indexer", {}).get("max_file_size_kb", 500)
 
@@ -612,22 +581,11 @@ def run_patch(options: PatchOptions) -> PatchResult:
                 )
 
             # --- Create new run ---
-            run_uuid = _generate_run_id()
-            from batho.modules.graph.incremental import get_head_commit, is_git_repo
-            git_commit = get_head_commit(root) if is_git_repo(root) else None
-            git_branch: str | None = None
-            try:
-                from batho.modules.graph.incremental import get_current_branch
-                git_branch = get_current_branch(root) if is_git_repo(root) else None
-            except (ImportError, Exception):
-                pass
-
-            run_internal_id = db.create_run(
-                run_uuid,
-                root_path=str(root),
-                git_commit=git_commit,
-                git_branch=git_branch,
-            )
+            run_uuid = generate_run_id("patch")
+            run_handle = create_run_handle(db, run_uuid, root)
+            git_commit = run_handle.git_commit
+            git_branch = run_handle.git_branch
+            run_internal_id = run_handle.internal_id
             LOGGER.info("patch_started", root=str(root), run_id=run_uuid, base_run=base_run_uuid)
 
             from batho.modules.storage.arrow_store import BsgScratchStore
@@ -667,23 +625,16 @@ def run_patch(options: PatchOptions) -> PatchResult:
             ph_persist = None
 
             if added_or_modified:
-                bsg_cfg = dict(cfg.get("bsg", {}))
+                raw_bsg_cfg = cfg.get("bsg", {}) or {}
                 bsg_cache_enabled = bool(
-                    (bsg_cfg.get("cache") or {}).get("enabled", True)
+                    (raw_bsg_cfg.get("cache") or {}).get("enabled", True)
                 )
-                cache_cfg = dict(bsg_cfg.get("cache", {}))
-                cache_cfg["enabled"] = True
-                cache_cfg["path"] = str(bundle_dir)
-                bsg_cfg["cache"] = cache_cfg
+                bsg_cfg = apply_bsg_runtime_overrides(raw_bsg_cfg, bundle_dir)
 
                 # --- Extraction AST cache configuration ---
-                ast_cache_dir = None
-                if bsg_cache_enabled:
-                    cache_dir = cfg.get("paths", {}).get("cache_dir")
-                    if cache_dir:
-                        ast_cache_dir = str(Path(cache_dir))
-                    else:
-                        ast_cache_dir = str(root / ".batho" / "cache")
+                ast_cache_dir = resolve_ast_cache_dir(
+                    cfg, root, enabled=bsg_cache_enabled
+                )
 
                 # --- Dependency Indexing (CDEU) for Patch ---
                 # Cache ScopeManager across patches when manifests haven't changed.
@@ -725,19 +676,7 @@ def run_patch(options: PatchOptions) -> PatchResult:
                             cache_dir=cfg.get("paths", {}).get("cache_dir"),
                         )
                         dep_stats = dep_indexer.run()
-                        if getattr(dep_stats, "deps_gate_dropped", 0):
-                            LOGGER.info(
-                                "dependency_gate_drops",
-                                dropped=dep_stats.deps_gate_dropped,
-                                hint="declared deps not in the popular DB were not attempted; set dependency.introspection.full_scan: true to attempt all declared deps",
-                            )
-                        if getattr(dep_stats, "deps_skipped_no_env", 0) or getattr(dep_stats, "deps_no_symbols", 0):
-                            LOGGER.info(
-                                "dependency_introspection_skips",
-                                hint="create the missing environment (e.g. python -m venv .venv, npm install) and re-run to introspect these deps",
-                                skipped_no_env=dep_stats.deps_skipped_no_env,
-                                no_symbols=dep_stats.deps_no_symbols,
-                            )
+                        log_dependency_gate_and_skips(dep_stats)
                         try:
                             # Atomic tmp + rename so readers never see a partial IPC file.
                             cache_ipc_tmp = batho_dir / "scope_manager_cache.tmp.ipc"
@@ -756,26 +695,7 @@ def run_patch(options: PatchOptions) -> PatchResult:
                             LOGGER.warning("scope_manager_cache_write_failed", error=str(exc))
 
                         # Manifest set changed → re-emit workspace_manifests table (T8)
-                        try:
-                            from batho.modules.dependency import build_workspace_manifest_rows
-                            from batho.modules.storage.arrow_bundle.schemas import WORKSPACE_MANIFESTS_SCHEMA
-                            # Reuse the manifests DependencyIndexer just parsed —
-                            # a second parse_manifests would redo the whole walk
-                            # (same dedupe as build.py; getattr guard keeps the
-                            # emit working if the indexer is ever bypassed).
-                            ws_rows = build_workspace_manifest_rows(
-                                root,
-                                deps=getattr(dep_indexer, "manifest_deps", None),
-                            )
-                            if ws_rows:
-                                db.commit_simple_table(
-                                    "workspace_manifests",
-                                    ws_rows,
-                                    WORKSPACE_MANIFESTS_SCHEMA,
-                                    run_uuid,
-                                )
-                        except Exception as exc:
-                            LOGGER.warning("workspace_manifests_emit_failed", error=str(exc))
+                        emit_workspace_manifests(db, root, run_uuid, dep_indexer)
 
                 # Load project symbols from the base run so that
                 # resolve_contextual_stubs() can resolve cross-file references to
@@ -826,6 +746,19 @@ def run_patch(options: PatchOptions) -> PatchResult:
                     write_batch = []
                     current_batch_bytes = 0
                     unindexed_paths = set()
+
+                    def _flush_write_batch() -> None:
+                        nonlocal t_batch_write_ms
+                        if not write_batch:
+                            return
+                        t_write_0 = time.monotonic()
+                        db.insert_file_artifacts_batch(
+                            run_internal_id,
+                            write_batch,
+                            store=store,
+                            delta_store=delta_store,
+                        )
+                        t_batch_write_ms += (time.monotonic() - t_write_0) * 1000
 
                     # Collect valid changed file paths
                     valid_changes = []
@@ -973,44 +906,10 @@ def run_patch(options: PatchOptions) -> PatchResult:
                                         ]
                                     entities_list = [e.to_dict() if hasattr(e, 'to_dict') else e for e in file_entities]
 
-                                    agent_entities = []
-                                    for e in file_entities:
-                                        e_dict = e.to_dict(view="agent") if hasattr(e, "to_dict") else e
-                                        agent_entities.append({
-                                            "id": e_dict.get("id"),
-                                            "name": e_dict.get("name"),
-                                            "type": e_dict.get("type") or e_dict.get("entity_type"),
-                                            "start_line": e_dict.get("start_line"),
-                                            "end_line": e_dict.get("end_line"),
-                                            "signature": e_dict.get("signature"),
-                                            "content_hash": (
-                                                getattr(e, "content_hash", None)
-                                                or e_dict.get("content_hash", "")
-                                            ),
-                                            # metadata carries rule stamps (bsg.*) —
-                                            # matches the precompiled-blob path.
-                                            "metadata": e_dict.get("metadata"),
-                                        })
-
-                                    delta_entities = []
-                                    for e in file_entities:
-                                        e_dict = e.to_dict(view="storage") if hasattr(e, "to_dict") else e
-                                        delta_entities.append({
-                                            "id": e_dict.get("id"),
-                                            "raw_content": e_dict.get("raw_content"),
-                                            "syntax_glue": {
-                                                "leading_whitespace": e_dict.get("leading_whitespace", ""),
-                                                "trailing_whitespace": e_dict.get("trailing_whitespace", ""),
-                                            },
-                                            "raw_bytes": e_dict.get("raw_bytes"),
-                                            "start_byte": e_dict.get("start_byte"),
-                                            "end_byte": e_dict.get("end_byte"),
-                                            "parent_id": e_dict.get("parent_id"),
-                                            "ast_node_type": e_dict.get("ast_node_type"),
-                                            "children_order": e_dict.get("children_order"),
-                                            "metadata": e_dict.get("metadata"),
-                                            "content_hash": e_dict.get("content_hash"),
-                                        })
+                                    agent_entities = project_agent_entities(file_entities)
+                                    delta_entities = project_storage_delta_entities(
+                                        file_entities
+                                    )
 
                                     agent_view_data = {"entities": agent_entities}
                                     storage_delta_data = {"entities": delta_entities}
@@ -1059,43 +958,19 @@ def run_patch(options: PatchOptions) -> PatchResult:
                                 new_rel_count += len(rels_list)
 
                                 new_item = write_batch[-1]
-                                current_batch_bytes += _estimate_batch_size_bytes(new_item)
+                                current_batch_bytes += estimate_batch_size_bytes(new_item)
 
                                 # Flush batch using configurable dynamic size or byte threshold (default 15MB)
-                                batch_size = cfg.get("persistence", {}).get("batch_size", 500)
-                                batch_bytes_threshold = cfg.get("persistence", {}).get("batch_bytes_threshold", 15_728_640)
-                                should_rss_flush = should_flush_for_memory(rss_flush_threshold_mb)
-                                if (
-                                    len(write_batch) >= batch_size
-                                    or current_batch_bytes >= batch_bytes_threshold
-                                    or should_rss_flush
+                                if flush_batch_with_rss_guard(
+                                    _flush_write_batch,
+                                    count=len(write_batch),
+                                    current_bytes=current_batch_bytes,
+                                    batch_size=cfg.get("persistence", {}).get("batch_size", 500),
+                                    bytes_threshold=cfg.get("persistence", {}).get("batch_bytes_threshold", 15_728_640),
+                                    rss_flush_threshold_mb=rss_flush_threshold_mb,
                                 ):
-                                    if should_rss_flush:
-                                        rss_before = get_rss_mb()
-                                    t_write_0 = time.monotonic()
-                                    db.insert_file_artifacts_batch(run_internal_id, write_batch, store=store, delta_store=delta_store)
-                                    t_batch_write_ms += (time.monotonic() - t_write_0) * 1000
                                     write_batch = []
                                     current_batch_bytes = 0
-                                    if should_rss_flush:
-                                        gc.collect()
-                                        rss_after = get_rss_mb()
-                                        recovered = round(rss_before - rss_after, 1)
-                                        if recovered < 0:
-                                            LOGGER.warning(
-                                                "rss_flush_released_memory",
-                                                rss_before_mb=round(rss_before, 1),
-                                                rss_after_mb=round(rss_after, 1),
-                                                recovered_mb=recovered,
-                                                warning="gc.collect increased RSS; memory pressure may persist",
-                                            )
-                                        elif recovered > 0:
-                                            LOGGER.info(
-                                                "rss_flush_released_memory",
-                                                rss_before_mb=round(rss_before, 1),
-                                                rss_after_mb=round(rss_after, 1),
-                                                recovered_mb=recovered,
-                                            )
 
                                 # Fetch base-run entities for this file and diff
                                 if base_run_internal_id is not None:
@@ -1123,9 +998,7 @@ def run_patch(options: PatchOptions) -> PatchResult:
                     # Flush any remaining files in batch
                     ph_persist = progress_engine.open_phase("persist", unit="files")
                     if write_batch:
-                        t_write_0 = time.monotonic()
-                        db.insert_file_artifacts_batch(run_internal_id, write_batch, store=store, delta_store=delta_store)
-                        t_batch_write_ms += (time.monotonic() - t_write_0) * 1000
+                        _flush_write_batch()
 
                     # Append synthesized/derived relationships that were added AFTER
                     # precompilation (stub resolution, hierarchy, overrides, semantic overlay).
@@ -1285,145 +1158,29 @@ def run_patch(options: PatchOptions) -> PatchResult:
             # Runs BEFORE the enrich collect so the gap profile's community
             # stats reflect this run, not the previous one.
             community_cfg = cfg.get("community_detection", {})
-            # Stale-marker — see build.py (zero-state review override below).
             communities_stale = False
             if community_cfg.get("enabled", True):
-                try:
-                    from batho.modules.graph.community import detect_communities, communities_to_rows
-                    from batho.modules.storage.arrow_bundle.schemas import COMMUNITIES_SCHEMA
-                    from batho.modules.storage.arrow_bundle import resolve_bundle_dir
-                    from batho.modules.graph.builder.codegraph import InMemoryGraph
-                    from batho.core.schemas import EntityType, RelationshipType, build_relationship_id
-                    from types import SimpleNamespace
-                    bundle_dir = resolve_bundle_dir(root)
-                    t_comm_0 = time.monotonic()
-
-                    # Reconstruct graph from stored artifact tables
-                    db.invalidate_reader()
-                    agent_table = db.read_table("agent_views")
-                    rels_table = db.read_table("rels_views")
-                    tracking = db.get_all_file_tracking()
-                    file_id_to_path = {v.get("file_id"): k for k, v in tracking.items()}
-
-                    entities: dict[str, Any] = {}
-                    if agent_table.num_rows > 0:
-                        for row in agent_table.to_pylist():
-                            eid = row.get("entity_id", "")
-                            try:
-                                etype = EntityType[row.get("entity_type", "EXTERNAL_SYMBOL")]
-                            except KeyError:
-                                # T13: unknown types fall back to EXTERNAL_SYMBOL
-                                # (UNRESOLVED is deprecated).
-                                etype = EntityType.EXTERNAL_SYMBOL
-                            # Rehydrate the persisted metadata projection (bsg.*
-                            # keys: quarantine flags, domain/service_tag/category)
-                            # plus signature — without it the quarantine filter,
-                            # domain_grouping tier, and label-card hashes silently
-                            # degrade on the patch path.
-                            try:
-                                _meta = json.loads(row.get("metadata_json") or "") or {}
-                            except (TypeError, ValueError):
-                                _meta = {}
-                            _rel = file_id_to_path.get(row.get("file_id", -1), "")
-                            entities[eid] = SimpleNamespace(
-                                id=eid,
-                                name=row.get("name", ""),
-                                # Absolute path — matches _load_graph_from_artifact
-                                # (root / rel).resolve() and the extractor's entity
-                                # file field. Community cards derive file_paths and
-                                # dominant_dirs from ent.file; a relative path would
-                                # change both and break label carry-forward digests.
-                                file=str((root / _rel).resolve()) if _rel else "",
-                                type=etype,
-                                signature=row.get("signature"),
-                                fqn=row.get("fqn"),
-                                is_exported=row.get("is_exported", False),
-                                metadata=_meta,
-                            )
-
-                    relationships: list[Any] = []
-                    if rels_table.num_rows > 0:
-                        for row in rels_table.to_pylist():
-                            try:
-                                rtype = RelationshipType[row.get("relation_type", "")]
-                            except KeyError:
-                                continue
-                            relationships.append(SimpleNamespace(
-                                id=build_relationship_id(
-                                    row.get("source_id", ""),
-                                    row.get("target_id", ""),
-                                    rtype.name,
-                                ),
-                                source_id=row.get("source_id", ""),
-                                target_id=row.get("target_id", ""),
-                                type=rtype,
-                                confidence=row.get("confidence"),
-                            ))
-
-                    graph = InMemoryGraph(entities=entities, relationships=relationships)
-                    communities = detect_communities(graph, community_cfg)
-                    comm_rows = communities_to_rows(communities)
-
-                    # Rebuilds produce fresh rows with empty llm_* columns —
-                    # carry forward prior labels whose card input is unchanged
-                    # (keyed on card_input_hash, not detection-order community_id)
-                    # so a patch can't erase paid labels or the incremental
-                    # re-label gate. Reads the PRE-rebuild active generation.
-                    try:
-                        from batho.modules.graph.community_labels import carry_forward_labels
-                        from batho.modules.storage.arrow_bundle.writer import read_ipc_table
-                        prev_comm_path = db.active_table_path("communities")
-                        _prev_rows = (
-                            read_ipc_table(prev_comm_path).to_pylist()
-                            if prev_comm_path is not None else []
-                        )
-                        _max_card = int(
-                            community_cfg.get("max_card_tokens", 200)
-                        )
-                        _carried = carry_forward_labels(
-                            comm_rows, _prev_rows, graph, _max_card
-                        )
-                        if _carried:
-                            LOGGER.info("community_labels_carried", carried=_carried)
-                    except Exception as exc:
-                        LOGGER.warning("community_labels_carry_failed", error=str(exc))
-
-                    # Spec-03: replay the agent refinement journal (see build.py).
-                    try:
-                        from batho.modules.graph.community_replay import replay_from_journal
-                        replay_from_journal(comm_rows, bundle_dir, community_cfg, graph)
-                    except Exception as exc:
-                        LOGGER.warning("refinement_replay_wiring_failed", error=str(exc))
-
-                    db.commit_simple_table(
-                        "communities", comm_rows, COMMUNITIES_SCHEMA, run_uuid
-                    )
-                    comm_duration_ms = (time.monotonic() - t_comm_0) * 1000
+                outcome = refresh_communities(
+                    db,
+                    lambda: load_communities_graph_from_artifact(db, root),
+                    bundle_dir,
+                    community_cfg,
+                    run_uuid=run_uuid,
+                    failed_event="community_detection_rebuild_failed",
+                    stale_reason="community_detection_rebuild_failed",
+                )
+                if outcome.applied:
                     LOGGER.info(
                         "community_detection_rebuilt",
-                        communities=len(communities),
-                        duration_ms=round(comm_duration_ms, 2),
+                        communities=outcome.communities,
+                        duration_ms=round(outcome.duration_ms, 2),
                     )
-                except Exception as exc:
-                    LOGGER.warning("community_detection_rebuild_failed", error=str(exc))
-                    # Keep the old generation (label carry-forward on transient
-                    # failure) but name the staleness — the review bundle must
-                    # not present those rows as fresh.
-                    stale_comm_path = db.active_table_path("communities")
-                    communities_stale = stale_comm_path is not None
-                    if communities_stale:
-                        LOGGER.warning(
-                            "communities_ipc_stale",
-                            path=str(stale_comm_path),
-                            reason="community_detection_rebuild_failed",
-                        )
+                communities_stale = outcome.stale
             else:
                 # Detection disabled: clear rows from an earlier
                 # detection-enabled run so downstream observes the true
                 # zero-community state.
-                from batho.modules.storage.arrow_bundle import resolve_bundle_dir
-
-                clear_communities_ipc(resolve_bundle_dir(root), db, run_uuid)
+                clear_communities_ipc(bundle_dir, db, run_uuid)
 
             artifact_blobs_cfg = cfg.get("artifact_blobs", {})
 
@@ -1433,47 +1190,9 @@ def run_patch(options: PatchOptions) -> PatchResult:
             _rule_stats_payload = _rules_section.get("rule_stats_payload")
             if _rule_stats_payload:
                 _rule_stats_payload = {**_rule_stats_payload, "run_kind": "patch"}
-                # Merge completion-pass hits — see build.py for rationale.
-                # plugin_hits is defined as the per-rule hit sum, so completion
-                # hits must aggregate into it too; per_rule remains
-                # worker-time-only by contract (completion-pass-only rules get
-                # no per_rule row, their hits visible via rule_hits / rule_perf
-                # / plugin_hits). Keep in lockstep with build.py.
-                if _cp_hits_total:
-                    _merged_rule_hits = dict(_rule_stats_payload.get("rule_hits") or {})
-                    _merged_perf = {
-                        k: dict(v)
-                        for k, v in (_rule_stats_payload.get("rule_perf") or {}).items()
-                    }
-                    _merged_plugin_hits = dict(
-                        _rule_stats_payload.get("plugin_hits") or {}
-                    )
-                    for _rn, _cnt in _cp_hits_total.items():
-                        _merged_rule_hits[_rn] = _merged_rule_hits.get(_rn, 0) + _cnt
-                        _row = _merged_perf.setdefault(
-                            _rn,
-                            {
-                                "plugin": _cp_plugins.get(_rn, ""),
-                                "hits": 0,
-                                "match_calls": 0,
-                                "total_ns": 0,
-                                "avg_ns": 0,
-                            },
-                        )
-                        if not _row.get("plugin"):
-                            _row["plugin"] = _cp_plugins.get(_rn, "")
-                        _row["hits"] = int(_row.get("hits") or 0) + _cnt
-                        _cp_plugin_id = _cp_plugins.get(_rn, "")
-                        if _cp_plugin_id:
-                            _merged_plugin_hits[_cp_plugin_id] = (
-                                _merged_plugin_hits.get(_cp_plugin_id, 0) + _cnt
-                            )
-                    _rule_stats_payload = {
-                        **_rule_stats_payload,
-                        "rule_hits": _merged_rule_hits,
-                        "rule_perf": _merged_perf,
-                        "plugin_hits": _merged_plugin_hits,
-                    }
+                _rule_stats_payload = merge_completion_hits(
+                    _rule_stats_payload, _cp_hits_total, _cp_plugins
+                )
 
             # Security audit: reuse the interception stats merged during worker
             # extraction (same source build uses); empty skeleton when rules are
@@ -1491,28 +1210,11 @@ def run_patch(options: PatchOptions) -> PatchResult:
 
             # enrich_profile + enrich_score — refreshed each patch so reports
             # and scoring reflect the latest graph (best-effort).
-            from batho.modules.enrich import (
-                collect_enrich_artifacts,
-                write_enrich_reports,
-            )
-            _enrich = collect_enrich_artifacts(
-                db, run_internal_id, run_uuid, root,
-                rule_stats_payload=_rule_stats_payload,
-                entity_count=total_entities,
-            )
-            # Stale communities.ipc (detection failed) must not masquerade as
-            # fresh review stats — rewrite the bundle as zero-state so
-            # consumers see the honest "no current communities" view.
-            if communities_stale:
-                _enrich["community_review"] = stale_community_review_payload(db, root)
-
-            _plugin_report = (
-                plugin_report_payload(plugin_host, telemetry)
-                if plugin_host is not None
-                else None
-            )
-            db.finalize_run_artifacts(
+            finalize_run_enrich(
+                db,
                 run_internal_id,
+                run_uuid,
+                root,
                 artifacts={
                     "context_overview": metrics["context_overview"],
                     "telemetry_metrics": telemetry,
@@ -1521,24 +1223,14 @@ def run_patch(options: PatchOptions) -> PatchResult:
                     "artifact_payload": metrics["artifact_payload"],
                     "delta_stats": delta_stats,
                     "rule_stats": _rule_stats_payload,
-                    "plugin_report": _plugin_report,
-                    **_enrich,
                 },
-                blob_config=artifact_blobs_cfg
+                rule_stats_payload=_rule_stats_payload,
+                entity_count=total_entities,
+                communities_stale=communities_stale,
+                plugin_host=plugin_host,
+                telemetry=telemetry,
+                blob_config=artifact_blobs_cfg,
             )
-            write_enrich_reports(
-                root,
-                profile=_enrich.get("enrich_profile"),
-                score=_enrich.get("enrich_score"),
-                community_review=_enrich.get("community_review"),
-                context_overview=metrics.get("context_overview"),
-                plugin_report=_plugin_report,
-                refinement_score=_enrich.get("refinement_score"),
-            )
-            # Spec-03 §9: `.batho/agent/{decisions,plugins}/` exists after any
-            # patch — best-effort, never fails the run.
-            ensure_agent_layout_best_effort(root)
-
             LOGGER.info(
                 "patch_complete",
                 run_id=run_uuid,
@@ -1578,21 +1270,13 @@ def run_patch(options: PatchOptions) -> PatchResult:
         LOGGER.error("patch_unhandled_exception", error=str(e))
         if progress_engine is not None:
             progress_engine.abort()
-        try:
-            if store is not None:
-                store.cleanup_streams()
-        except Exception as cleanup_exc:
-            LOGGER.warning("patch_store_cleanup_failed", error=str(cleanup_exc))
-        try:
-            if delta_store is not None:
-                delta_store.cleanup_streams()
-        except Exception as cleanup_exc:
-            LOGGER.warning("patch_delta_store_cleanup_failed", error=str(cleanup_exc))
-        if run_uuid and db is not None:
-            try:
-                db.fail_run(run_uuid, error_message=str(e))
-            except Exception as fail_exc:
-                LOGGER.warning("patch_fail_run_error", error=str(fail_exc))
+        cleanup_run_resources(
+            store=store,
+            delta_store=delta_store,
+            store_event="patch_store_cleanup_failed",
+            delta_store_event="patch_delta_store_cleanup_failed",
+        )
+        mark_run_failed(db, run_uuid, e, event="patch_fail_run_error")
         return PatchResult(
             success=False,
             run_id=run_uuid,

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from batho.modules.storage.arrow_bundle.paths import batho_lock_path, resolve_bundle_dir
-from batho.utils.file_io import InterProcessLock
+from batho.orchestrator.lifecycle import LockContendedError, repo_mutation_lock
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="orchestrator.load")
@@ -81,26 +81,20 @@ def run_load(options: LoadOptions) -> LoadResult:
                 tables_loaded=len(existing.get("active_files", {}) or {}),
             )
 
-    lock_path = batho_lock_path(root)
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    lock = InterProcessLock(lock_path)
     try:
-        lock.__enter__()
-    except RuntimeError as exc:
+        with repo_mutation_lock(root):
+            return _run_load_locked(
+                options,
+                root,
+                bundle_dir,
+                meta_path,
+                artifact_path,
+                source_dir,
+                manager_cls=BathoBundleManager,
+            )
+    except LockContendedError as exc:
         LOGGER.warning("load_lock_contended", error=str(exc))
         return LoadResult(success=False, message=str(exc))
-    try:
-        return _run_load_locked(
-            options,
-            root,
-            bundle_dir,
-            meta_path,
-            artifact_path,
-            source_dir,
-            manager_cls=BathoBundleManager,
-        )
-    finally:
-        lock.__exit__(None, None, None)
 
 
 def _run_load_locked(

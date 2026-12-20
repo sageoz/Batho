@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from batho.utils.file_io import InterProcessLock
+from batho.orchestrator.lifecycle import LockContendedError, repo_mutation_lock
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="orchestrator.communities_apply")
@@ -64,7 +64,6 @@ def _resolve_decisions_path(root: Path, decisions_path: Path | str | None) -> Pa
 def run_communities_apply(options: CommunitiesApplyOptions) -> CommunitiesApplyResult:
     """Validate and apply community decisions under the repository mutation lock."""
     from batho.orchestrator.shared import ensure_agent_layout_best_effort
-    from batho.modules.storage.arrow_bundle.paths import batho_lock_path
 
     root = Path(options.root).resolve()
     ensure_agent_layout_best_effort(root)
@@ -72,22 +71,16 @@ def run_communities_apply(options: CommunitiesApplyOptions) -> CommunitiesApplyR
     if options.dry_run:
         return _result_from_mapping(_apply_communities_locked(options, root, dp))
 
-    lock_path = batho_lock_path(root)
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    lock = InterProcessLock(lock_path)
     try:
-        lock.__enter__()
-    except RuntimeError as exc:
+        with repo_mutation_lock(root):
+            return _result_from_mapping(_apply_communities_locked(options, root, dp))
+    except LockContendedError as exc:
         LOGGER.warning("communities_apply_lock_contended", error=str(exc))
         return CommunitiesApplyResult(
             status="locked",
             decisions_path=str(dp),
             error=str(exc),
         )
-    try:
-        return _result_from_mapping(_apply_communities_locked(options, root, dp))
-    finally:
-        lock.__exit__(None, None, None)
 
 
 def _load_rows_and_graph(root):

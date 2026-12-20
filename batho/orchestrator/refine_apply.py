@@ -9,7 +9,7 @@ from typing import Any
 
 import pyarrow.compute as pc
 from batho.core.schemas import metadata_is_quarantined
-from batho.utils.file_io import InterProcessLock
+from batho.orchestrator.lifecycle import LockContendedError, repo_mutation_lock
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="orchestrator.refine_apply")
@@ -354,10 +354,7 @@ def _execute(
 
 def run_refine_apply(options: RefineApplyOptions) -> RefineApplyResult:
     """Run validation, plugin apply, and community apply under one live lock."""
-    from batho.modules.storage.arrow_bundle.paths import (
-        batho_lock_path,
-        resolve_bundle_dir,
-    )
+    from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
 
     root = Path(options.root).resolve()
     reader = options.reader
@@ -369,12 +366,10 @@ def run_refine_apply(options: RefineApplyOptions) -> RefineApplyResult:
     if options.dry_run:
         return _execute(options, root, reader)
 
-    lock_path = batho_lock_path(root)
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    lock = InterProcessLock(lock_path)
     try:
-        lock.__enter__()
-    except RuntimeError as exc:
+        with repo_mutation_lock(root):
+            return _execute(options, root, reader)
+    except LockContendedError as exc:
         LOGGER.warning("refine_apply_lock_contended", error=str(exc))
         return RefineApplyResult(
             aborted="locked",
@@ -383,7 +378,3 @@ def run_refine_apply(options: RefineApplyOptions) -> RefineApplyResult:
             plugins_report={"applied": False},
             communities_report={"applied": False},
         )
-    try:
-        return _execute(options, root, reader)
-    finally:
-        lock.__exit__(None, None, None)
