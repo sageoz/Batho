@@ -1087,7 +1087,11 @@ def extract_and_emit_parallel(
     if not parallel_enabled or len(candidates) == 0:
         logger.info("parallel_disabled_or_empty_candidates")
         # Initialize the global worker variables for the current (main) process
-        worker_log_config = dict(_get_cfg().get("logging", {}))
+        worker_log_config = (
+            dict(_get_cfg_for_root(root_path).get("logging", {}))
+            if root_path
+            else {}
+        )
         worker_parsing_config = bsg_cfg.get("parsing", {})
         _initialize_worker(worker_log_config, cache_path, root_path, rules_config, ast_cache_dir, worker_parsing_config, active_plugin_host)
 
