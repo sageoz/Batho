@@ -231,8 +231,6 @@ class _SessionMiddleware(Middleware):
         result_meta: dict[str, Any] | None,
     ) -> None:
         try:
-            if not bool(self._service.config.track_stats):
-                return
             if not bound_id or not bool(getattr(self._service, "available", False)):
                 return
             self._service.record_tool_call(
