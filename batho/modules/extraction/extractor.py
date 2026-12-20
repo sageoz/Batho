@@ -21,7 +21,7 @@ import hashlib
 import re
 import threading
 import time
-from datetime import datetime, timezone
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +77,91 @@ def _file_to_descriptors(filepath: str) -> list[tuple[str, DescriptorSuffix]]:
     posix_path = path_obj.with_suffix("").as_posix()
     parts = [p for p in posix_path.split("/") if p]
     return [(_sanitize_identifier(part), DescriptorSuffix.NAMESPACE) for part in parts]
+
+
+def _build_char_to_byte_offsets(content: str) -> list[int]:
+    """Build a char-index to UTF-8 byte-offset table once per decoded file."""
+    offsets = [0] * (len(content) + 1)
+    total = 0
+    for index, char in enumerate(content):
+        codepoint = ord(char)
+        if codepoint < 0x80:
+            total += 1
+        elif codepoint < 0x800:
+            total += 2
+        elif codepoint < 0x10000:
+            total += 3
+        else:
+            total += 4
+        offsets[index + 1] = total
+    return offsets
+
+
+def _make_line_resolver(content: str) -> Callable[[int], int]:
+    """Return a 1-based line resolver over character offsets in *content*."""
+    line_offsets = [0]
+    for line in content.split("\n"):
+        line_offsets.append(line_offsets[-1] + len(line) + 1)
+    last_line = len(line_offsets) - 1
+
+    def resolve(char_offset: int) -> int:
+        return min(bisect.bisect_right(line_offsets, char_offset), last_line)
+
+    return resolve
+
+
+def _nearest_ancestor_node(nodes: list[Node], decl_node: Node) -> Node | None:
+    if not nodes:
+        return None
+    for candidate in nodes:
+        current = candidate.parent
+        while current is not None:
+            if current.id == decl_node.id:
+                return candidate
+            current = current.parent
+    return None
+
+
+class _NearestAncestorIndex:
+    """Per-file containment index for auxiliary captures."""
+
+    def __init__(
+        self,
+        auxiliary_nodes: dict[tuple[str, str], list[Node]],
+        decls_by_key: dict[str, list[Node]],
+    ) -> None:
+        self._auxiliary_nodes = auxiliary_nodes
+        self._decl_ids: dict[str, set[int]] = {
+            key: {node.id for node in nodes}
+            for key, nodes in decls_by_key.items()
+        }
+        self._resolved: dict[tuple[str, str], dict[int, Node]] = {}
+
+    def nearest(self, base_key: str, suffix: str, decl_node: Node) -> Node | None:
+        key = (base_key, suffix)
+        resolved = self._resolved.get(key)
+        if resolved is None:
+            resolved = self._resolve(key, base_key)
+            self._resolved[key] = resolved
+        if decl_node.id not in self._decl_ids.get(base_key, ()):
+            return _nearest_ancestor_node(
+                self._auxiliary_nodes.get(key, []), decl_node
+            )
+        return resolved.get(decl_node.id)
+
+    def _resolve(self, key: tuple[str, str], base_key: str) -> dict[int, Node]:
+        candidates = self._auxiliary_nodes.get(key, [])
+        decl_ids = self._decl_ids.get(base_key, set())
+        resolved: dict[int, Node] = {}
+        if not candidates or not decl_ids:
+            return resolved
+        for candidate in candidates:
+            current = candidate.parent
+            while current is not None:
+                if current.id in decl_ids and current.id not in resolved:
+                    resolved[current.id] = candidate
+                current = current.parent
+        return resolved
 
 
 # ---------------------------------------------------------------------------
@@ -1187,6 +1272,18 @@ class ASTExtractor(abc.ABC):
         # 2. Sort definitions by start_byte ascending, end_byte descending to process outer scopes first
         flat_definitions.sort(key=lambda x: (x[0], x[1]))
 
+        decls_by_key: dict[str, list[Node]] = {}
+        seen_decls: set[tuple[str, int]] = set()
+        for definition in flat_definitions:
+            definition_key = definition[2]
+            definition_node = definition[6]
+            decl_key = (definition_key, definition_node.id)
+            if decl_key in seen_decls:
+                continue
+            seen_decls.add(decl_key)
+            decls_by_key.setdefault(definition_key, []).append(definition_node)
+        nearest_index = _NearestAncestorIndex(auxiliary_nodes, decls_by_key)
+
         # 3. Process definitions using a monotonic stack to resolve nested scoping (FQN dot-notation)
         root_descriptors = _file_to_descriptors(filepath)
 
@@ -1223,8 +1320,7 @@ class ASTExtractor(abc.ABC):
 
             # For overloading or same-name scopes, optionally append short hash of params signature
             current_name = raw_name
-            params_nodes = auxiliary_nodes.get((base_key, "params"), [])
-            params_node = self._nearest_ancestor(params_nodes, decl_node)
+            params_node = nearest_index.nearest(base_key, "params", decl_node)
             params_text = _node_text(params_node, source) if params_node else ""
             if params_text and params_text != "()":
                 param_hash = hashlib.sha256(params_text.encode("utf-8")).hexdigest()[:6]
@@ -1250,10 +1346,10 @@ class ASTExtractor(abc.ABC):
                 scope_stack.append((end_byte, fqn_name, descriptors))
 
             metadata = self._collect_metadata_with_source(
-                base_key, decl_node, auxiliary_nodes, source, source_lines=_get_source_lines()
+                base_key, decl_node, nearest_index, source, source_lines=_get_source_lines()
             )
             signature = self._build_signature(
-                raw_name, base_key, decl_node, auxiliary_nodes, source
+                raw_name, base_key, decl_node, nearest_index, source
             )
 
             # T03: Detect property setter (decorator with .setter attribute)
@@ -1271,8 +1367,7 @@ class ASTExtractor(abc.ABC):
                 if _host is not None:
                     from batho_plugin.hooks import infer_access_type
 
-                    _accessor_nodes = auxiliary_nodes.get((base_key, "accessor"), [])
-                    _acc_node = self._nearest_ancestor(_accessor_nodes, decl_node)
+                    _acc_node = nearest_index.nearest(base_key, "accessor", decl_node)
                     _accessor_text = (
                         _node_text(_acc_node, source).strip()
                         if _acc_node is not None
@@ -1303,8 +1398,9 @@ class ASTExtractor(abc.ABC):
                     if "access_type" not in metadata:
                         # T03 fix (c3f5a7b9): TS get/set accessors — the captured
                         # "get"/"set" keyword is in auxiliary_nodes as "accessor".
-                        accessor_nodes = auxiliary_nodes.get((base_key, "accessor"), [])
-                        accessor_node = self._nearest_ancestor(accessor_nodes, decl_node)
+                        accessor_node = nearest_index.nearest(
+                            base_key, "accessor", decl_node
+                        )
                         if accessor_node is not None:
                             accessor_text = _node_text(accessor_node, source).strip()
                             if accessor_text == "set":
@@ -1382,8 +1478,7 @@ class ASTExtractor(abc.ABC):
             entities.append(entity)
 
             # Extract docstring as a first-class COMMENT_BLOCK entity
-            doc_nodes = auxiliary_nodes.get((base_key, "docstring"), [])
-            doc_node = self._nearest_ancestor(doc_nodes, decl_node)
+            doc_node = nearest_index.nearest(base_key, "docstring", decl_node)
             if doc_node is not None:
                 doc_bytes_slice = source[doc_node.start_byte:doc_node.end_byte]
                 decoded_doc, stored_doc_bytes = self._safe_decode(
@@ -1481,10 +1576,6 @@ class ASTExtractor(abc.ABC):
         emitted: set[tuple[str, str, str, int, int, int]] = set()
         unresolved_emitted: set[str] = set()
 
-        # Compute timestamp once per _build_relationships call rather than per
-        # unresolved entity.
-        now_ts = datetime.now(timezone.utc).isoformat()
-
         # Cache config lookup once per file to avoid O(n) config calls in hot loop (OPT-2C)
         from batho.core.config import get_config_cached
         try:
@@ -1513,7 +1604,6 @@ class ASTExtractor(abc.ABC):
             meta: dict[str, Any] = {
                 "reference_type": rel_type.name.lower(),
                 "resolution_reason": "contextual_stub",
-                "created_at": now_ts,
                 "is_visible": False,
                 "stub_resolution_state": "pending",
                 "caller_scope": caller_scope,
@@ -2652,7 +2742,7 @@ class ASTExtractor(abc.ABC):
         self,
         base_key: str,
         decl_node: Node,
-        auxiliary_nodes: dict[tuple[str, str], list[Node]],
+        nearest_index: _NearestAncestorIndex,
         source: bytes,
         source_lines: list[str] | None = None,
     ) -> EntityMetadata:
@@ -2661,7 +2751,7 @@ class ASTExtractor(abc.ABC):
         Args:
             base_key:       Capture base key (e.g. ``"def.function"``).
             decl_node:      tree-sitter declaration node.
-            auxiliary_nodes: Parsed capture auxiliary map.
+            nearest_index:  Per-file auxiliary containment index.
             source:         Raw file bytes.
             source_lines:   Pre-split lines, passed to avoid repeated
                             decode+splitlines in ``_extract_leading_doc_comment``.
@@ -2679,8 +2769,7 @@ class ASTExtractor(abc.ABC):
             ("receiver", "receiver"),
         ]
         for suffix, meta_key in suffix_key_map:
-            nodes = auxiliary_nodes.get((base_key, suffix), [])
-            node = self._nearest_ancestor(nodes, decl_node)
+            node = nearest_index.nearest(base_key, suffix, decl_node)
             if node is None:
                 continue
             text = _node_text(node, source)
@@ -2696,15 +2785,13 @@ class ASTExtractor(abc.ABC):
                 metadata["docstring"] = _clean_docstring(fallback_doc)
 
         # implements: comma-separated list
-        impl_nodes = auxiliary_nodes.get((base_key, "implements"), [])
-        impl_node = self._nearest_ancestor(impl_nodes, decl_node)
+        impl_node = nearest_index.nearest(base_key, "implements", decl_node)
         if impl_node is not None:
             raw = _node_text(impl_node, source)
             metadata["implements"] = [s.strip() for s in raw.split(",") if s.strip()]
 
         # field_type
-        ft_nodes = auxiliary_nodes.get((base_key, "type"), [])
-        ft_node = self._nearest_ancestor(ft_nodes, decl_node)
+        ft_node = nearest_index.nearest(base_key, "type", decl_node)
         if ft_node is not None:
             metadata["field_type"] = _node_text(ft_node, source)
 
@@ -2784,15 +2871,12 @@ class ASTExtractor(abc.ABC):
         name: str,
         base_key: str,
         decl_node: Node,
-        auxiliary_nodes: dict[tuple[str, str], list[Node]],
+        nearest_index: _NearestAncestorIndex,
         source: bytes,
     ) -> str | None:
         """Construct a human-readable signature string from params + return type."""
-        params_nodes = auxiliary_nodes.get((base_key, "params"), [])
-        rt_nodes = auxiliary_nodes.get((base_key, "return_type"), [])
-
-        params_node = self._nearest_ancestor(params_nodes, decl_node)
-        rt_node = self._nearest_ancestor(rt_nodes, decl_node)
+        params_node = nearest_index.nearest(base_key, "params", decl_node)
+        rt_node = nearest_index.nearest(base_key, "return_type", decl_node)
 
         if params_node is None and rt_node is None:
             return None
@@ -2809,17 +2893,9 @@ class ASTExtractor(abc.ABC):
         """
         Return the node from *nodes* whose ancestor chain passes through
         *decl_node*, i.e. the auxiliary node that belongs to this specific
-        definition. Falls back to the first node if none are nested.
+        definition. Returns None when no candidate belongs to *decl_node*.
         """
-        if not nodes:
-            return None
-        for candidate in nodes:
-            current: Node | None = candidate.parent
-            while current is not None:
-                if current.id == decl_node.id:
-                    return candidate
-                current = current.parent
-        return nodes[0]
+        return _nearest_ancestor_node(nodes, decl_node)
 
     # ------------------------------------------------------------------
     # UTF-8 decoding helpers

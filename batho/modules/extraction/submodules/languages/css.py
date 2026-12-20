@@ -19,7 +19,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from batho.modules.extraction.extractor import MarkupConfigExtractor
+from batho.modules.extraction.extractor import (
+    MarkupConfigExtractor,
+    _build_char_to_byte_offsets,
+    _make_line_resolver,
+)
 from batho.core.schemas import Entity, EntityType, Relationship, RelationshipType, SymbolRole
 
 # Precompiled regex patterns for performance
@@ -48,22 +52,8 @@ class CSSExtractor(MarkupConfigExtractor):
 
         try:
             content = source.decode("utf-8")
-
-            def _byte_offset(idx: int) -> int:
-                return len(content[:idx].encode("utf-8"))
-
-            # Track line positions
-            lines = content.split("\n")
-            line_offsets = [0]
-            for line in lines:
-                line_offsets.append(line_offsets[-1] + len(line) + 1)
-
-            def get_line_from_offset(offset: int) -> int:
-                """Find line number from byte offset."""
-                for i, o in enumerate(line_offsets):
-                    if o > offset:
-                        return i
-                return len(lines)
+            byte_offsets = _build_char_to_byte_offsets(content)
+            get_line_from_offset = _make_line_resolver(content)
 
             # Track entities for relationship building
             self._rule_entities: dict[str, Entity] = {}
@@ -71,16 +61,19 @@ class CSSExtractor(MarkupConfigExtractor):
             # Parse CSS rules
             # Main pattern: selector { properties }
             for match in _RULE_PATTERN.finditer(content):
+                raw_properties = match.group(2)
                 selector = match.group(1).strip()
-                properties = match.group(2).strip()
+                properties = raw_properties.strip()
 
                 if not selector:
                     continue
 
-                start_byte = match.start()
-                end_byte = match.end()
-                start_line = get_line_from_offset(start_byte)
-                end_line = get_line_from_offset(end_byte)
+                start_char = match.start()
+                end_char = match.end()
+                start_byte = byte_offsets[start_char]
+                end_byte = byte_offsets[end_char]
+                start_line = get_line_from_offset(start_char)
+                end_line = get_line_from_offset(end_char)
 
                 # Determine rule type
                 if selector.startswith("@"):
@@ -113,14 +106,18 @@ class CSSExtractor(MarkupConfigExtractor):
 
                 # Extract properties within the rule
                 if properties:
+                    leading_ws = len(raw_properties) - len(raw_properties.lstrip())
+                    properties_char_start = match.start(2) + leading_ws
                     for prop_match in _PROPERTY_PATTERN.finditer(properties):
                         prop_name = prop_match.group(1).strip()
                         prop_value = prop_match.group(2).strip()
 
-                        prop_start_byte = start_byte + prop_match.start()
-                        prop_end_byte = start_byte + prop_match.end()
-                        prop_start_line = get_line_from_offset(prop_start_byte)
-                        prop_end_line = get_line_from_offset(prop_end_byte)
+                        prop_start_char = properties_char_start + prop_match.start()
+                        prop_end_char = properties_char_start + prop_match.end()
+                        prop_start_byte = byte_offsets[prop_start_char]
+                        prop_end_byte = byte_offsets[prop_end_char]
+                        prop_start_line = get_line_from_offset(prop_start_char)
+                        prop_end_line = get_line_from_offset(prop_end_char)
 
                         # Create property entity
                         prop_entity = self._create_entity(
@@ -146,7 +143,7 @@ class CSSExtractor(MarkupConfigExtractor):
                     name="document",
                     filepath=filepath,
                     start_line=1,
-                    end_line=len(lines),
+                    end_line=len(content.split("\n")),
                     start_byte=0,
                     end_byte=len(source),
                     metadata={
@@ -183,9 +180,8 @@ class CSSExtractor(MarkupConfigExtractor):
 
         try:
             content = source.decode("utf-8")
-
-            def _byte_offset(idx: int) -> int:
-                return len(content[:idx].encode("utf-8"))
+            byte_offsets = _build_char_to_byte_offsets(content)
+            get_line_from_offset = _make_line_resolver(content)
 
             # Build entity lookup
             elements = {e.name: e for e in entities if e.type == EntityType.ELEMENT}
@@ -230,9 +226,9 @@ class CSSExtractor(MarkupConfigExtractor):
             # Extract @import references
             for match in _IMPORT_PATTERN.finditer(content):
                 imported = match.group(1)
-                line_no = content[: match.start()].count("\n") + 1
-                ref_start = _byte_offset(match.start())
-                ref_end = _byte_offset(match.end())
+                line_no = get_line_from_offset(match.start())
+                ref_start = byte_offsets[match.start()]
+                ref_end = byte_offsets[match.end()]
                 if doc:
                     relationships.append(
                         self._create_relationship(

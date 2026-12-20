@@ -20,7 +20,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from batho.modules.extraction.extractor import MarkupConfigExtractor
+from batho.modules.extraction.extractor import (
+    MarkupConfigExtractor,
+    _build_char_to_byte_offsets,
+    _make_line_resolver,
+)
 from batho.core.schemas import Entity, EntityType, Relationship, RelationshipType, SymbolRole
 
 # Precompiled regex patterns for performance
@@ -61,9 +65,8 @@ class HTMLExtractor(MarkupConfigExtractor):
 
         try:
             content = source.decode("utf-8")
-
-            def _byte_offset(idx: int) -> int:
-                return len(content[:idx].encode("utf-8"))
+            byte_offsets = _build_char_to_byte_offsets(content)
+            get_line_from_offset = _make_line_resolver(content)
 
             # Parse HTML tags using regex (lightweight approach)
             # Matches: <tag attr="value" ...>
@@ -74,18 +77,7 @@ class HTMLExtractor(MarkupConfigExtractor):
                 re.IGNORECASE,
             )
 
-            # Track line positions
             lines = content.split("\n")
-            line_offsets = [0]
-            for line in lines:
-                line_offsets.append(line_offsets[-1] + len(line) + 1)
-
-            def get_line_from_offset(offset: int) -> int:
-                """Find line number from byte offset."""
-                for i, o in enumerate(line_offsets):
-                    if o > offset:
-                        return i
-                return len(lines)
 
             # Track entity IDs for relationship building
             self._entity_ids: dict[str, Entity] = {}
@@ -95,10 +87,12 @@ class HTMLExtractor(MarkupConfigExtractor):
                 attrs_str = match.group(2)
                 is_self_closing = match.group(3) == "/"
 
-                start_byte = match.start()
-                end_byte = match.end()
-                start_line = get_line_from_offset(start_byte)
-                end_line = get_line_from_offset(end_byte)
+                start_char = match.start()
+                end_char = match.end()
+                start_byte = byte_offsets[start_char]
+                end_byte = byte_offsets[end_char]
+                start_line = get_line_from_offset(start_char)
+                end_line = get_line_from_offset(end_char)
 
                 # Parse attributes into dict
                 element_attributes = {}
@@ -178,9 +172,8 @@ class HTMLExtractor(MarkupConfigExtractor):
 
         try:
             content = source.decode("utf-8")
-
-            def _byte_offset(idx: int) -> int:
-                return len(content[:idx].encode("utf-8"))
+            byte_offsets = _build_char_to_byte_offsets(content)
+            get_line_from_offset = _make_line_resolver(content)
 
             # Build entity lookup
             elements = {e.name: e for e in entities if e.type == EntityType.ELEMENT}
@@ -208,9 +201,9 @@ class HTMLExtractor(MarkupConfigExtractor):
                 href = match.group(1)
                 if href.startswith(("http://", "https://", "//")):
                     # External link
-                    line_no = content[: match.start()].count("\n") + 1
-                    ref_start = _byte_offset(match.start())
-                    ref_end = _byte_offset(match.end())
+                    line_no = get_line_from_offset(match.start())
+                    ref_start = byte_offsets[match.start()]
+                    ref_end = byte_offsets[match.end()]
                     if doc:
                         relationships.append(
                             self._create_relationship(
@@ -227,9 +220,9 @@ class HTMLExtractor(MarkupConfigExtractor):
             # Extract IMPORTS_STYLE relationships (stylesheet links)
             for match in _STYLE_PATTERN.finditer(content):
                 stylesheet = match.group(1)
-                line_no = content[: match.start()].count("\n") + 1
-                ref_start = _byte_offset(match.start())
-                ref_end = _byte_offset(match.end())
+                line_no = get_line_from_offset(match.start())
+                ref_start = byte_offsets[match.start()]
+                ref_end = byte_offsets[match.end()]
                 if doc:
                     relationships.append(
                         self._create_relationship(
