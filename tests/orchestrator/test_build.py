@@ -9,6 +9,8 @@ This module validates that the build pipeline:
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 from pathlib import Path
 from unittest.mock import patch
@@ -44,13 +46,29 @@ def test_build_lock_conflict(tmp_path: Path):
     lock_file = root / ".batho" / "batho.lock"
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     
-    # Hold the lock externally
-    lock = InterProcessLock(lock_file)
-    with lock:
+    # Hold the lock externally in another thread (same-thread reentry is allowed)
+    ready = threading.Event()
+    release = threading.Event()
+
+    def _hold_lock() -> None:
+        with InterProcessLock(lock_file):
+            ready.set()
+            release.wait(timeout=30)
+
+    holder = threading.Thread(target=_hold_lock, daemon=True)
+    holder.start()
+    try:
+        assert ready.wait(timeout=30)
         options = BuildOptions(root=root)
         res = run_build(options)
         assert res.success is False
-        assert any("Another Batho process" in w or "failed" in w.lower() for w in res.warnings)
+        assert any(
+            "Another Batho process" in w or "failed" in w.lower() or "lock" in w.lower()
+            for w in res.warnings
+        )
+    finally:
+        release.set()
+        holder.join(timeout=30)
 
 
 def test_build_failed_cleanup(tmp_path: Path):

@@ -20,8 +20,8 @@ from typing import Any
 
 from batho.modules.extraction.extractor import (
     MarkupConfigExtractor,
-    _build_char_to_byte_offsets,
-    _make_line_resolver,
+    build_char_to_byte_offsets,
+    make_line_resolver,
 )
 from batho.core.schemas import Entity, EntityType, Relationship, RelationshipType, SymbolRole
 
@@ -54,8 +54,8 @@ class HCLExtractor(MarkupConfigExtractor):
 
         try:
             content = source.decode("utf-8")
-            byte_offsets = _build_char_to_byte_offsets(content)
-            get_line_from_offset = _make_line_resolver(content)
+            byte_offsets = build_char_to_byte_offsets(content)
+            get_line_from_offset = make_line_resolver(content)
 
             lines = content.split("\n")
 
@@ -255,8 +255,8 @@ class HCLExtractor(MarkupConfigExtractor):
 
         try:
             content = source.decode("utf-8")
-            byte_offsets = _build_char_to_byte_offsets(content)
-            get_line_from_offset = _make_line_resolver(content)
+            byte_offsets = build_char_to_byte_offsets(content)
+            get_line_from_offset = make_line_resolver(content)
 
             # Build entity lookup
             sections = {e.name: e for e in entities if e.type == EntityType.SECTION}

@@ -7,6 +7,8 @@ This module validates that the patch pipeline:
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 from pathlib import Path
 
@@ -44,13 +46,30 @@ def test_patch_lock_contention(tmp_path: Path):
     # Acquire the inter-process lock on the repository lock file path
     lock_file = tmp_path / ".batho" / "batho.lock"
     
-    with InterProcessLock(lock_file):
-        # With the lock held, try to run a patch
+    ready = threading.Event()
+    release = threading.Event()
+
+    def _hold_lock() -> None:
+        with InterProcessLock(lock_file):
+            ready.set()
+            release.wait(timeout=30)
+
+    holder = threading.Thread(target=_hold_lock, daemon=True)
+    holder.start()
+    try:
+        assert ready.wait(timeout=30)
+        # With the lock held elsewhere, try to run a patch
         (tmp_path / "main.py").write_text("def hello(): pass\n# modified")
-        
+
         patch_res = run_patch(PatchOptions(root=tmp_path, verbose=False))
         assert patch_res.success is False
-        assert any("already running" in w.lower() or "lock" in w.lower() for w in patch_res.warnings)
+        assert any(
+            "already running" in w.lower() or "lock" in w.lower()
+            for w in patch_res.warnings
+        )
+    finally:
+        release.set()
+        holder.join(timeout=30)
 
 
 def test_patch_delete_only_no_crash(tmp_path: Path):

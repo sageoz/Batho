@@ -79,7 +79,7 @@ def _file_to_descriptors(filepath: str) -> list[tuple[str, DescriptorSuffix]]:
     return [(_sanitize_identifier(part), DescriptorSuffix.NAMESPACE) for part in parts]
 
 
-def _build_char_to_byte_offsets(content: str) -> list[int]:
+def build_char_to_byte_offsets(content: str) -> list[int]:
     """Build a char-index to UTF-8 byte-offset table once per decoded file."""
     offsets = [0] * (len(content) + 1)
     total = 0
@@ -97,7 +97,7 @@ def _build_char_to_byte_offsets(content: str) -> list[int]:
     return offsets
 
 
-def _make_line_resolver(content: str) -> Callable[[int], int]:
+def make_line_resolver(content: str) -> Callable[[int], int]:
     """Return a 1-based line resolver over character offsets in *content*."""
     line_offsets = [0]
     for line in content.split("\n"):

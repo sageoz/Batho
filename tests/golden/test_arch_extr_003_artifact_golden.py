@@ -5,16 +5,14 @@ interpreter processes at the same repository path; canonical active artifact
 table bytes are compared (run-log rows, file_tracking timestamps and the
 run-scoped ``bsg.index_id`` nonce are excluded).
 
-Baseline note (ARCH-EXTR-003): contextual-stub metadata embeds wall-clock
-``created_at``, so both probes fail on baseline and are marked strict-xfail.
+Probe for ARCH-EXTR-003: contextual-stub wall-clock ``created_at`` was removed
+in Wave 1B, so both byte goldens run as unconditional assertions.
 """
 
 from __future__ import annotations
 
 import shutil
 from pathlib import Path
-
-import pytest
 
 from tests.determinism.support import (
     FIXTURES,
@@ -32,13 +30,6 @@ _APP_SOURCE = (FIXTURES / "single_file" / "app.py").read_text(encoding="utf-8")
 _APP_MODIFIED = _APP_SOURCE.replace("return value + 1", "return value + 2")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "ARCH-EXTR-003: wall-clock contextual-stub created_at makes repeated "
-        "build artifact table bytes differ across processes"
-    ),
-)
 def test_arch_extr_003_build_artifact_golden_byte_identical(tmp_path: Path) -> None:
     assert _APP_MODIFIED != _APP_SOURCE
     repo = copy_fixture("single_file", tmp_path / "repo")
@@ -54,13 +45,6 @@ def test_arch_extr_003_build_artifact_golden_byte_identical(tmp_path: Path) -> N
     assert not diffs, "repeated build artifact bytes differ:\n" + "\n".join(diffs)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "ARCH-EXTR-003: wall-clock contextual-stub created_at makes repeated "
-        "patch artifact table bytes differ across processes"
-    ),
-)
 def test_arch_extr_003_patch_artifact_golden_byte_identical(tmp_path: Path) -> None:
     assert _APP_MODIFIED != _APP_SOURCE
     repo = copy_fixture("single_file", tmp_path / "repo")

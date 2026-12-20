@@ -3,18 +3,14 @@
 Builds the single-file remediation fixture under PYTHONHASHSEED=0/1/2 in
 separate interpreter processes and compares canonical artifact table bytes.
 
-Baseline note (ARCH-EXTR-003): contextual stubs embed a wall-clock
-``created_at`` in persisted metadata, so the probe intentionally fails on
-baseline. ``xfail(strict=True)`` keeps the default suite green while ensuring
-a fix clears the marker (XPASS is a failure until the probe is promoted).
+Probe for ARCH-EXTR-003: contextual stubs previously embedded a wall-clock
+``created_at`` in persisted metadata; the strict xfail was cleared by Wave 1B.
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-
-import pytest
 
 from tests.determinism.support import (
     clear_artifact,
@@ -28,13 +24,6 @@ from tests.golden.artifact_bytes import (
 )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "ARCH-EXTR-003: contextual-stub metadata embeds wall-clock created_at, "
-        "so real build artifact table bytes differ across processes"
-    ),
-)
 def test_arch_extr_003_hash_seed_matrix_artifact_bytes_identical(tmp_path: Path) -> None:
     repo = copy_fixture("single_file", tmp_path / "repo")
     snapshots: dict[int, dict[str, bytes]] = {}
@@ -52,13 +41,6 @@ def test_arch_extr_003_hash_seed_matrix_artifact_bytes_identical(tmp_path: Path)
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "ARCH-EXTR-003: contextual-stub metadata_json contains the wall-clock "
-        "created_at key"
-    ),
-)
 def test_arch_extr_003_contextual_stub_metadata_has_no_created_at(tmp_path: Path) -> None:
     repo = copy_fixture("single_file", tmp_path / "repo")
     clear_artifact(repo)
