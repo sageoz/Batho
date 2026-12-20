@@ -30,7 +30,8 @@ import tempfile
 import time
 from pathlib import Path
 
-# Excluded from the copy: generated state, VCS, environments, build outputs.
+# Excluded from the copy: generated state, VCS, environments, build outputs,
+# and local benchmark/debug debris that must not inflate the measured corpus.
 _COPY_EXCLUDES = (
     ".batho",
     ".git",
@@ -43,10 +44,38 @@ _COPY_EXCLUDES = (
     "__pycache__",
     "dist",
     "build",
+    "test-repos",
+    "docs-site",
+    "scripts",
+    ".devin",
+    "docs-local",
 )
 
 _BUILT_RE = re.compile(r"built in ([0-9.]+)s")
-_PHASE_RE = re.compile(r"^\s+(\w+)\s+.*?\((([0-9.]+)s|[0-9.]+m\s*[0-9.]+s)\)", re.MULTILINE)
+# Completion lines only (running keepalive lines contain "..."), capturing the
+# full duration token and its seconds component. The negative lookahead keeps
+# keepalive snapshots from being reported as duplicate phase rows.
+_PHASE_RE = re.compile(
+    r"^\s+(\w+)\s+(?!\.\.\.)\S.*?\((?:[^()\n]*,\s*)?((?:[0-9.]+m\s*)?([0-9.]+)s)\)\s*$",
+    re.MULTILINE,
+)
+_DURATION_RE = re.compile(r"^(?:([0-9.]+)m\s*)?([0-9.]+)s$")
+
+
+def _duration_seconds(token: str) -> float:
+    match = _DURATION_RE.fullmatch(token.strip())
+    if match is None:
+        raise ValueError(f"unrecognised phase duration: {token!r}")
+    minutes = float(match.group(1) or 0.0)
+    seconds = float(match.group(2))
+    return minutes * 60.0 + seconds
+
+
+def _parse_phases(output: str) -> list[tuple[str, float]]:
+    return [
+        (name, _duration_seconds(full))
+        for name, full, _seconds in _PHASE_RE.findall(output)
+    ]
 
 
 def _copy_repo(root: Path, dest: Path) -> None:
@@ -99,10 +128,10 @@ def main() -> int:
         copy_s = time.perf_counter() - t0
         engine_s, output = _run_cold_build(copy_root)
 
-        phases = _PHASE_RE.findall(output)
+        phases = _parse_phases(output)
         print(f"copy: {copy_s:.1f}s  ({root} -> {copy_root})")
-        for name, _full, seconds in phases:
-            print(f"  {name:<10} {seconds}s")
+        for name, seconds in phases:
+            print(f"  {name:<10} {seconds:.1f}s")
         verdict = "PASS" if engine_s <= args.budget else "FAIL"
         print(f"cold build: {engine_s:.1f}s — budget {args.budget:.1f}s -> {verdict}")
         return 0 if engine_s <= args.budget else 1

@@ -721,7 +721,8 @@ def test_pipeline_progress_fallback_never_exceeds_total(tmp_path, monkeypatch):
         bsg_cfg={"parallel": {"enabled": True}, "cache": {"enabled": False}},
         progress_callback=calls.append,
     )
-    # All 3 candidates reprocessed by the fallback; the pool's one reported
-    # file is not counted twice.
-    assert len(results) == 3
+    # The pool's reported outcome (None = failed candidate) is retained and
+    # counted once; only the two unreported candidates are reprocessed.
+    assert len(results) == 2
+    assert errors == 1
     assert calls == [1, 1, 1]

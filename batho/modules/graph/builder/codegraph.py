@@ -84,6 +84,13 @@ from batho.modules.extraction.scope_manager import ScopeManager, SymbolInfo
 # ---------------------------------------------------------------------------
 
 
+def _entity_affects_structure(entity: Entity) -> bool:
+    """Whether an entity can change hierarchy/structure derived indexes."""
+    if entity.type not in (EntityType.EXTERNAL_SYMBOL, EntityType.UNRESOLVED):
+        return True
+    return entity.is_contextual_stub
+
+
 class InMemoryGraph:
     """
     In-memory graph of code entities and their relationships.
@@ -115,6 +122,8 @@ class InMemoryGraph:
         self._rel_ids: set[str] = {r.id for r in (relationships or [])}
         self._adj_out: dict[str, list[str]] | None = None
         self._adj_in: dict[str, list[str]] | None = None
+        self._entity_structure_version = 0
+        self._relationship_version = 0
 
         # Secondary indexes for O(k) lookups
         self._by_file: dict[str, set[str]] = defaultdict(set)
@@ -143,6 +152,8 @@ class InMemoryGraph:
         self.entities[entity_id] = entity
         self._by_file[entity.file].add(entity_id)
         self._by_type[entity.type].add(entity_id)
+        if (old is not None and _entity_affects_structure(old)) or _entity_affects_structure(entity):
+            self._entity_structure_version += 1
 
     def _detach_relationship_ids(
         self,
@@ -165,6 +176,7 @@ class InMemoryGraph:
                 r for r in self.relationships if r.id not in rel_id_set
             ]
             self._rel_ids.difference_update(rel_id_set)
+            self._relationship_version += 1
         all_rels = list(rels or ()) + removed
         affected = {
             endpoint
@@ -194,6 +206,7 @@ class InMemoryGraph:
                 return
             self._rel_ids.add(relationship.id)
             self.relationships.append(relationship)
+            self._relationship_version += 1
 
             # Update secondary index
             self._rels_by_endpoint[relationship.source_id].append(relationship)
@@ -219,6 +232,7 @@ class InMemoryGraph:
                     continue
                 self._rel_ids.add(relationship.id)
                 self.relationships.append(relationship)
+                self._relationship_version += 1
 
                 # Update secondary index
                 self._rels_by_endpoint[relationship.source_id].append(relationship)
@@ -232,6 +246,14 @@ class InMemoryGraph:
 
     def get_entity(self, entity_id: str) -> Entity | None:
         return self.entities.get(entity_id)
+
+    @property
+    def entity_structure_version(self) -> int:
+        return self._entity_structure_version
+
+    @property
+    def relationship_version(self) -> int:
+        return self._relationship_version
 
     def _build_index(self) -> None:
         out: dict[str, list[str]] = {}
@@ -317,6 +339,7 @@ class InMemoryGraph:
         with self._lock:
             self.relationships = list(relationships)
             self._rel_ids = {r.id for r in self.relationships}
+            self._relationship_version += 1
             self._adj_out = None
             self._adj_in = None
             self._rels_by_endpoint.clear()
@@ -337,6 +360,7 @@ class InMemoryGraph:
                     return
                 self._rel_ids.add(relationship.id)
                 self.relationships.append(relationship)
+                self._relationship_version += 1
                 self._rels_by_endpoint[relationship.source_id].append(relationship)
                 self._rels_by_endpoint[relationship.target_id].append(relationship)
                 if self._adj_out is not None:
@@ -347,6 +371,7 @@ class InMemoryGraph:
 
             old = self.relationships[idx]
             self.relationships[idx] = relationship
+            self._relationship_version += 1
             old_id = old.id
             endpoints = {
                 old.source_id,
@@ -388,6 +413,8 @@ class InMemoryGraph:
                 return False
 
             del self.entities[entity_id]
+            if _entity_affects_structure(entity):
+                self._entity_structure_version += 1
             self._by_file[entity.file].discard(entity_id)
             self._by_type[entity.type].discard(entity_id)
 
@@ -409,6 +436,8 @@ class InMemoryGraph:
             for eid in entities_to_remove:
                 ent = self.entities.pop(eid, None)
                 if ent:
+                    if _entity_affects_structure(ent):
+                        self._entity_structure_version += 1
                     self._by_type[ent.type].discard(eid)
                 for rel in self._rels_by_endpoint.get(eid, []):
                     rels_to_remove[rel.id] = rel
@@ -808,8 +837,7 @@ class IncrementalGraphUpdater:
 
 def merge_external_scope(target: ScopeManager, source: ScopeManager) -> None:
     """Bulk-merge all global symbols from source into target (write-once, no lock per symbol)."""
-    snapshot = source.get_global_symbols()
-    target.load_global_symbols(snapshot)
+    target.merge_global_symbols_from(source)
 
 
 # Common stdlib module names across supported languages (Python, Go, Rust, C++).
@@ -2936,7 +2964,10 @@ class CodeGraphIndexer:
         of candidate entity ids. Qualified keys (module-path + class name)
         let import evidence pick one duplicate class deterministically.
         """
-        maps_key = (id(graph), len(graph.entities))
+        entity_version = getattr(graph, "entity_structure_version", None)
+        if entity_version is None:
+            entity_version = len(graph.entities)
+        maps_key = (id(graph), entity_version)
         cached = self._lazy_hierarchy_map
         if cached is not None and cached[0] == maps_key:
             return cached[1]
@@ -2989,7 +3020,13 @@ class CodeGraphIndexer:
         contextual stub target names resolved against the qualified index);
         ambiguous edges never vote.
         """
-        maps_key = (id(graph), len(graph.entities), len(graph.relationships))
+        entity_version = getattr(graph, "entity_structure_version", None)
+        if entity_version is None:
+            entity_version = len(graph.entities)
+        relationship_version = getattr(graph, "relationship_version", None)
+        if relationship_version is None:
+            relationship_version = len(graph.relationships)
+        maps_key = (id(graph), entity_version, relationship_version)
         cached = self._lazy_hierarchy_evidence
         if cached is not None and cached[0] == maps_key:
             return cached[1]
@@ -4563,6 +4600,11 @@ class CodeGraphIndexer:
                 if self._cache._ast_cache is not None
                 else None
             )
+            # Load effective rules once here and share them with the
+            # extraction pipeline (workers included) — both paths need the
+            # same ruleset + fingerprint, and re-running plugin discovery in
+            # the pipeline doubled patch/build rule-load cost.
+            preloaded_bsg_rules = self._bsg_rules()
             results, extract_errors, merged_audit = extract_and_emit_parallel(
                 candidates,
                 configured_max_file_size_kb,
@@ -4575,6 +4617,8 @@ class CodeGraphIndexer:
                 result_callback=on_result_extracted,
                 ast_cache_dir=ast_cache_dir_str,
                 progress_callback=progress_callback,
+                preloaded_rules=preloaded_bsg_rules,
+                preloaded_rules_fingerprint=self._bsg_rules_fingerprint,
             )
             errors += extract_errors
             results.sort(
@@ -4598,17 +4642,20 @@ class CodeGraphIndexer:
 
             # Populate ScopeManager with all definition symbols from GlobalSymbolManifests
             scope_manager = ScopeManager()
+            scope_entries: list[tuple[str, str, str, str]] = []
             for result in results:
                 # New 8-tuple: (filepath, content_hash, hollow_bytes, rel_bytes, agent_blob, storage_blob, global_manifest, local_hits)
                 filepath, content_hash, hollow_bytes, rel_bytes, agent_blob, storage_blob, global_manifest, _ = result
                 for entry in global_manifest:
-                    scope_manager.define_global_symbol_qualified(
-                        name=entry["name"],
-                        symbol_id=entry["id"],
-                        symbol_type=entry["type"],
-                        filepath=filepath,
-                        is_global=True,
+                    scope_entries.append(
+                        (
+                            entry["name"],
+                            entry["id"],
+                            entry["type"],
+                            filepath,
+                        )
                     )
+            scope_manager.define_global_symbols_qualified_bulk(scope_entries)
 
             # Merge external (dependency) symbols into project scope
             if external_scope_manager is not None:

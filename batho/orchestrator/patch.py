@@ -294,6 +294,7 @@ def _load_project_scope_from_store(
         mask = base_mask
 
     filtered = agent_table.filter(mask)
+    project_entries: list[tuple[str, str, str, str]] = []
     for row in filtered.to_pylist():
         entity_name = row.get("name", "")
         entity_id = row.get("entity_id", "")
@@ -315,14 +316,9 @@ def _load_project_scope_from_store(
             )
             continue
 
-        scope.define_global_symbol_qualified(
-            name=entity_name,
-            symbol_id=entity_id,
-            symbol_type=entity_type,
-            filepath=file_path,
-            is_global=True,
-        )
+        project_entries.append((entity_name, entity_id, entity_type, file_path))
 
+    scope.define_global_symbols_qualified_bulk(project_entries)
     return scope
 
 

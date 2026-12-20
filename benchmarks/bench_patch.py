@@ -41,6 +41,25 @@ def _make_repo(root: Path, n_files: int, seed: int = 42) -> list[Path]:
     return files
 
 
+def _rewrite_changed_files(
+    files: list[Path],
+    originals: list[str],
+    k: int,
+    repeat: int,
+) -> None:
+    """Rewrite a deterministic prefix from the original bodies (no growth)."""
+    marker = f"\ndef bench_mark(): return {repeat:04d}\n"
+    for path, original in zip(files[:k], originals[:k]):
+        path.write_text(original + marker, encoding="utf-8")
+
+
+def _validate_change_count(expected: int, actual: int) -> None:
+    if actual != expected:
+        raise RuntimeError(
+            f"harness drift: detect saw {actual} changes, expected {expected}"
+        )
+
+
 def _time_scan(
     root: Path,
     strict_hashing: bool = False,
@@ -62,16 +81,21 @@ def _time_scan(
     try:
         base_run = db.get_latest_run_id()
         engine = IncrementalEngine(db, base_run)
+        # Ignore-spec parsing is setup, not detect work: keep it outside the
+        # timer so scan timings match the measured patch phase.
+        ignore_spec = load_ignore_spec(root)
         t0 = time.monotonic()
         changes = engine.scan_changes(
             root=root,
             max_file_size_kb=max_file_size_kb,
-            ignore_spec=load_ignore_spec(root),
+            ignore_spec=ignore_spec,
             strict_hashing=strict_hashing,
         )
         return (time.monotonic() - t0) * 1000.0, len(changes)
     finally:
-        db.close() if hasattr(db, "close") else None
+        close = getattr(db, "close", None)
+        if callable(close):
+            close()
 
 
 def _time_patch(root: Path, max_file_size_kb: int | None = None) -> float:
@@ -118,6 +142,7 @@ def main() -> int:
         with tempfile.TemporaryDirectory(prefix=f"batho-bench-{n_files}-") as td:
             root = Path(td)
             files = _make_repo(root, n_files)
+            originals = [path.read_text(encoding="utf-8") for path in files]
 
             t0 = time.monotonic()
             build = run_build(BuildOptions(root=root, no_progress=True))
@@ -131,30 +156,37 @@ def main() -> int:
             _time_patch(root, max_file_size_kb=args.max_file_size_kb)
 
             # No-op detect cost (unchanged tree) — fast path vs strict hashing
-            detect_noop_ms, _ = _time_scan(root, strict_hashing=False)
-            detect_noop_strict_ms, _ = _time_scan(root, strict_hashing=True)
+            detect_noop_ms, _ = _time_scan(
+                root,
+                strict_hashing=False,
+                max_file_size_kb=args.max_file_size_kb,
+            )
+            detect_noop_strict_ms, _ = _time_scan(
+                root,
+                strict_hashing=True,
+                max_file_size_kb=args.max_file_size_kb,
+            )
 
             for k in change_sets:
                 if k > len(files):
                     continue
                 detect_runs: list[float] = []
                 patch_runs: list[float] = []
-                for _rep in range(max(1, args.repeats)):
-                    # Mutate k files deterministically — each repeat re-marks
-                    # the same prefix so every patch sees exactly k changes.
-                    for f in files[:k]:
-                        f.write_text(f.read_text(encoding="utf-8") + "\ndef bench_mark(): pass\n", encoding="utf-8")
+                for rep in range(max(1, args.repeats)):
+                    # Reset the k-file prefix to its original body plus a
+                    # per-repeat marker: every patch sees exactly k content
+                    # changes with constant file sizes (no cumulative growth).
+                    _rewrite_changed_files(files, originals, k, rep)
                     # Changed-file detect uses the fast path (production
                     # default); strict-hashing cost is in detect_noop_strict.
                     detect_ms, n_changed = _time_scan(
                         root, max_file_size_kb=args.max_file_size_kb
                     )
-                    if n_changed != k:
-                        print(
-                            f"  WARN: detect saw {n_changed} changes, expected {k} "
-                            "— harness drift",
-                            file=sys.stderr,
-                        )
+                    try:
+                        _validate_change_count(k, n_changed)
+                    except RuntimeError as exc:
+                        print(f"  ERROR: {exc}", file=sys.stderr)
+                        return 1
                     detect_runs.append(detect_ms)
                     patch_runs.append(
                         _time_patch(root, max_file_size_kb=args.max_file_size_kb)

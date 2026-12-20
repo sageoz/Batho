@@ -331,6 +331,55 @@ class ScopeManager:
             self._partitioned_global[partition][name] = self._candidate_view(cands)
         return changed
 
+    def _qualified_name_pairs(self, filepath: str) -> list[tuple[str, str]]:
+        """Return ``(module_dot, module_slash)`` prefixes for ``filepath``.
+
+        Evidence-derived alternate import-path spellings for the file are
+        included, matching the FQN variants registered by
+        :meth:`define_global_symbol_qualified`.
+        """
+        root = get_active_root()
+        module_parts: list[str] = []
+        fp = Path(filepath)
+        if root:
+            try:
+                candidate = fp if fp.is_absolute() else root / fp
+                rel_path = candidate.relative_to(root)
+                module_parts = list(rel_path.with_suffix("").parts)
+            except ValueError:
+                pass
+        if not module_parts and not fp.is_absolute():
+            # filepath is already repo-relative; its parts ARE the module path.
+            # Degenerate paths ('', '.') have no name — with_suffix raises
+            # "PosixPath('.') has an empty name" for them; external-scope
+            # rows ride on the '.' pseudo-file, so this must not crash.
+            try:
+                module_parts = list(fp.with_suffix("").parts)
+            except ValueError:
+                pass
+        if not module_parts:
+            stem = fp.stem if fp.name else ""
+            if stem and stem != "__init__":
+                module_parts = [stem]
+            elif fp.parent.name:
+                module_parts = [fp.parent.name]
+
+        if module_parts and module_parts[-1] == "__init__":
+            module_parts.pop()
+
+        module_parts = [part for part in module_parts if part]
+        if not module_parts:
+            return []
+        variants = [module_parts]
+        # Register every evidence-derived import-path spelling too —
+        # stub FQNs use import paths, not file paths. Package-marker
+        # chains, manifest-declared roots, and configured roots are
+        # computed per file; nothing is guessed by directory name.
+        for dv in derived_module_variants(root, module_parts):
+            if dv and dv != module_parts:
+                variants.append(dv)
+        return [(".".join(parts), "/".join(parts)) for parts in variants]
+
     def define_global_symbol_qualified(self, name: str, symbol_id: str, symbol_type: str, filepath: str, is_global: bool = False) -> None:
         """
         Define a symbol in the scope manager under its local name,
@@ -338,55 +387,78 @@ class ScopeManager:
         """
         # Always define the unqualified name
         self.define_symbol(name, symbol_id, symbol_type, is_global=is_global)
-        
+
         # Calculate qualified names relative to the package root
         if is_global:
-            root = get_active_root()
-            module_parts = []
-            fp = Path(filepath)
-            if root:
-                try:
-                    candidate = fp if fp.is_absolute() else root / fp
-                    rel_path = candidate.relative_to(root)
-                    module_parts = list(rel_path.with_suffix("").parts)
-                except ValueError:
-                    pass
-            if not module_parts and not fp.is_absolute():
-                # filepath is already repo-relative; its parts ARE the module path.
-                # Degenerate paths ('', '.') have no name — with_suffix raises
-                # "PosixPath('.') has an empty name" for them; external-scope
-                # rows ride on the '.' pseudo-file, so this must not crash.
-                try:
-                    module_parts = list(fp.with_suffix("").parts)
-                except ValueError:
-                    pass
-            if not module_parts:
-                stem = fp.stem if fp.name else ""
-                if stem and stem != "__init__":
-                    module_parts = [stem]
-                elif fp.parent.name:
-                    module_parts = [fp.parent.name]
+            for module_dot, module_slash in self._qualified_name_pairs(filepath):
+                # Define qualified variants
+                self.define_symbol(f"{module_dot}.{name}", symbol_id, symbol_type, is_global=is_global)
+                self.define_symbol(f"{module_slash}/{name}", symbol_id, symbol_type, is_global=is_global)
 
-            if module_parts and module_parts[-1] == "__init__":
-                module_parts.pop()
+    def define_global_symbols_qualified_bulk(
+        self,
+        entries: list[tuple[str, str, str, str]],
+    ) -> None:
+        """Bulk equivalent of ``define_global_symbol_qualified(..., is_global=True)``.
 
-            module_parts = [p for p in module_parts if p]
-            if module_parts:
-                variants = [module_parts]
-                # Register every evidence-derived import-path spelling too —
-                # stub FQNs use import paths, not file paths. Package-marker
-                # chains, manifest-declared roots, and configured roots are
-                # computed per file; nothing is guessed by directory name.
-                for dv in derived_module_variants(root, module_parts):
-                    if dv and dv != module_parts:
-                        variants.append(dv)
-                for parts in variants:
-                    module_dot = ".".join(parts)
-                    module_slash = "/".join(parts)
+        Amortizes partition-lock acquisition and per-file module-variant
+        computation across a whole project symbol table (cold build and
+        patch project-scope load). Final candidate maps and ambiguity views
+        match sequential definition; names/partitions retain encounter
+        order and each key's effective view is recomputed once.
+        """
+        if not entries:
+            return
+        current_scope = self.get_current_scope()
+        variant_pairs_cache: dict[str, list[tuple[str, str]]] = {}
+        updates: dict[str, dict[str, list[tuple[str, SymbolInfo]]]] = {}
+        invalidates_module_index = False
+        for name, symbol_id, symbol_type, filepath in entries:
+            if symbol_id.startswith("unresolved:"):
+                logger.warning(
+                    "stub_symbol_registration_rejected",
+                    name=name,
+                    symbol_id=symbol_id,
+                )
+                continue
+            if symbol_type == "MODULE":
+                invalidates_module_index = True
+            symbol_info = SymbolInfo(
+                symbol_id=symbol_id,
+                symbol_type=symbol_type,
+                scope_path=current_scope,
+                is_external=False,
+            )
+            clean_name = _PARAM_HASH_PATTERN.sub("", name)
+            keys = [name]
+            if clean_name != name:
+                keys.append(clean_name)
+            pairs = variant_pairs_cache.get(filepath)
+            if pairs is None:
+                pairs = self._qualified_name_pairs(filepath)
+                variant_pairs_cache[filepath] = pairs
+            for module_dot, module_slash in pairs:
+                keys.append(f"{module_dot}.{name}")
+                keys.append(f"{module_slash}/{name}")
+            for key in keys:
+                partition = self._get_partition_key(key)
+                part_updates = updates.setdefault(partition, {})
+                part_updates.setdefault(key, []).append((symbol_id, symbol_info))
 
-                    # Define qualified variants
-                    self.define_symbol(f"{module_dot}.{name}", symbol_id, symbol_type, is_global=is_global)
-                    self.define_symbol(f"{module_slash}/{name}", symbol_id, symbol_type, is_global=is_global)
+        for partition, part_updates in updates.items():
+            lock = self._get_partition_lock(partition)
+            with lock.write_lock():
+                cand_map = self._global_candidates[partition]
+                part_global = self._partitioned_global[partition]
+                for key, key_updates in part_updates.items():
+                    cands = cand_map.setdefault(key, {})
+                    for sid, info in key_updates:
+                        prior = cands.get(sid)
+                        if prior is None or prior != info:
+                            cands[sid] = info
+                    part_global[key] = self._candidate_view(cands)
+        if invalidates_module_index:
+            self._invalidate_resolution_indexes()
 
     def add_external_symbol(
         self,
@@ -802,3 +874,60 @@ class ScopeManager:
                     self._global_candidates[part] = loaded_cands
         self._invalidate_resolution_indexes()
 
+
+
+    def merge_global_symbols_from(self, source: "ScopeManager") -> None:
+        """Merge global partitions from ``source`` without serialize/reload.
+
+        Equivalent to ``load_global_symbols(source.get_global_symbols())``:
+        source partitions replace target partitions wholesale, ambiguity
+        sentinels reconstruct candidate maps identically, and resolution
+        indexes are invalidated once.
+        """
+        if source is self:
+            return
+        with source._global_lock:
+            partitions = list(source._partitioned_global.keys())
+        for part in partitions:
+            src_lock = source._get_partition_lock(part)
+            with src_lock.read_lock():
+                src_global = dict(source._partitioned_global.get(part, {}))
+            dst_lock = self._get_partition_lock(part)
+            with dst_lock.write_lock():
+                loaded: Dict[str, SymbolInfo] = {}
+                loaded_cands: Dict[str, Dict[str, SymbolInfo]] = {}
+                for name, info in src_global.items():
+                    if info.is_ambiguous:
+                        loaded[name] = SymbolInfo(
+                            symbol_id=info.symbol_id,
+                            symbol_type=info.symbol_type,
+                            scope_path=info.scope_path,
+                            is_external=info.is_external,
+                            is_heuristic=info.is_heuristic,
+                            is_ambiguous=True,
+                            ambiguous_candidates=tuple(info.ambiguous_candidates),
+                        )
+                        loaded_cands[name] = {
+                            sid: SymbolInfo(
+                                symbol_id=sid,
+                                symbol_type="ambiguous",
+                                scope_path=info.scope_path,
+                                is_external=info.is_external,
+                            )
+                            for sid in info.ambiguous_candidates
+                        }
+                    else:
+                        sym_info = SymbolInfo(
+                            symbol_id=info.symbol_id,
+                            symbol_type=info.symbol_type,
+                            scope_path=info.scope_path,
+                            is_external=info.is_external,
+                            is_heuristic=info.is_heuristic,
+                            is_ambiguous=False,
+                            ambiguous_candidates=(),
+                        )
+                        loaded[name] = sym_info
+                        loaded_cands[name] = {sym_info.symbol_id: sym_info}
+                self._partitioned_global[part] = loaded
+                self._global_candidates[part] = loaded_cands
+        self._invalidate_resolution_indexes()

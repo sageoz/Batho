@@ -13,11 +13,11 @@ Lifecycle (three phases):
    byte-thresholds are crossed. Only entity/relationship *id sets* are kept
    resident for dedup and ``__contains__``. The graph is write-only in this
    phase.
-2. **Dicts (post-processing).** ``_load_stream_to_dicts()`` reads the streams
-   back (last-wins dedup on entity id, mirroring ``InMemoryGraph`` overwrite
-   semantics) into plain dicts plus secondary indexes. All read and mutation
-   methods operate on these dicts. Any read/mutation called before an explicit
-   load triggers it implicitly.
+2. **Objects (post-processing).** ``_load_stream_to_dicts()`` decodes the
+   streams once (last-wins dedup on entity id, mirroring ``InMemoryGraph``
+   overwrite semantics) into resident ``Entity``/``Relationship`` objects plus
+   secondary indexes. All read and mutation methods operate on these objects.
+   Any read/mutation called before an explicit load triggers it implicitly.
 3. **Compact (consumption).** ``compact()`` writes unified IPC files
    (uncompressed, so they can be memory-mapped), opens them via
    :func:`pyarrow.memory_map`, builds CSR/CSC adjacency + secondary row
@@ -118,6 +118,18 @@ _ENTITY_EXTRAS_EXCLUDE = _ENTITY_CORE | {"id", "id_override", "type", "raw_conte
 
 _REL_CORE = {"rel_id", "source_id", "target_id", "rel_type", "extras_json"}
 _REL_EXTRAS_EXCLUDE = _REL_CORE | {"id", "type"}
+
+
+def _entity_affects_structure(entity: Entity) -> bool:
+    """Whether an entity can change hierarchy/structure derived indexes.
+
+    External reference targets synthesized mid-resolution are pure annotation
+    nodes: adding them must not invalidate hierarchy indexes built over
+    first-party classes/modules and contextual stubs.
+    """
+    if entity.type not in (EntityType.EXTERNAL_SYMBOL, EntityType.UNRESOLVED):
+        return True
+    return entity.is_contextual_stub
 
 
 # ---------------------------------------------------------------------------
@@ -337,7 +349,7 @@ class ArrowRelView:
         graph._ensure_phase2()
         if graph._compacted:
             return graph._rel_at(index)
-        return row_to_rel(graph._rel_dicts[index])
+        return graph._rel_dicts[index]
 
 
 # ---------------------------------------------------------------------------
@@ -394,14 +406,18 @@ class ArrowGraph:
         self._rel_columns: dict[str, Any] = {}
         self._entity_cache: OrderedDict[str, Entity] = OrderedDict()
 
-        # Phase 2: dicts + secondary indexes (authoritative once loaded)
+        # Phase 2: object maps + secondary indexes (authoritative once loaded)
         self._phase2_loaded = False
-        self._entity_dicts: dict[str, dict[str, Any]] = {}
-        self._rel_dicts: list[dict[str, Any]] = []
+        self._entity_dicts: dict[str, Entity] = {}
+        self._rel_dicts: list[Relationship] = []
         self._by_file: dict[str, set[str]] = {}
         self._by_type: dict[EntityType, set[str]] = {}
         self._rels_by_endpoint: dict[str, list[int]] = {}
         self._rel_id_to_idx: dict[str, int] = {}
+        # Monotonic revision counters for derived-index caches. Pure external
+        # annotations do not advance the entity version (see helper above).
+        self._entity_structure_version = 0
+        self._relationship_version = 0
 
         # Phase 3: compacted mmap state
         self._compacted = False
@@ -439,8 +455,10 @@ class ArrowGraph:
             )
 
         if self._phase2_active:
-            self._put_entity_dict(entity.id, entity_to_row(entity))
+            self._put_entity(entity.id, entity)
             return
+        if _entity_affects_structure(entity):
+            self._entity_structure_version += 1
         self._entity_buffer.append(entity_to_row(entity))
         self._entity_buffer_bytes += _estimate_row_bytes(self._entity_buffer[-1])
         if (
@@ -462,8 +480,9 @@ class ArrowGraph:
         if relationship.id in self._rel_ids:
             return
         self._rel_ids.add(relationship.id)
+        self._relationship_version += 1
         if self._phase2_active:
-            self._rel_dicts.append(rel_to_row(relationship))
+            self._rel_dicts.append(relationship)
             idx = len(self._rel_dicts) - 1
             self._rels_by_endpoint.setdefault(relationship.source_id, []).append(idx)
             self._rels_by_endpoint.setdefault(relationship.target_id, []).append(idx)
@@ -536,26 +555,28 @@ class ArrowGraph:
         self._flush_rel_buffer()
         self._close_streams()
 
-        entity_dicts: dict[str, dict[str, Any]] = {}
+        entity_objs: dict[str, Entity] = {}
         if self._entity_stream_path.exists():
             with pa.ipc.open_stream(str(self._entity_stream_path)) as reader:
                 for batch in reader:
                     for row in batch.to_pylist():
-                        entity_dicts[row["entity_id"]] = row  # last-wins
+                        entity = row_to_entity(row)
+                        entity_objs[row["entity_id"]] = entity  # last-wins
 
-        rel_dicts: list[dict[str, Any]] = []
+        rel_objs: list[Relationship] = []
         if self._rel_stream_path.exists():
             with pa.ipc.open_stream(str(self._rel_stream_path)) as reader:
                 for batch in reader:
-                    rel_dicts.extend(batch.to_pylist())
+                    for row in batch.to_pylist():
+                        rel_objs.append(row_to_rel(row))
 
-        self._entity_dicts = entity_dicts
-        self._rel_dicts = rel_dicts
+        self._entity_dicts = entity_objs
+        self._rel_dicts = rel_objs
         self._by_file = {}
         self._by_type = {}
-        for eid, row in entity_dicts.items():
-            self._by_file.setdefault(row["file"], set()).add(eid)
-            self._by_type.setdefault(EntityType[row["entity_type"]], set()).add(eid)
+        for eid, entity in entity_objs.items():
+            self._by_file.setdefault(entity.file, set()).add(eid)
+            self._by_type.setdefault(entity.type, set()).add(eid)
         self._rebuild_rel_indexes()
         self._phase2_loaded = True
 
@@ -572,10 +593,10 @@ class ArrowGraph:
     def _rebuild_rel_indexes(self) -> None:
         by_endpoint: dict[str, list[int]] = {}
         id_to_idx: dict[str, int] = {}
-        for idx, row in enumerate(self._rel_dicts):
-            by_endpoint.setdefault(row["source_id"], []).append(idx)
-            by_endpoint.setdefault(row["target_id"], []).append(idx)
-            id_to_idx[row["rel_id"]] = idx
+        for idx, rel in enumerate(self._rel_dicts):
+            by_endpoint.setdefault(rel.source_id, []).append(idx)
+            by_endpoint.setdefault(rel.target_id, []).append(idx)
+            id_to_idx[rel.id] = idx
         self._rels_by_endpoint = by_endpoint
         self._rel_id_to_idx = id_to_idx
 
@@ -590,12 +611,13 @@ class ArrowGraph:
             return
         self._ensure_phase2()
 
-        entity_rows = list(self._entity_dicts.values())
+        entity_rows = [entity_to_row(ent) for ent in self._entity_dicts.values()]
         entity_table = pa.Table.from_arrays(
             _entity_arrays(entity_rows), schema=ENTITY_ARROW_SCHEMA
         )
         rel_table = pa.Table.from_arrays(
-            _rel_arrays(self._rel_dicts), schema=REL_ARROW_SCHEMA
+            _rel_arrays([rel_to_row(rel) for rel in self._rel_dicts]),
+            schema=REL_ARROW_SCHEMA,
         )
 
         entity_path = self._staging_dir / "entities.arrow"
@@ -763,6 +785,14 @@ class ArrowGraph:
     def relationships(self) -> ArrowRelView:
         return self._rel_view
 
+    @property
+    def entity_structure_version(self) -> int:
+        return self._entity_structure_version
+
+    @property
+    def relationship_version(self) -> int:
+        return self._relationship_version
+
     def _iter_entities(self) -> Iterator[Entity]:
         """Iterate all entities, using chunked batch decode when compacted."""
         self._ensure_phase2()
@@ -772,8 +802,7 @@ class ArrowGraph:
                 for row in batch.to_pylist():
                     yield row_to_entity(row)
         else:
-            for row in self._entity_dicts.values():
-                yield row_to_entity(row)
+            yield from self._entity_dicts.values()
 
     def _iter_relationships(self) -> Iterator[Relationship]:
         self._ensure_phase2()
@@ -785,8 +814,7 @@ class ArrowGraph:
                 for row in batch.to_pylist():
                     yield row_to_rel(row)
         else:
-            for row in self._rel_dicts:
-                yield row_to_rel(row)
+            yield from self._rel_dicts
 
     def _rel_count(self) -> int:
         self._ensure_phase2()
@@ -812,8 +840,7 @@ class ArrowGraph:
                 self._entity_cache.popitem(last=False)
             self._entity_cache[entity_id] = entity
             return entity
-        row_dict = self._entity_dicts.get(entity_id)
-        return row_to_entity(row_dict) if row_dict is not None else None
+        return self._entity_dicts.get(entity_id)
 
     def neighbors(self, entity_id: str, direction: str = "out") -> list[str]:
         self._ensure_phase2()
@@ -822,11 +849,11 @@ class ArrowGraph:
             out: list[str] = []
             in_: list[str] = []
             for idx in dict.fromkeys(indices):
-                row = self._rel_dicts[idx]
-                if row["source_id"] == entity_id:
-                    out.append(row["target_id"])
-                if row["target_id"] == entity_id:
-                    in_.append(row["source_id"])
+                rel = self._rel_dicts[idx]
+                if rel.source_id == entity_id:
+                    out.append(rel.target_id)
+                if rel.target_id == entity_id:
+                    in_.append(rel.source_id)
         else:
             entity_row = self._entity_row_map.get(entity_id)
             out_rows: list[int] = []
@@ -870,7 +897,7 @@ class ArrowGraph:
                 self._entity_at(row) for row in self._by_file_rows.get(file_path, [])
             ]
         return [
-            row_to_entity(self._entity_dicts[eid])
+            self._entity_dicts[eid]
             for eid in self._by_file.get(file_path, ())
             if eid in self._entity_dicts
         ]
@@ -883,7 +910,7 @@ class ArrowGraph:
                 for row in self._by_type_rows.get(entity_type.name, [])
             ]
         return [
-            row_to_entity(self._entity_dicts[eid])
+            self._entity_dicts[eid]
             for eid in self._by_type.get(entity_type, ())
             if eid in self._entity_dicts
         ]
@@ -893,7 +920,7 @@ class ArrowGraph:
         self._ensure_phase2()
         if not self._compacted:
             return [
-                row_to_rel(self._rel_dicts[idx])
+                self._rel_dicts[idx]
                 for idx in self._rels_by_endpoint.get(entity_id, [])
             ]
         entity_row = self._entity_row_map.get(entity_id)
@@ -959,9 +986,9 @@ class ArrowGraph:
             root_rows = np.flatnonzero(null_mask)
             return [self._entity_at(int(row)) for row in root_rows]
         return [
-            row_to_entity(row)
-            for row in self._entity_dicts.values()
-            if row["parent_id"] is None
+            entity
+            for entity in self._entity_dicts.values()
+            if entity.parent_id is None
         ]
 
     # ------------------------------------------------------------------
@@ -976,28 +1003,30 @@ class ArrowGraph:
             )
         self._ensure_phase2()
 
-    def _put_entity_dict(self, entity_id: str, row: dict[str, Any]) -> None:
+    def _put_entity(self, entity_id: str, entity: Entity) -> None:
         old = self._entity_dicts.get(entity_id)
         if old is not None:
-            if old["file"] != row["file"]:
-                self._by_file.get(old["file"], set()).discard(entity_id)
-            if old["entity_type"] != row["entity_type"]:
-                self._by_type.get(EntityType[old["entity_type"]], set()).discard(entity_id)
-        self._entity_dicts[entity_id] = row
-        self._by_file.setdefault(row["file"], set()).add(entity_id)
-        self._by_type.setdefault(EntityType[row["entity_type"]], set()).add(entity_id)
-
+            if old.file != entity.file:
+                self._by_file.get(old.file, set()).discard(entity_id)
+            if old.type != entity.type:
+                self._by_type.get(old.type, set()).discard(entity_id)
+        self._entity_dicts[entity_id] = entity
+        self._by_file.setdefault(entity.file, set()).add(entity_id)
+        self._by_type.setdefault(entity.type, set()).add(entity_id)
+        if (old is not None and _entity_affects_structure(old)) or _entity_affects_structure(entity):
+            self._entity_structure_version += 1
 
     def update_entity(self, entity_id: str, entity: Entity) -> None:
         """Insert or replace an entity, maintaining secondary indexes."""
         self._require_mutable()
-        self._put_entity_dict(entity_id, entity_to_row(entity))
+        self._put_entity(entity_id, entity)
 
     def update_relationships(self, relationships: list[Relationship]) -> None:
         """Replace the full relationship list and rebuild endpoint indexes."""
         self._require_mutable()
-        self._rel_dicts = [rel_to_row(rel) for rel in relationships]
+        self._rel_dicts = list(relationships)
         self._rel_ids = {rel.id for rel in relationships}
+        self._relationship_version += 1
         self._rebuild_rel_indexes()
 
     def update_relationship(self, relationship: Relationship) -> None:
@@ -1008,37 +1037,40 @@ class ArrowGraph:
             self.add_relationship(relationship)
             return
         old = self._rel_dicts[idx]
-        new_row = rel_to_row(relationship)
-        self._rel_dicts[idx] = new_row
-        for endpoint in (old["source_id"], old["target_id"]):
+        self._rel_dicts[idx] = relationship
+        self._relationship_version += 1
+        for endpoint in (old.source_id, old.target_id):
             lst = self._rels_by_endpoint.get(endpoint)
             if lst and idx in lst:
                 lst.remove(idx)
-        self._rels_by_endpoint.setdefault(new_row["source_id"], []).append(idx)
-        self._rels_by_endpoint.setdefault(new_row["target_id"], []).append(idx)
+        self._rels_by_endpoint.setdefault(relationship.source_id, []).append(idx)
+        self._rels_by_endpoint.setdefault(relationship.target_id, []).append(idx)
 
     def _detach_relationship_rows(self, rel_idxs: set[int]) -> None:
         """Remove relationship rows by index and rebuild endpoint indexes."""
         if not rel_idxs:
             return
         for idx in rel_idxs:
-            self._rel_ids.discard(self._rel_dicts[idx]["rel_id"])
+            self._rel_ids.discard(self._rel_dicts[idx].id)
         self._rel_dicts = [
-            d for i, d in enumerate(self._rel_dicts) if i not in rel_idxs
+            rel for i, rel in enumerate(self._rel_dicts) if i not in rel_idxs
         ]
+        self._relationship_version += 1
         self._rebuild_rel_indexes()
 
     def remove_node(self, entity_id: str) -> bool:
         """Remove an entity and detach its relationships (mirrors InMemoryGraph)."""
         self._require_mutable()
-        row = self._entity_dicts.pop(entity_id, None)
-        if row is None:
+        entity = self._entity_dicts.pop(entity_id, None)
+        if entity is None:
             return False
+        if _entity_affects_structure(entity):
+            self._entity_structure_version += 1
 
-        file_set = self._by_file.get(row["file"])
+        file_set = self._by_file.get(entity.file)
         if file_set is not None:
             file_set.discard(entity_id)
-        type_set = self._by_type.get(EntityType[row["entity_type"]])
+        type_set = self._by_type.get(entity.type)
         if type_set is not None:
             type_set.discard(entity_id)
 
@@ -1055,9 +1087,11 @@ class ArrowGraph:
 
         rel_idxs: set[int] = set()
         for eid in entity_ids:
-            row = self._entity_dicts.pop(eid, None)
-            if row is not None:
-                type_set = self._by_type.get(EntityType[row["entity_type"]])
+            entity = self._entity_dicts.pop(eid, None)
+            if entity is not None:
+                if _entity_affects_structure(entity):
+                    self._entity_structure_version += 1
+                type_set = self._by_type.get(entity.type)
                 if type_set is not None:
                     type_set.discard(eid)
 
@@ -1080,7 +1114,7 @@ class ArrowGraph:
             for entity_data in file_entry.get("entities", []):
                 entity_id = entity_data.get("id")
                 if entity_id and entity_id in self._entity_dicts:
-                    entity = row_to_entity(self._entity_dicts[entity_id])
+                    entity = self._entity_dicts[entity_id]
                     updates: dict[str, Any] = {}
                     if "raw_content" in entity_data:
                         updates["raw_content"] = entity_data["raw_content"]
@@ -1091,8 +1125,8 @@ class ArrowGraph:
                         elif raw_bytes_val:
                             updates["raw_bytes"] = raw_bytes_val
                     if updates:
-                        self._put_entity_dict(
-                            entity_id, entity_to_row(entity.model_copy(update=updates))
+                        self._put_entity(
+                            entity_id, entity.model_copy(update=updates)
                         )
 
     # ------------------------------------------------------------------
@@ -1192,8 +1226,8 @@ class ArrowGraph:
             if count:
                 entity_types[etype.value] = count
         relationship_types: dict[int, int] = {}
-        for row in self._rel_dicts:
-            key = RelationshipType[row["rel_type"]].value
+        for rel in self._rel_dicts:
+            key = rel.type.value
             relationship_types[key] = relationship_types.get(key, 0) + 1
         return {
             "entity_count": len(self._entity_dicts),

@@ -13,13 +13,15 @@ Features:
 
 from __future__ import annotations
 
+import atexit
 import gc
-import msgpack
 import os
-import orjson
 from collections import defaultdict, deque
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
+
+import msgpack
+import orjson
 
 from batho.modules.storage.cache.unified_cache import (
     BathoCache,
@@ -31,8 +33,26 @@ from batho.utils.logging import configure_logging, get_logger
 from batho.utils.memory_monitor import cap_workers_by_ram
 
 logger = get_logger(__name__, component="pipeline")
+
+
+class WorkerResult(NamedTuple):
+    """Typed per-file extraction outcome returned by a pool worker."""
+
+    filepath: str
+    content_hash: str
+    hollow_bytes: bytes
+    rel_bytes: bytes
+    agent_blob: bytes | None
+    storage_blob: bytes | None
+    global_manifest: list[dict[str, Any]]
+    audit: dict[str, Any]
+    hits: dict[str, Any]
+
+
 _WORKER_LOGGING_INITIALIZED = False
 _WORKER_CACHE: BathoCache | None = None
+_WORKER_CACHE_KEY: tuple[str, str | None] | None = None
+_WORKER_CACHE_CLOSE_REGISTERED = False
 _WORKER_RULES_CACHE: list[Any] | None = None
 _WORKER_FAIL_ON_RULE_ERROR: bool = False
 _WORKER_PLUGIN_HOST: Any | None = None  # T22: PluginHost for stage dispatch (T11)
@@ -504,7 +524,30 @@ def _enrich_cached_entities(
     return result
 
 
-def _process_file_worker_wrapper(args: tuple) -> Any:
+def _trim_result_blobs(result: WorkerResult) -> WorkerResult:
+    """Drop heavy precompiled blob payloads after streaming via callback."""
+    if not isinstance(result, WorkerResult):
+        result = WorkerResult(*result)
+    return result._replace(agent_blob=None, storage_blob=None)
+
+
+def _close_worker_cache() -> None:
+    """Close the process-local worker cache and clear it (idempotent)."""
+    global _WORKER_CACHE, _WORKER_CACHE_KEY
+    cache = _WORKER_CACHE
+    _WORKER_CACHE = None
+    _WORKER_CACHE_KEY = None
+    if cache is None:
+        return
+    close = getattr(cache, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception as exc:
+            logger.warning("worker_cache_close_failed", error=str(exc))
+
+
+def _process_file_worker_wrapper(args: tuple) -> tuple[str, WorkerResult | None]:
     """Wrapper function to unpack arguments for pool map worker.
 
     Returns ``(filepath, result)`` so the parent can attribute progress to a
@@ -521,9 +564,10 @@ def _initialize_worker(
     ast_cache_dir: str | None = None,
     parsing_config: dict[str, Any] | None = None,
     plugin_host: Any = None,
+    preloaded_rules: list[Any] | None = None,
 ) -> None:
     """Apply configured logging, initialize cache, and pre-load BSG rules once per worker process."""
-    global _WORKER_LOGGING_INITIALIZED, _WORKER_CACHE, _WORKER_RULES_CACHE, _WORKER_FAIL_ON_RULE_ERROR, _WORKER_PLUGIN_HOST, _WORKER_ROOT_PATH, _WORKER_ZSTD_COMPRESSOR, _WORKER_HOOKS_METADATA
+    global _WORKER_LOGGING_INITIALIZED, _WORKER_CACHE, _WORKER_CACHE_KEY, _WORKER_CACHE_CLOSE_REGISTERED, _WORKER_RULES_CACHE, _WORKER_FAIL_ON_RULE_ERROR, _WORKER_PLUGIN_HOST, _WORKER_ROOT_PATH, _WORKER_ZSTD_COMPRESSOR, _WORKER_HOOKS_METADATA
 
     import gc
     gc.set_threshold(50000, 50, 50)
@@ -555,15 +599,30 @@ def _initialize_worker(
             pass
         _WORKER_LOGGING_INITIALIZED = True
 
-    if cache_path and _WORKER_CACHE is None:
-        try:
-            ast_dir = Path(ast_cache_dir) if ast_cache_dir else None
-            _WORKER_CACHE = BathoCache(
-                cache_path=cache_path,
-                ast_cache_dir=ast_dir,
-            )
-        except Exception as exc:
-            logger.warning("worker_cache_init_failed", cache_path=cache_path, error=str(exc))
+    if not _WORKER_CACHE_CLOSE_REGISTERED:
+        atexit.register(_close_worker_cache)
+        _WORKER_CACHE_CLOSE_REGISTERED = True
+
+    if cache_path is None:
+        if _WORKER_CACHE is not None:
+            _close_worker_cache()
+    else:
+        requested_cache_key = (
+            str(cache_path),
+            str(Path(ast_cache_dir)) if ast_cache_dir else None,
+        )
+        if _WORKER_CACHE is None or _WORKER_CACHE_KEY != requested_cache_key:
+            if _WORKER_CACHE is not None:
+                _close_worker_cache()
+            try:
+                ast_dir = Path(ast_cache_dir) if ast_cache_dir else None
+                _WORKER_CACHE = BathoCache(
+                    cache_path=cache_path,
+                    ast_cache_dir=ast_dir,
+                )
+                _WORKER_CACHE_KEY = requested_cache_key
+            except Exception as exc:
+                logger.warning("worker_cache_init_failed", cache_path=cache_path, error=str(exc))
 
     # Worker ambient state must come from initargs, not the process context:
     # the pool is spawn-based, so set_active_root / get_config_cached would
@@ -583,7 +642,9 @@ def _initialize_worker(
         (rules_config or {}).get("fail_on_rule_error", False)
     )
 
-    if root_path and rules_config and _WORKER_RULES_CACHE is None:
+    if preloaded_rules is not None:
+        _WORKER_RULES_CACHE = preloaded_rules
+    elif root_path and rules_config and _WORKER_RULES_CACHE is None:
         try:
             from batho_plugin.rule_engine import load_effective_rules
             _WORKER_RULES_CACHE, _ = load_effective_rules(rules_config, Path(root_path), quiet=True)
@@ -656,7 +717,7 @@ def process_file_single_pass_worker(
     current_mtime: float,
     size: int,
     cache_enabled: bool,
-    cache_path: str,
+    cache_path: str | None,
     ttl_days: int,
     max_file_size_kb: int,
     bsg_cache_cfg: dict[str, Any],
@@ -667,17 +728,17 @@ def process_file_single_pass_worker(
     rules_config: dict[str, Any] | None = None,
     root_path: str | None = None,
     ast_cache_dir: str | None = None,
-) -> tuple[str, str, bytes, bytes, bytes, bytes, list[dict], dict, dict] | None:
+) -> WorkerResult | None:
     """
     Worker function for parallel single-pass extraction.
-    Returns: (filepath, content_hash, hollow_bytes, rel_bytes, agent_blob, storage_blob, global_manifest, file_security_audit, local_hits)
+    Returns a :class:`WorkerResult` or ``None`` on failure/opaque file.
     - hollow_bytes: lightweight topology for graph (no raw_content/raw_bytes)
     - agent_blob: precompiled agent view for persistence
     - storage_blob: precompiled storage view for persistence
     - file_security_audit: per-file BSG audit fragment (empty dict if no rules applied)
     - local_hits: dict with keys "rules_applied" and "entities_tagged"
     """
-    global _WORKER_CACHE, _WORKER_ZSTD_COMPRESSOR
+    global _WORKER_CACHE, _WORKER_CACHE_KEY, _WORKER_ZSTD_COMPRESSOR, _WORKER_CACHE_CLOSE_REGISTERED
 
     try:
         from batho.utils.hash import compute_bytes_hash
@@ -707,6 +768,14 @@ def process_file_single_pass_worker(
                     cache_path=cache_path,
                     ast_cache_dir=ast_dir,
                 )
+                _WORKER_CACHE = cache
+                _WORKER_CACHE_KEY = (
+                    str(cache_path),
+                    str(ast_dir) if ast_dir else None,
+                )
+                if not _WORKER_CACHE_CLOSE_REGISTERED:
+                    atexit.register(_close_worker_cache)
+                    _WORKER_CACHE_CLOSE_REGISTERED = True
 
         # Check AST cache for existing entities and relationships
         if cache_enabled and cache is not None:
@@ -746,7 +815,17 @@ def process_file_single_pass_worker(
                 )
 
                 local_hits["rules_loaded"] = len(_WORKER_RULES_CACHE) if _WORKER_RULES_CACHE else 0
-                return (filepath, content_hash, hollow_bytes, rel_bytes, agent_blob, storage_blob, global_manifest, {}, local_hits)
+                return WorkerResult(
+                    filepath,
+                    content_hash,
+                    hollow_bytes,
+                    rel_bytes,
+                    agent_blob,
+                    storage_blob,
+                    global_manifest,
+                    {},
+                    local_hits,
+                )
 
         # Cache miss or cache disabled - parse the file
         from batho.modules.extraction.submodules.parser_factory.detector import default_detector
@@ -872,7 +951,17 @@ def process_file_single_pass_worker(
         local_hits["rules_loaded"] = len(_WORKER_RULES_CACHE) if _WORKER_RULES_CACHE else 0
         local_hits["rule_perf"] = file_rule_perf
 
-        return (filepath, content_hash, hollow_bytes, rel_bytes, agent_blob, storage_blob, global_manifest, file_security_audit, local_hits)
+        return WorkerResult(
+            filepath,
+            content_hash,
+            hollow_bytes,
+            rel_bytes,
+            agent_blob,
+            storage_blob,
+            global_manifest,
+            file_security_audit,
+            local_hits,
+        )
     except Exception as exc:
         logger.warning(
             "worker_single_pass_parse_failed",
@@ -956,11 +1045,13 @@ def extract_and_emit_parallel(
     package_dict: dict | None = None,
     index_id: str | None = None,
     include_gaps: bool = False,
-    result_callback: Callable[[tuple], None] | None = None,
+    result_callback: Callable[[WorkerResult], None] | None = None,
     ast_cache_dir: str | None = None,
     progress_callback: Callable[[int], None] | None = None,
     package_map: dict[str, list[dict]] | None = None,
     plugin_host: Any = None,
+    preloaded_rules: list[Any] | None = None,
+    preloaded_rules_fingerprint: str | None = None,
 ) -> tuple[list[tuple[str, bytes, bytes, list[dict]]], int, dict[str, Any]]:
     """
     Process files in parallel to parse and emit compressed binary representations
@@ -1016,15 +1107,29 @@ def extract_and_emit_parallel(
     # Rules dimension of the cache variant: per-file rules stamp metadata
     # onto entities inside workers before set_ast, so a changed rule set
     # must invalidate cached entries or stale (un-enriched) entities return.
-    rules_fingerprint = ""
-    if root_path:
-        try:
-            from batho_plugin.rule_engine import rules_fingerprint_for_config
-            rules_fingerprint = rules_fingerprint_for_config(
-                rules_config, Path(root_path)
-            )
-        except Exception as exc:
-            logger.warning("bsg_rules_fingerprint_failed", error=str(exc))
+    # Load effective rules once in the parent and pass them to workers via
+    # initargs — loading per worker repeated the full YAML/plugin scan N
+    # times per pool (ARCH-EXTR-018).
+    if preloaded_rules is not None:
+        preloaded_worker_rules = list(preloaded_rules)
+        rules_fingerprint = preloaded_rules_fingerprint or ""
+    else:
+        preloaded_worker_rules = []
+        rules_fingerprint = ""
+        if root_path and rules_config:
+            try:
+                from batho_plugin.rule_engine import load_effective_rules
+
+                preloaded_worker_rules, _rule_load_stats = load_effective_rules(
+                    rules_config, Path(root_path), quiet=True
+                )
+                rules_fingerprint = str(
+                    _rule_load_stats.get("rules_fingerprint") or ""
+                )
+            except Exception as exc:
+                logger.warning("bsg_rules_fingerprint_failed", error=str(exc))
+                preloaded_worker_rules = []
+                rules_fingerprint = ""
 
     # T15: plugin dimension of the cache variant (spec §9). AST-stage hooks
     # stamp metadata inside the worker before set_ast, so a changed plugin
@@ -1108,7 +1213,16 @@ def extract_and_emit_parallel(
             else {}
         )
         worker_parsing_config = bsg_cfg.get("parsing", {})
-        _initialize_worker(worker_log_config, cache_path, root_path, rules_config, ast_cache_dir, worker_parsing_config, active_plugin_host)
+        _initialize_worker(
+            worker_log_config,
+            cache_path,
+            root_path,
+            rules_config,
+            ast_cache_dir,
+            worker_parsing_config,
+            active_plugin_host,
+            preloaded_worker_rules,
+        )
 
         for file_path, filepath in candidates:
             try:
@@ -1155,14 +1269,11 @@ def extract_and_emit_parallel(
                 root_path=root_path,
                 ast_cache_dir=ast_cache_dir,
             )
-            if res is None:
-                error_count += 1
-            else:
-                raw_results.append(res)
-                if result_callback is not None:
-                    result_callback(res)
-                    # Heavy blobs are now streamed via callback; trim to save memory
-                    raw_results[-1] = res[:4] + (None, None) + res[6:]
+            raw_results.append(res)
+            if res is not None and result_callback is not None:
+                result_callback(res)
+                # Heavy blobs are now streamed via callback; trim to save memory
+                raw_results[-1] = _trim_result_blobs(res)
             _tick(filepath)
     else:
         cpu_count = os.cpu_count() or 4
@@ -1240,11 +1351,11 @@ def extract_and_emit_parallel(
             chunk_size=chunk_size,
         )
 
-        pre_pool_errors = error_count
         positions_by_path: dict[str, deque[int]] = defaultdict(deque)
         for idx, item in enumerate(work_items):
             positions_by_path[item[1]].append(idx)
-        pending_results: dict[int, Any] = {}
+        pending_results: dict[int, WorkerResult | None] = {}
+        completed_indices: set[int] = set()
         next_emit_index = 0
 
         def _emit_ready_results() -> None:
@@ -1256,9 +1367,11 @@ def extract_and_emit_parallel(
                 if result_callback is not None and res is not None:
                     _callback_done.add(item_filepath)
                     result_callback(res)
-                    raw_results[-1] = res[:4] + (None, None) + res[6:]
+                    raw_results[-1] = _trim_result_blobs(res)
                 next_emit_index += 1
 
+        pool = None
+        pool_error: Exception | None = None
         try:
             import multiprocessing as _mp
             from batho.core.config import get_config_for_root
@@ -1269,36 +1382,63 @@ def extract_and_emit_parallel(
             )
             worker_parsing_config = bsg_cfg.get("parsing", {})
             ctx = _mp.get_context("spawn")
-            with ctx.Pool(
+            pool = ctx.Pool(
                 processes=actual_workers,
                 initializer=_initialize_worker,
-                initargs=(worker_log_config, cache_path, root_path, rules_config, ast_cache_dir, worker_parsing_config, active_plugin_host),
-            ) as pool:
-                for filepath, res in pool.imap_unordered(
-                    _process_file_worker_wrapper, work_items, chunksize=chunk_size
-                ):
-                    positions = positions_by_path.get(filepath)
-                    if not positions:
-                        logger.debug(
-                            "unexpected_pool_result_filepath", filepath=filepath
-                        )
-                        raw_results.append(res)
-                        if result_callback is not None and res is not None:
-                            _callback_done.add(filepath)
-                            result_callback(res)
-                            raw_results[-1] = res[:4] + (None, None) + res[6:]
-                    else:
-                        pending_results[positions.popleft()] = res
-                        _emit_ready_results()
-                    _tick(filepath)
+                initargs=(
+                    worker_log_config,
+                    cache_path,
+                    root_path,
+                    rules_config,
+                    ast_cache_dir,
+                    worker_parsing_config,
+                    active_plugin_host,
+                    preloaded_worker_rules,
+                ),
+            )
+            for filepath, res in pool.imap_unordered(
+                _process_file_worker_wrapper, work_items, chunksize=chunk_size
+            ):
+                positions = positions_by_path.get(filepath)
+                if not positions:
+                    logger.debug(
+                        "unexpected_pool_result_filepath", filepath=filepath
+                    )
+                    raw_results.append(res)
+                    if result_callback is not None and res is not None:
+                        _callback_done.add(filepath)
+                        result_callback(res)
+                        raw_results[-1] = _trim_result_blobs(res)
+                else:
+                    result_index = positions.popleft()
+                    completed_indices.add(result_index)
+                    pending_results[result_index] = res
+                    _emit_ready_results()
+                _tick(filepath)
         except Exception as exc:
-            logger.warning("parallel_extract_and_emit_failed_fallback_sequential", error=str(exc))
-            raw_results = []
-            pending_results.clear()
-            # Candidates skipped during work-item construction already counted;
-            # only pool-phase errors are reprocessed by the fallback loop.
-            error_count = pre_pool_errors
-            # Initialize the global worker variables for the current (main) process
+            pool_error = exc
+        finally:
+            if pool is not None:
+                try:
+                    if pool_error is None:
+                        close = getattr(pool, "close", None)
+                        if callable(close):
+                            close()
+                    else:
+                        terminate = getattr(pool, "terminate", None)
+                        if callable(terminate):
+                            terminate()
+                    join = getattr(pool, "join", None)
+                    if callable(join):
+                        join()
+                except Exception as exc:
+                    logger.warning("worker_pool_teardown_failed", error=str(exc))
+
+        if pool_error is not None:
+            logger.warning(
+                "parallel_extract_and_emit_failed_fallback_sequential",
+                error=str(pool_error),
+            )
             from batho.core.config import get_config_for_root
             worker_log_config = (
                 dict(get_config_for_root(root_path).get("logging", {}))
@@ -1306,20 +1446,41 @@ def extract_and_emit_parallel(
                 else {}
             )
             worker_parsing_config = bsg_cfg.get("parsing", {})
-            _initialize_worker(worker_log_config, cache_path, root_path, rules_config, ast_cache_dir, worker_parsing_config, active_plugin_host)
+            _initialize_worker(
+                worker_log_config,
+                cache_path,
+                root_path,
+                rules_config,
+                ast_cache_dir,
+                worker_parsing_config,
+                active_plugin_host,
+                preloaded_worker_rules,
+            )
 
-            for item in work_items:
-                res = process_file_single_pass_worker(*item)
-                if res is None:
-                    error_count += 1
-                else:
+            # Retain completed pool outcomes (emitted or still pending) and
+            # process only candidates with no pool outcome. Walking indices in
+            # canonical order keeps callback/results ordering deterministic.
+            for result_index, item in enumerate(work_items):
+                if result_index in pending_results:
+                    res = pending_results.pop(result_index)
+                    item_filepath = item[1]
                     raw_results.append(res)
-                    if result_callback is not None:
-                        if item[1] not in _callback_done:
-                            _callback_done.add(item[1])
+                    if result_callback is not None and res is not None:
+                        if item_filepath not in _callback_done:
+                            _callback_done.add(item_filepath)
                             result_callback(res)
-                        # Heavy blobs are now streamed via callback; trim to save memory
-                        raw_results[-1] = res[:4] + (None, None) + res[6:]
+                        raw_results[-1] = _trim_result_blobs(res)
+                    continue
+                if result_index in completed_indices:
+                    continue
+                res = process_file_single_pass_worker(*item)
+                raw_results.append(res)
+                if res is not None and result_callback is not None:
+                    if item[1] not in _callback_done:
+                        _callback_done.add(item[1])
+                        result_callback(res)
+                    # Heavy blobs are now streamed via callback; trim to save memory
+                    raw_results[-1] = _trim_result_blobs(res)
                 _tick(item[1])
 
     valid_results = []
@@ -1332,14 +1493,25 @@ def extract_and_emit_parallel(
         if r is None:
             error_count += 1
         else:
+            if not isinstance(r, WorkerResult):
+                r = WorkerResult(*r)
             # Merge file security audit fragment
-            if len(r) > 7 and r[7]:
-                for plugin_id, data in r[7].get("plugins", {}).items():
+            if r.audit:
+                for plugin_id, data in r.audit.get("plugins", {}).items():
                     merged_audit["plugins"][plugin_id]["plugin_id"] = plugin_id
                     merged_audit["plugins"][plugin_id]["name"] = data.get("name", "")
                     merged_audit["plugins"][plugin_id]["interceptions"] += data.get("interceptions", 0)
-            local_hits = r[8] if len(r) > 8 else {"rules_applied": 0, "entities_tagged": 0}
-            valid_results.append((r[0], r[1], r[2], r[3], r[4], r[5], r[6], local_hits))
+            local_hits = r.hits or {"rules_applied": 0, "entities_tagged": 0}
+            valid_results.append((
+                r.filepath,
+                r.content_hash,
+                r.hollow_bytes,
+                r.rel_bytes,
+                r.agent_blob,
+                r.storage_blob,
+                r.global_manifest,
+                local_hits,
+            ))
 
     valid_results.sort(
         key=lambda item: (_canonical_relative_path(item[0], root_path), item[0])
