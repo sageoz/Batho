@@ -5,14 +5,14 @@ Replaces batho/modules/extraction/incremental_engine.py — no SQLite dependency
 
 from __future__ import annotations
 
-import structlog
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from batho.utils.hash import compute_file_hash_cached
+from batho.utils.logging import get_logger
 
-LOGGER = structlog.get_logger(__name__)
+LOGGER = get_logger(__name__, component="incremental")
 
 
 class FileChangeType:

@@ -376,7 +376,11 @@ class BathoBundle:
             streams: dict[str, Path] = {}
             if run_internal_id is not None and run_internal_id in self._writers:
                 writer = self._writers.pop(run_internal_id)
-                streams = writer.finalize()
+                try:
+                    streams = writer.finalize()
+                except BaseException:
+                    writer.abort()
+                    raise
             if run_internal_id is not None:
                 self._externals_written.pop(run_internal_id, None)
 
@@ -439,7 +443,9 @@ class BathoBundle:
                 run_internal_id = self.get_run_internal_id(run_uuid)
 
             if run_internal_id is not None:
-                self._writers.pop(run_internal_id, None)
+                writer = self._writers.pop(run_internal_id, None)
+                if writer is not None:
+                    writer.abort()
                 self._externals_written.pop(run_internal_id, None)
             self._flush_file_tracking(run_uuid)
             self._flush_runs(run_uuid)
@@ -453,8 +459,19 @@ class BathoBundle:
     def list_runs(self) -> list[dict[str, Any]]:
         return self._reader.get_all_runs()
 
-    def read_table(self, logical_name: str) -> pa.Table:
-        return self._reader.read_table(logical_name)
+    def read_table(
+        self, logical_name: str, *, raise_on_error: bool = False
+    ) -> pa.Table:
+        return self._reader.read_table(logical_name, raise_on_error=raise_on_error)
+
+    def table_error(self, logical_name: str) -> str | None:
+        return self._reader.table_error(logical_name)
+
+    def last_error(self, logical_name: str) -> str | None:
+        return self._reader.last_error(logical_name)
+
+    def table_exists(self, logical_name: str) -> bool:
+        return self._reader.table_exists(logical_name)
 
     def active_table_path(self, logical_name: str) -> Path | None:
         return self._manager.active_path(logical_name)
@@ -910,8 +927,13 @@ class BathoBundle:
                     try:
                         import json as _json
                         ent["metadata"] = _json.loads(ent_meta_json)
-                    except (TypeError, ValueError):
-                        pass
+                    except (TypeError, ValueError) as exc:
+                        LOGGER.debug(
+                            "entity_metadata_decode_failed",
+                            file_path=file_path,
+                            entity_id=row.get("entity_id"),
+                            error=str(exc),
+                        )
                 if include_storage:
                     sr = storage_by_id.get(ent["id"])
                     if sr:
@@ -944,8 +966,12 @@ class BathoBundle:
                     try:
                         import json as _json
                         rel["metadata"] = _json.loads(meta_json)
-                    except Exception:
-                        pass
+                    except (TypeError, ValueError) as exc:
+                        LOGGER.debug(
+                            "relation_metadata_decode_failed",
+                            file_path=file_path,
+                            error=str(exc),
+                        )
                 rels_expanded.append(rel)
 
             results.append({
@@ -1006,7 +1032,12 @@ class BathoBundle:
                     if mtime is not None:
                         try:
                             mtime_ns = int(float(mtime) * 1e9)
-                        except (TypeError, ValueError):
+                        except (TypeError, ValueError) as exc:
+                            LOGGER.debug(
+                                "tracking_mtime_parse_failed",
+                                file_path=file_path,
+                                error=str(exc),
+                            )
                             mtime_ns = None
                 self._file_tracking_rows.append({
                     "file_id": file_id,
@@ -1211,7 +1242,12 @@ class BathoBundle:
         """
         try:
             max_runs = max(int(max_runs), 1)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError) as exc:
+            LOGGER.debug(
+                "changelog_prune_size_invalid",
+                max_runs=max_runs,
+                error=str(exc),
+            )
             self.garbage_collect()
             return
 
@@ -1269,7 +1305,13 @@ class BathoBundle:
                 return None
             try:
                 return _json.dumps(val, ensure_ascii=True, default=str)
-            except Exception:
+            except Exception as exc:
+                LOGGER.warning(
+                    "run_artifact_json_encode_failed",
+                    key=key,
+                    run_internal_id=run_internal_id,
+                    error=str(exc),
+                )
                 return None
 
         run_uuid = self._resolve_run_uuid(run_internal_id)
@@ -1337,7 +1379,12 @@ class BathoBundle:
                 return None
             try:
                 return _json.loads(s)
-            except Exception:
+            except Exception as exc:
+                LOGGER.warning(
+                    "run_artifact_json_decode_failed",
+                    run_uuid=run_uuid,
+                    error=str(exc),
+                )
                 return None
 
         row = self._reader.get_run_artifacts(run_uuid)
@@ -1423,7 +1470,12 @@ class BathoBundle:
                         continue
                     tmp.unlink()
                     swept += 1
-                except OSError:
+                except OSError as exc:
+                    LOGGER.debug(
+                        "gc_tmp_unlink_failed",
+                        path=str(tmp),
+                        error=str(exc),
+                    )
                     failed += 1
             if swept or failed or skipped_fresh:
                 LOGGER.info(
@@ -1467,7 +1519,13 @@ class BathoBundle:
         try:
             write_simple_ipc(rows, schema, tmp)
             return self.update_simple_table(logical_name, tmp, run_uuid)
-        except Exception:
+        except Exception as exc:
+            LOGGER.debug(
+                "simple_table_commit_failed",
+                logical_name=logical_name,
+                path=str(tmp),
+                error=str(exc),
+            )
             tmp.unlink(missing_ok=True)
             raise
 
@@ -1488,7 +1546,13 @@ class BathoBundle:
                 size = path.stat().st_size
                 table = read_ipc_table(path)
                 stats["tables"][name] = {"size_bytes": size, "rows": table.num_rows}
-            except Exception:
+            except Exception as exc:
+                LOGGER.warning(
+                    "bundle_stats_table_failed",
+                    table=name,
+                    path=str(path),
+                    error=str(exc),
+                )
                 stats["tables"][name] = {"size_bytes": 0, "rows": 0}
         return stats
 
@@ -1499,27 +1563,48 @@ class BathoBundle:
     def export_artifact(self, output_zip_path: Path) -> None:
         self._manager.export_artifact(output_zip_path)
 
-    @property
-    def artifact_dir(self) -> Path:
-        return self._artifact_dir
-
-    @property
-    def repo_root(self) -> Path:
-        return self._repo_root
-
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
+
+    def _abort_open_writers(self) -> None:
+        lock = getattr(self, "_lock", None)
+        if lock is not None:
+            with lock:
+                writers = list(self._writers.values())
+                self._writers.clear()
+                self._externals_written.clear()
+        else:
+            writers = list(getattr(self, "_writers", {}).values())
+            if hasattr(self, "_writers"):
+                self._writers.clear()
+            if hasattr(self, "_externals_written"):
+                self._externals_written.clear()
+        for writer in writers:
+            writer.abort()
 
     def close(self) -> None:
         try:
             self.flush_file_tracking()
         except Exception as exc:
             LOGGER.warning("bundle_close_flush_failed", error=str(exc))
+        self._abort_open_writers()
         with _BUNDLE_CACHE_LOCK:
             self._closed = True
             key = str(self._repo_root)
             _BUNDLE_CACHE.pop(key, None)
+
+    def __del__(self) -> None:
+        try:
+            writers = list(getattr(self, "_writers", {}).values())
+            if not writers:
+                return
+            for writer in writers:
+                writer.abort()
+            self._writers.clear()
+            self._externals_written.clear()
+        except Exception as exc:
+            LOGGER.debug("bundle_gc_writer_abort_failed", error=str(exc))
 
     def __repr__(self) -> str:
         return f"BathoBundle(root={self._repo_root!s})"

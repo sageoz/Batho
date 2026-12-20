@@ -31,10 +31,9 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-import pyarrow as pa
-
 from batho.utils.logging import get_logger
 
+from ..durability import write_text_atomic
 from .compaction import (
     compact_dangling,
     compact_entities,
@@ -42,102 +41,19 @@ from .compaction import (
     compact_relationships,
     read_ipc,
     read_ipc_columns,
-    write_ipc,
+    rows_to_dangling_table,
+    rows_to_entities_table,
+    rows_to_relationships_table,
     write_empty_dangling,
     _read_stream_zst,
     _write_stream_zst,
 )
-from .schemas import (
-    DANGLING_SCHEMA,
-    ENTITIES_SCHEMA,
-    RELATIONSHIPS_SCHEMA,
-    SCHEMA_VERSION,
-)
-
-
-# ---------------------------------------------------------------------------
-# Row-tuple → pa.Table helpers (used by _stream/ spill path)
-# ---------------------------------------------------------------------------
-
-def _rows_to_entities_table(rows: list[tuple]) -> pa.Table:
-    if not rows:
-        return pa.table({
-            "entity_key": pa.array([], type=pa.int64()),
-            "run_id": pa.array([], type=pa.int32()),
-            "entity_name": pa.array([], type=pa.dictionary(pa.int32(), pa.utf8())),
-            "entity_type": pa.array([], type=pa.dictionary(pa.int16(), pa.utf8())),
-            "fqn": pa.array([], type=pa.large_utf8()),
-            "file_path": pa.array([], type=pa.dictionary(pa.int32(), pa.utf8())),
-            "line_number": pa.array([], type=pa.int32()),
-            "signature": pa.array([], type=pa.large_utf8()),
-            "is_exported": pa.array([], type=pa.bool_()),
-        }, schema=ENTITIES_SCHEMA)
-    eks, rids, ens, ets, fqns, fps, lns, sigs, exps = zip(*rows)
-    return pa.table({
-        "entity_key": pa.array(eks, type=pa.int64()),
-        "run_id": pa.array(rids, type=pa.int32()),
-        "entity_name": pa.array(ens, type=pa.dictionary(pa.int32(), pa.utf8())),
-        "entity_type": pa.array(ets, type=pa.dictionary(pa.int16(), pa.utf8())),
-        "fqn": pa.array(fqns, type=pa.large_utf8()),
-        "file_path": pa.array(fps, type=pa.dictionary(pa.int32(), pa.utf8())),
-        "line_number": pa.array(lns, type=pa.int32()),
-        "signature": pa.array(sigs, type=pa.large_utf8()),
-        "is_exported": pa.array(exps, type=pa.bool_()),
-    }, schema=ENTITIES_SCHEMA)
-
-
-def _rows_to_relationships_table(rows: list[tuple]) -> pa.Table:
-    if not rows:
-        return pa.table({
-            "source_key": pa.array([], type=pa.int64()),
-            "target_key": pa.array([], type=pa.int64()),
-            "relation_type": pa.array([], type=pa.dictionary(pa.int16(), pa.utf8())),
-            "run_id": pa.array([], type=pa.int32()),
-            "metadata_json": pa.array([], type=pa.utf8()),
-        }, schema=RELATIONSHIPS_SCHEMA)
-    sks, tks, rts, rids, mjs = zip(*rows)
-    return pa.table({
-        "source_key": pa.array(sks, type=pa.int64()),
-        "target_key": pa.array(tks, type=pa.int64()),
-        "relation_type": pa.array(rts, type=pa.dictionary(pa.int16(), pa.utf8())),
-        "run_id": pa.array(rids, type=pa.int32()),
-        "metadata_json": pa.array(mjs, type=pa.utf8()),
-    }, schema=RELATIONSHIPS_SCHEMA)
-
-
-def _rows_to_dangling_table(rows: list[tuple]) -> pa.Table:
-    if not rows:
-        return pa.table({
-            "source_key": pa.array([], type=pa.int64()),
-            "unresolved_target_name": pa.array([], type=pa.dictionary(pa.int32(), pa.utf8())),
-            "relation_type": pa.array([], type=pa.dictionary(pa.int16(), pa.utf8())),
-            "run_id": pa.array([], type=pa.int32()),
-        }, schema=DANGLING_SCHEMA)
-    sks, tns, rts, rids = zip(*rows)
-    return pa.table({
-        "source_key": pa.array(sks, type=pa.int64()),
-        "unresolved_target_name": pa.array(tns, type=pa.dictionary(pa.int32(), pa.utf8())),
-        "relation_type": pa.array(rts, type=pa.dictionary(pa.int16(), pa.utf8())),
-        "run_id": pa.array(rids, type=pa.int32()),
-    }, schema=DANGLING_SCHEMA)
+from .schemas import SCHEMA_VERSION
 
 LOGGER = get_logger(__name__, component="arrow_store")
 
 FLUSH_THRESHOLD = 100_000
 BSG_STORE_SCHEMA_VERSION = SCHEMA_VERSION
-
-PSEUDO_TARGET_PREFIXES = (
-    "external:",
-    "file:",
-    "anchor:",
-    "unresolved:",
-    "symbol:",
-    "image:",
-    "import:",
-    "stylesheet:",
-    "resource:",
-    "variable:",
-)
 
 
 class BsgScratchStore:
@@ -282,7 +198,7 @@ class BsgScratchStore:
         path = self._stream_dir / "entities_stream.ipc.zst"
         existing = self._load_stream_rows_entities(path)
         all_rows = existing + self._entity_rows
-        _write_stream_zst(_rows_to_entities_table(all_rows), path)
+        _write_stream_zst(rows_to_entities_table(all_rows), path)
         self._entity_rows.clear()
 
     def _flush_relationships(self) -> None:
@@ -292,7 +208,7 @@ class BsgScratchStore:
         path = self._stream_dir / "relationships_stream.ipc.zst"
         existing = self._load_stream_rows_generic(path, 5)
         all_rows = existing + self._rel_rows
-        _write_stream_zst(_rows_to_relationships_table(all_rows), path)
+        _write_stream_zst(rows_to_relationships_table(all_rows), path)
         self._rel_rows.clear()
 
     def _flush_dangling(self) -> None:
@@ -302,7 +218,7 @@ class BsgScratchStore:
         path = self._stream_dir / "dangling_stream.ipc.zst"
         existing = self._load_stream_rows_dangling(path)
         all_rows = existing + self._dangling_rows
-        _write_stream_zst(_rows_to_dangling_table(all_rows), path)
+        _write_stream_zst(rows_to_dangling_table(all_rows), path)
         self._dangling_rows.clear()
 
     def _load_stream_rows_entities(self, path: Path) -> list[tuple]:
@@ -324,7 +240,13 @@ class BsgScratchStore:
                 for ek, ri, en, et, fq, fp, ln, sg, ie
                 in zip(entity_key, run_id, entity_name, entity_type, fqn, file_path, line_number, signature, is_exported)
             ]
-        except Exception:
+        except Exception as exc:
+            LOGGER.warning(
+                "stream_rows_load_failed",
+                table="entities",
+                path=str(path),
+                error=str(exc),
+            )
             return []
 
     def _load_stream_rows_generic(self, path: Path, ncols: int) -> list[tuple]:
@@ -334,7 +256,13 @@ class BsgScratchStore:
             tbl = _read_stream_zst(path)
             cols = [tbl.column(c).to_pylist() for c in tbl.schema.names]
             return list(zip(*cols))
-        except Exception:
+        except Exception as exc:
+            LOGGER.warning(
+                "stream_rows_load_failed",
+                table="relationships",
+                path=str(path),
+                error=str(exc),
+            )
             return []
 
     def _load_stream_rows_dangling(self, path: Path) -> list[tuple]:
@@ -351,7 +279,13 @@ class BsgScratchStore:
                 )
                 for i in range(len(tbl))
             ]
-        except Exception:
+        except Exception as exc:
+            LOGGER.warning(
+                "stream_rows_load_failed",
+                table="dangling",
+                path=str(path),
+                error=str(exc),
+            )
             return []
 
     # ------------------------------------------------------------------
@@ -435,7 +369,13 @@ class BsgScratchStore:
 
         try:
             dan_tbl = read_ipc(self.dangling_path)
-        except Exception:
+        except Exception as exc:
+            LOGGER.warning(
+                "dangling_table_read_failed",
+                path=str(self.dangling_path),
+                error=str(exc),
+                run_uuid=self.run_uuid,
+            )
             return 0
 
         if len(dan_tbl) == 0:
@@ -449,7 +389,13 @@ class BsgScratchStore:
                 self.entities_path,
                 ["entity_key", "entity_name", "file_path", "entity_type"],
             )
-        except Exception:
+        except Exception as exc:
+            LOGGER.warning(
+                "entities_table_read_failed",
+                path=str(self.entities_path),
+                error=str(exc),
+                run_uuid=self.run_uuid,
+            )
             return 0
 
         # Build name → entity lookup (excluding UNRESOLVED)
@@ -577,8 +523,13 @@ class BsgScratchStore:
                             existing_tbl.column("relation_type")[i].as_py(),
                             existing_tbl.column("run_id")[i].as_py(),
                         ))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    LOGGER.warning(
+                        "existing_relationships_read_failed",
+                        path=str(self.relationships_path),
+                        error=str(exc),
+                        run_uuid=self.run_uuid,
+                    )
 
             new_rels = [
                 r for r in rels_to_insert
@@ -620,8 +571,13 @@ class BsgScratchStore:
                 tbl = read_ipc(self.relationships_path)
                 cols = [tbl.column(c).to_pylist() for c in tbl.schema.names]
                 existing_rows = list(zip(*cols)) if cols[0] else []
-            except Exception:
-                pass
+            except Exception as exc:
+                LOGGER.warning(
+                    "relationships_recompact_read_failed",
+                    path=str(self.relationships_path),
+                    error=str(exc),
+                    run_uuid=self.run_uuid,
+                )
 
         all_rows = existing_rows + stream_rows
 
@@ -783,7 +739,15 @@ class BsgScratchStore:
 
     def _cleanup_stream_dir(self) -> None:
         if self._stream_dir.exists():
-            shutil.rmtree(self._stream_dir, ignore_errors=True)
+            try:
+                shutil.rmtree(self._stream_dir)
+            except OSError as exc:
+                LOGGER.warning(
+                    "stream_dir_cleanup_failed",
+                    path=str(self._stream_dir),
+                    error=str(exc),
+                    run_uuid=self.run_uuid,
+                )
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -804,9 +768,7 @@ class BsgScratchStore:
             meta["base_run_uuid"] = self._base_run_uuid
             meta["changed_files"] = sorted(self._changed_files)
         meta_path = self._run_dir / "meta.json"
-        tmp = meta_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(meta, indent=2), encoding="utf-8")
-        tmp.replace(meta_path)
+        write_text_atomic(meta_path, json.dumps(meta, indent=2))
 
     @classmethod
     def from_run_dir(cls, run_dir: Path, run_internal_id: int) -> "BsgScratchStore":
@@ -827,8 +789,12 @@ class BsgScratchStore:
                 is_delta = meta.get("is_delta", is_delta)
                 base_run_uuid = meta.get("base_run_uuid", "")
                 changed_files = set(meta.get("changed_files", []))
-            except Exception:
-                pass
+            except Exception as exc:
+                LOGGER.warning(
+                    "bsg_meta_load_failed",
+                    path=str(meta_path),
+                    error=str(exc),
+                )
 
         batho_dir = run_dir.parent.parent
         store = cls.__new__(cls)
@@ -865,7 +831,11 @@ class BsgScratchStore:
                         store._entity_val[eid] = val
                         if eid >= store._next_entity_id:
                             store._next_entity_id = eid + 1
-            except Exception:
-                pass
+            except Exception as exc:
+                LOGGER.warning(
+                    "bsg_entity_dict_load_failed",
+                    path=str(ed_path),
+                    error=str(exc),
+                )
 
         return store

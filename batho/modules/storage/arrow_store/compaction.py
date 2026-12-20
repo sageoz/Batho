@@ -25,12 +25,45 @@ import pyarrow as pa
 import pyarrow.ipc as ipc
 import zstandard as zstd
 
+from ..durability import atomic_replace
 from .schemas import (
     DANGLING_SCHEMA,
     ENTITIES_SCHEMA,
-    ENTITY_DICT_SCHEMA,
     RELATIONSHIPS_SCHEMA,
 )
+
+
+# ---------------------------------------------------------------------------
+# Row-tuple → pa.Table builders (single source of schema column order/types)
+# ---------------------------------------------------------------------------
+
+def _rows_to_table(rows: list[tuple[Any, ...]], schema: pa.Schema) -> pa.Table:
+    """Build a pa.Table from positional row tuples matching *schema* order."""
+    if not rows:
+        arrays = [pa.array([], type=field.type) for field in schema]
+    else:
+        row_width = len(rows[0])
+        if row_width != len(schema):
+            raise ValueError(
+                f"Row width {row_width} does not match schema width {len(schema)}"
+            )
+        arrays = [
+            pa.array([row[index] for row in rows], type=field.type)
+            for index, field in enumerate(schema)
+        ]
+    return pa.table(arrays, schema=schema)
+
+
+def rows_to_entities_table(rows: list[tuple[Any, ...]]) -> pa.Table:
+    return _rows_to_table(rows, ENTITIES_SCHEMA)
+
+
+def rows_to_relationships_table(rows: list[tuple[Any, ...]]) -> pa.Table:
+    return _rows_to_table(rows, RELATIONSHIPS_SCHEMA)
+
+
+def rows_to_dangling_table(rows: list[tuple[Any, ...]]) -> pa.Table:
+    return _rows_to_table(rows, DANGLING_SCHEMA)
 
 
 # ---------------------------------------------------------------------------
@@ -42,7 +75,7 @@ def write_ipc(table: pa.Table, path: Path) -> None:
     tmp = path.with_suffix(".ipc.tmp")
     with ipc.new_file(tmp, table.schema) as writer:
         writer.write_table(table)
-    tmp.replace(path)
+    atomic_replace(tmp, path)
 
 
 def read_ipc(path: Path) -> pa.Table:
@@ -72,7 +105,7 @@ def _write_stream_zst(table: pa.Table, path: Path) -> None:
     compressed = cctx.compress(buf.getvalue())
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_bytes(compressed)
-    tmp.replace(path)
+    atomic_replace(tmp, path)
 
 
 def _read_stream_zst(path: Path) -> pa.Table:
@@ -86,10 +119,15 @@ def _read_stream_zst(path: Path) -> pa.Table:
 # Compact functions — produce plain .ipc files
 # ---------------------------------------------------------------------------
 
-def compact_entity_dict(rows: list[tuple[int, str]], path: Path) -> None:
+def compact_entity_dict(rows: list[tuple[Any, ...]], path: Path) -> None:
     """Compact entity_dict rows → entity_dict.ipc (plain IPC File)."""
     if not rows:
-        tbl = pa.table({"id": pa.array([], type=pa.int64()), "val": pa.array([], type=pa.large_utf8())})
+        tbl = pa.table(
+            {
+                "id": pa.array([], type=pa.int64()),
+                "val": pa.array([], type=pa.large_utf8()),
+            }
+        )
     else:
         ids, vals = zip(*rows)
         tbl = pa.table(
@@ -103,39 +141,10 @@ def compact_entity_dict(rows: list[tuple[int, str]], path: Path) -> None:
 
 def compact_entities(rows: list[tuple[Any, ...]], path: Path) -> None:
     """Compact entities rows → entities.ipc, sorted by (entity_name, entity_type)."""
-    if not rows:
-        arrays = {
-            "entity_key": pa.array([], type=pa.int64()),
-            "run_id": pa.array([], type=pa.int32()),
-            "entity_name": pa.array([], type=pa.dictionary(pa.int32(), pa.utf8())),
-            "entity_type": pa.array([], type=pa.dictionary(pa.int16(), pa.utf8())),
-            "fqn": pa.array([], type=pa.large_utf8()),
-            "file_path": pa.array([], type=pa.dictionary(pa.int32(), pa.utf8())),
-            "line_number": pa.array([], type=pa.int32()),
-            "signature": pa.array([], type=pa.large_utf8()),
-            "is_exported": pa.array([], type=pa.bool_()),
-        }
-        tbl = pa.table(arrays, schema=ENTITIES_SCHEMA)
-    else:
-        (
-            entity_keys, run_ids, entity_names, entity_types,
-            fqns, file_paths, line_numbers, signatures, is_exporteds,
-        ) = zip(*rows)
-        tbl = pa.table(
-            {
-                "entity_key": pa.array(entity_keys, type=pa.int64()),
-                "run_id": pa.array(run_ids, type=pa.int32()),
-                "entity_name": pa.array(entity_names, type=pa.dictionary(pa.int32(), pa.utf8())),
-                "entity_type": pa.array(entity_types, type=pa.dictionary(pa.int16(), pa.utf8())),
-                "fqn": pa.array(fqns, type=pa.large_utf8()),
-                "file_path": pa.array(file_paths, type=pa.dictionary(pa.int32(), pa.utf8())),
-                "line_number": pa.array(line_numbers, type=pa.int32()),
-                "signature": pa.array(signatures, type=pa.large_utf8()),
-                "is_exported": pa.array(is_exporteds, type=pa.bool_()),
-            },
-            schema=ENTITIES_SCHEMA,
-        )
+    tbl = rows_to_entities_table(rows)
+    if tbl.num_rows > 0:
         import pyarrow.compute as pc
+
         sort_tbl = pa.table({
             "entity_name": tbl.column("entity_name").cast(pa.utf8()),
             "entity_type": tbl.column("entity_type").cast(pa.utf8()),
@@ -149,52 +158,12 @@ def compact_entities(rows: list[tuple[Any, ...]], path: Path) -> None:
 
 def compact_relationships(rows: list[tuple[Any, ...]], path: Path) -> None:
     """Compact relationships rows → relationships.ipc (plain IPC File)."""
-    if not rows:
-        arrays = {
-            "source_key": pa.array([], type=pa.int64()),
-            "target_key": pa.array([], type=pa.int64()),
-            "relation_type": pa.array([], type=pa.dictionary(pa.int16(), pa.utf8())),
-            "run_id": pa.array([], type=pa.int32()),
-            "metadata_json": pa.array([], type=pa.utf8()),
-        }
-        tbl = pa.table(arrays, schema=RELATIONSHIPS_SCHEMA)
-    else:
-        source_keys, target_keys, relation_types, run_ids, metadata_jsons = zip(*rows)
-        tbl = pa.table(
-            {
-                "source_key": pa.array(source_keys, type=pa.int64()),
-                "target_key": pa.array(target_keys, type=pa.int64()),
-                "relation_type": pa.array(relation_types, type=pa.dictionary(pa.int16(), pa.utf8())),
-                "run_id": pa.array(run_ids, type=pa.int32()),
-                "metadata_json": pa.array(metadata_jsons, type=pa.utf8()),
-            },
-            schema=RELATIONSHIPS_SCHEMA,
-        )
-    write_ipc(tbl, path)
+    write_ipc(rows_to_relationships_table(rows), path)
 
 
 def compact_dangling(rows: list[tuple[Any, ...]], path: Path) -> None:
     """Compact dangling_references rows → dangling.ipc (plain IPC File)."""
-    if not rows:
-        arrays = {
-            "source_key": pa.array([], type=pa.int64()),
-            "unresolved_target_name": pa.array([], type=pa.dictionary(pa.int32(), pa.utf8())),
-            "relation_type": pa.array([], type=pa.dictionary(pa.int16(), pa.utf8())),
-            "run_id": pa.array([], type=pa.int32()),
-        }
-        tbl = pa.table(arrays, schema=DANGLING_SCHEMA)
-    else:
-        source_keys, target_names, relation_types, run_ids = zip(*rows)
-        tbl = pa.table(
-            {
-                "source_key": pa.array(source_keys, type=pa.int64()),
-                "unresolved_target_name": pa.array(target_names, type=pa.dictionary(pa.int32(), pa.utf8())),
-                "relation_type": pa.array(relation_types, type=pa.dictionary(pa.int16(), pa.utf8())),
-                "run_id": pa.array(run_ids, type=pa.int32()),
-            },
-            schema=DANGLING_SCHEMA,
-        )
-    write_ipc(tbl, path)
+    write_ipc(rows_to_dangling_table(rows), path)
 
 
 def write_empty_dangling(path: Path) -> None:

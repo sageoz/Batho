@@ -5,8 +5,13 @@ from __future__ import annotations
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
+
+from batho.utils.logging import get_logger
+
 from ..models import CheckReport, CheckStatus, Issue, Severity
 from ..repairers.state_repairer import StateRepairer
+
+LOGGER = get_logger(__name__, component="integrity.state_checker")
 
 
 class StateConsistencyChecker:
@@ -23,17 +28,37 @@ class StateConsistencyChecker:
         now = datetime.now(timezone.utc)
         threshold = now - timedelta(hours=24)
 
-        # Check if another process is holding the workspace lock
+        # Check whether a workspace writer is live. `batho fix` (and MCP fix)
+        # holds this same lock while running checkers, so self-held reentrant
+        # ownership must count as locked — otherwise the 24h threshold is
+        # bypassed and every recent "running" row is auto-failed.
         from batho.utils.file_io import InterProcessLock
+
         lock_file = self.db.repo_root / ".batho" / "batho.lock"
-        is_locked_by_other = InterProcessLock.is_locked_by_other(lock_file)
+        held_by_self = InterProcessLock.is_held_by_current_process(lock_file)
+        locked_by_other = (
+            False if held_by_self else InterProcessLock.is_locked_by_other(lock_file)
+        )
+        workspace_locked = held_by_self or locked_by_other
+        LOGGER.debug(
+            "state_lock_probe",
+            lock_file=str(lock_file),
+            held_by_self=held_by_self,
+            locked_by_other=locked_by_other,
+        )
+
+        active_run_uuids = {
+            row.get("run_uuid")
+            for row in getattr(self.db, "_run_rows", [])
+            if isinstance(row, dict)
+        }
 
         for run in self.db._reader.get_all_runs():
             if run.get("status") != "running":
                 continue
 
             # If this is the active run in our current bundle instance, it is not stale
-            if run.get("run_uuid") in [r["run_uuid"] for r in getattr(self.db, "_run_rows", [])]:
+            if run.get("run_uuid") in active_run_uuids:
                 continue
 
             started_at_str = run.get("started_at", "")
@@ -44,10 +69,16 @@ class StateConsistencyChecker:
                 started_at = datetime.fromisoformat(dt_str)
                 if started_at.tzinfo is None:
                     started_at = started_at.replace(tzinfo=timezone.utc)
-            except Exception:
+            except (TypeError, ValueError) as exc:
+                LOGGER.debug(
+                    "stuck_run_started_at_unparseable",
+                    run_uuid=run.get("run_uuid"),
+                    started_at=started_at_str,
+                    error=str(exc),
+                )
                 started_at = threshold - timedelta(seconds=1)
 
-            if started_at < threshold or not is_locked_by_other:
+            if started_at < threshold or not workspace_locked:
                 issues.append(Issue(
                     type="stuck_run",
                     severity=Severity.WARNING,

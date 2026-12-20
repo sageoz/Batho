@@ -392,6 +392,33 @@ class InterProcessLock:
             self._release_os_lock(held.fd, held.backend)
 
     @classmethod
+    def is_held_by_current_process(cls, lock_file_path: Path | str) -> bool:
+        """Return True when the current process owns the (reentrant) lock."""
+        try:
+            path = Path(lock_file_path).resolve()
+        except (OSError, TypeError, ValueError) as exc:
+            LOGGER.debug(
+                "lock_self_check_failed",
+                path=str(lock_file_path),
+                error=str(exc),
+            )
+            return False
+        with cls._registry_lock:
+            return path in cls._acquired_paths
+
+    @classmethod
+    def is_locked(cls, lock_file_path: Path | str) -> bool:
+        """Return True when the lock is held by this process or another process.
+
+        Unlike :meth:`is_locked_by_other`, a lock owned by the calling process
+        (e.g. a repair command that acquired the mutation lock before running
+        its checkers) counts as locked and creates no lock file when free.
+        """
+        if cls.is_held_by_current_process(lock_file_path):
+            return True
+        return cls.is_locked_by_other(lock_file_path)
+
+    @classmethod
     def is_locked_by_other(cls, lock_file_path: Path | str) -> bool:
         try:
             path = Path(lock_file_path).resolve()

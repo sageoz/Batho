@@ -18,6 +18,7 @@ import pyarrow.ipc as ipc
 
 
 from batho.utils.logging import get_logger
+from ..durability import fsync_file
 from .schemas import (
     AGENT_VIEWS_SCHEMA,
     STORAGE_VIEWS_SCHEMA,
@@ -431,19 +432,41 @@ class BathoBundleWriter:
         tmp_out.replace(self._agent_path)
         LOGGER.info("stub_entities_rewritten", rewritten=rewritten, run_id=self.run_id)
 
+    def _close_open_writers(self, *, fsync: bool, operation: str) -> None:
+        stream_paths = {
+            "_agent_writer": self._agent_path,
+            "_storage_writer": self._storage_path,
+            "_rels_writer": self._rels_path,
+        }
+        for attr, path in stream_paths.items():
+            handle = getattr(self, attr)
+            if handle is None:
+                continue
+            try:
+                handle.close()
+                if fsync:
+                    fsync_file(path)
+            except Exception as exc:
+                LOGGER.warning(
+                    "writer_close_failed",
+                    run_id=self.run_id,
+                    writer=attr,
+                    operation=operation,
+                    error=str(exc),
+                )
+            finally:
+                setattr(self, attr, None)
+
+    def abort(self) -> None:
+        """Close open IPC writers without flushing pending buffers."""
+        with self._lock:
+            self._close_open_writers(fsync=False, operation="abort")
+
     def finalize(self) -> dict[str, Path]:
         """Flush remaining rows and close IPC writers. Returns temp file paths."""
         with self._lock:
             self._flush_buffers_locked()
-
-        for attr in ("_agent_writer", "_storage_writer", "_rels_writer"):
-            w = getattr(self, attr)
-            if w is not None:
-                try:
-                    w.close()
-                except Exception:
-                    pass
-                setattr(self, attr, None)
+            self._close_open_writers(fsync=True, operation="finalize")
 
         # Persist stub-resolution rewrites into the run's rels table before
         # the streams are committed (must run after the IPC writer is closed).
@@ -489,15 +512,19 @@ def write_simple_ipc(
     batch = pa.record_batch(arrays, schema=schema)
     with ipc.new_file(str(path), schema) as writer:
         writer.write_batch(batch)
+    fsync_file(path)
 
 
-def read_ipc_table(path: "Path | None") -> pa.Table:
+def read_ipc_table(path: Path | None) -> pa.Table:
     """Read a plain (uncompressed) IPC file into a Table."""
-    if path is None or not path.exists() or path.stat().st_size < 8:
+    if path is None or not path.exists():
         return pa.table({})
     try:
+        if path.stat().st_size < 8:
+            return pa.table({})
         with pa.memory_map(str(path), "r") as mmap:
             with ipc.open_file(mmap) as reader:
                 return reader.read_all()
-    except Exception:
+    except Exception as exc:
+        LOGGER.warning("read_ipc_table_failed", path=str(path), error=str(exc))
         return pa.table({})

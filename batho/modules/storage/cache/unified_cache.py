@@ -172,8 +172,12 @@ class BathoCache:
                     alternates.append(
                         p.resolve().relative_to(self._repo_root).as_posix()
                     )
-                except ValueError:
-                    pass
+                except ValueError as exc:
+                    self.logger.debug(
+                        "cache_path_outside_repo",
+                        file_path=file_path,
+                        error=str(exc),
+                    )
         for alt in alternates:
             deleted += self._ast_cache.delete_ast(alt)
         return deleted
@@ -215,8 +219,12 @@ class BathoCache:
                             if cache_file.exists():
                                 cache_file.unlink()
                                 deleted += 1
-                        except OSError:
-                            pass
+                        except OSError as exc:
+                            self.logger.warning(
+                                "cache_file_delete_failed",
+                                path=str(cache_file),
+                                error=str(exc),
+                            )
                 if matching:
                     self._ast_cache._save_manifest_for_gc()
         self.logger.info("cache_invalidated", pattern=pattern, deleted_count=deleted)
@@ -276,7 +284,12 @@ class BathoCache:
             full_path = root / file_path
             try:
                 stat = full_path.stat()
-            except OSError:
+            except OSError as exc:
+                self.logger.debug(
+                    "cache_save_stat_failed",
+                    path=str(full_path),
+                    error=str(exc),
+                )
                 continue
             records.append({
                 "file_path": file_path,

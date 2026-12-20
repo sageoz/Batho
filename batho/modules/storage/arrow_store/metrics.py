@@ -9,8 +9,12 @@ from typing import TYPE_CHECKING, Any
 import pyarrow as pa
 import pyarrow.compute as pc
 
+from batho.utils.logging import get_logger
+
 if TYPE_CHECKING:
     from .store import BsgScratchStore
+
+LOGGER = get_logger(__name__, component="arrow_store_metrics")
 
 
 def compute_run_metrics(store: "BsgScratchStore", db: Any, root: Path) -> dict:
@@ -66,7 +70,12 @@ def compute_run_metrics(store: "BsgScratchStore", db: Any, root: Path) -> dict:
                 (store.run_internal_id,),
             ).fetchall()
             file_paths = [r["val"] for r in rows]
-    except Exception:
+    except Exception as exc:
+        LOGGER.warning(
+            "metrics_file_paths_failed",
+            run_internal_id=store.run_internal_id,
+            error=str(exc),
+        )
         if total_entities > 0:
             file_paths = ent_tbl.column("file_path").cast(pa.utf8()).to_pylist()
             file_paths = list(set(fp for fp in file_paths if fp))
@@ -131,7 +140,12 @@ def compute_run_metrics(store: "BsgScratchStore", db: Any, root: Path) -> dict:
                 {"file_path": fp, "coupling": c}
                 for fp, c in sorted(coupling_counter.items(), key=lambda x: -x[1])[:50]
             ]
-        except Exception:
+        except Exception as exc:
+            LOGGER.warning(
+                "metrics_top_coupled_failed",
+                run_internal_id=store.run_internal_id,
+                error=str(exc),
+            )
             top_coupled = []
 
     # --- Top 200 entities ---
@@ -159,7 +173,12 @@ def compute_run_metrics(store: "BsgScratchStore", db: Any, root: Path) -> dict:
                         "start_line": int(te_sorted.column("line_number")[i].as_py() or 0),
                     }
                 )
-        except Exception:
+        except Exception as exc:
+            LOGGER.warning(
+                "metrics_top_entities_failed",
+                run_internal_id=store.run_internal_id,
+                error=str(exc),
+            )
             top_entities = []
 
     # --- Relationship count per source file ---
@@ -173,7 +192,12 @@ def compute_run_metrics(store: "BsgScratchStore", db: Any, root: Path) -> dict:
                 if fp:
                     per_file_counter[fp] += 1
             rel_count_per_file = dict(per_file_counter)
-        except Exception:
+        except Exception as exc:
+            LOGGER.warning(
+                "metrics_rel_count_per_file_failed",
+                run_internal_id=store.run_internal_id,
+                error=str(exc),
+            )
             rel_count_per_file = {}
 
     context_overview = {

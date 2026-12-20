@@ -25,6 +25,19 @@ from .manager import BathoBundleManager
 LOGGER = get_logger(__name__, component="arrow_bundle_reader")
 
 
+class BundleReadError(RuntimeError):
+    """Raised when an existing active table cannot be memory-mapped or parsed."""
+
+    def __init__(self, logical_name: str, path: Path, cause: Exception) -> None:
+        self.logical_name = logical_name
+        self.path = path
+        self.cause = cause
+        super().__init__(
+            f"Failed to read active artifact table {logical_name!r} "
+            f"from {path}: {cause}"
+        )
+
+
 class BathoBundleReader:
     """Memory-mapped, zero-copy reader for consolidated Arrow Bundle file artifacts."""
 
@@ -41,11 +54,39 @@ class BathoBundleReader:
         self._tables: dict[str, pa.Table] = {}
         self._indices: dict[str, dict[int, slice]] = {}
         self._cached_paths: dict[str, Path | None] = {}
+        self._errors: dict[str, BundleReadError] = {}
         self._lock = threading.RLock()
 
-    def read_table(self, logical_name: str) -> pa.Table:
-        """Public read API for a logical artifact table (empty table if absent)."""
-        return self._get_table(logical_name)
+    def read_table(
+        self, logical_name: str, *, raise_on_error: bool = False
+    ) -> pa.Table:
+        """Public read API for a logical artifact table (empty table if absent).
+
+        Missing tables return an empty table; corrupt/unreadable existing tables
+        also return an empty table by default for backward compatibility, but the
+        failure is recorded and ``raise_on_error=True`` raises ``BundleReadError``.
+        """
+        table = self._get_table(logical_name)
+        if raise_on_error:
+            with self._lock:
+                error = self._errors.get(logical_name)
+            if error is not None:
+                raise error
+        return table
+
+    def table_error(self, logical_name: str) -> str | None:
+        """Return the last read error for *logical_name* (None if absent/healthy)."""
+        with self._lock:
+            error = self._errors.get(logical_name)
+        return str(error) if error is not None else None
+
+    def last_error(self, logical_name: str) -> str | None:
+        """Alias for :meth:`table_error`."""
+        return self.table_error(logical_name)
+
+    def table_exists(self, logical_name: str) -> bool:
+        """Return True when the manifest maps *logical_name* to an existing file."""
+        return self._manager.active_path(logical_name) is not None
 
     def _get_table(self, logical_name: str) -> pa.Table:
         """Lazily memory-map the active IPC file for a logical table."""
@@ -63,6 +104,7 @@ class BathoBundleReader:
             self._cached_paths[logical_name] = active_path
 
             if active_path is None:
+                self._errors.pop(logical_name, None)
                 return pa.table({})
 
             try:
@@ -74,13 +116,21 @@ class BathoBundleReader:
                 # The writer already writes data in sorted file_id order
 
                 self._tables[logical_name] = table
+                self._errors.pop(logical_name, None)
 
                 if "file_id" in table.schema.names:
                     self._indices[logical_name] = self._build_offset_index(table)
 
                 return table
             except Exception as exc:
-                LOGGER.error("bundle_reader_mmap_failed", table=logical_name, error=str(exc))
+                error = BundleReadError(logical_name, active_path, exc)
+                self._errors[logical_name] = error
+                LOGGER.warning(
+                    "bundle_reader_mmap_failed",
+                    table=logical_name,
+                    path=str(active_path),
+                    error=str(exc),
+                )
                 return pa.table({})
 
     def _build_offset_index(self, table: pa.Table) -> dict[int, Any]:
@@ -341,7 +391,9 @@ class BathoBundleReader:
                 self._tables.clear()
                 self._indices.clear()
                 self._cached_paths.clear()
+                self._errors.clear()
             else:
                 self._tables.pop(logical_name, None)
                 self._indices.pop(logical_name, None)
                 self._cached_paths.pop(logical_name, None)
+                self._errors.pop(logical_name, None)

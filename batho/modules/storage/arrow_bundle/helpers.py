@@ -194,9 +194,17 @@ def _extract_name_from_entity_id(entity_id: str) -> str:
     return entity_id
 
 
-_PSEUDO_TARGET_PREFIXES = (
-    "external:", "file:", "anchor:", "unresolved:", "symbol:",
-    "image:", "import:", "stylesheet:", "resource:", "variable:",
+PSEUDO_TARGET_PREFIXES: tuple[str, ...] = (
+    "external:",
+    "file:",
+    "anchor:",
+    "unresolved:",
+    "symbol:",
+    "image:",
+    "import:",
+    "stylesheet:",
+    "resource:",
+    "variable:",
 )
 
 
@@ -269,7 +277,7 @@ def accumulate_scratch_rows(
             continue
 
         meta = _json.dumps(r.get("metadata") or {})
-        is_pseudo = any(tgt_id.startswith(p) for p in _PSEUDO_TARGET_PREFIXES)
+        is_pseudo = any(tgt_id.startswith(p) for p in PSEUDO_TARGET_PREFIXES)
 
         if is_pseudo:
             tgt_key = entity_keys.get(tgt_id)

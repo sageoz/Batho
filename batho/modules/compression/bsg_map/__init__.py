@@ -44,7 +44,7 @@ class BSGMap:
     _logger: Any = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        self._logger = get_logger(__name__, operation="bsg")
+        self._logger = get_logger(__name__, component="bsg")
 
     @property
     def root(self) -> str:
@@ -78,9 +78,12 @@ class BSGMap:
         _rel = PathRelativizer(self._root)
 
         changed_rel_paths: set[str] = set()
+        deleted_rel_paths: set[str] = set()
         for change in changes:
             rel = _rel(str(change.path))
             changed_rel_paths.add(rel)
+            if getattr(change, "change_type", None) == FileChangeType.DELETED:
+                deleted_rel_paths.add(rel)
 
         for rel in changed_rel_paths:
             self._by_file.pop(rel, None)
@@ -119,6 +122,14 @@ class BSGMap:
 
         for rel_path, deps in new_deps.items():
             self._dependencies[rel_path] = sorted(deps)
+
+        if deleted_rel_paths:
+            for source_rel, deps in list(self._dependencies.items()):
+                filtered = [dep for dep in deps if dep not in deleted_rel_paths]
+                if filtered:
+                    self._dependencies[source_rel] = filtered
+                else:
+                    self._dependencies.pop(source_rel, None)
 
         # PRE-CONDITION: `graph` must be the FULL merged InMemoryGraph (all files),
         # not a per-file subgraph.  _by_file and _dependencies are updated

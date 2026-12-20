@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import re
 import shutil
 import threading
@@ -35,7 +34,8 @@ import zstandard as zstd
 from batho.utils.file_io import InterProcessLock
 from batho.utils.logging import get_logger
 from batho.utils.path_sanitizer import PathSecurityError, is_safe_filename, safe_join
-from .schemas import BUNDLE_SCHEMA_VERSION, ALL_SCHEMAS
+from ..durability import atomic_replace, write_text_atomic
+from .schemas import BUNDLE_SCHEMA_VERSION
 
 LOGGER = get_logger(__name__, component="arrow_bundle_manager")
 MAX_DECOMPRESS_SIZE = 200 * 1024 * 1024  # 200 MB
@@ -76,6 +76,37 @@ def _empty_manifest() -> dict[str, Any]:
         "active_files": {},
         "last_run_uuid": None,
     }
+
+
+def _validate_manifest_shape(manifest: Any) -> None:
+    """Validate the manifest object shape; raise RuntimeError on violation."""
+    if not isinstance(manifest, dict):
+        raise RuntimeError(
+            "Invalid artifact manifest: expected a JSON object, "
+            f"got {type(manifest).__name__}"
+        )
+    if "active_files" in manifest and not isinstance(manifest["active_files"], dict):
+        raise RuntimeError(
+            "Invalid artifact manifest: 'active_files' must be an object mapping "
+            f"logical table names to filenames, got "
+            f"{type(manifest['active_files']).__name__}"
+        )
+    active_files = manifest.get("active_files", {})
+    for logical_name, filename in active_files.items():
+        if not isinstance(logical_name, str) or not isinstance(filename, str):
+            raise RuntimeError(
+                "Invalid artifact manifest: 'active_files' entries must be "
+                "string to string mappings"
+            )
+    generation = manifest.get("generation", 0)
+    if (
+        isinstance(generation, bool)
+        or not isinstance(generation, int)
+        or generation < 0
+    ):
+        raise RuntimeError(
+            "Invalid artifact manifest: 'generation' must be a non-negative integer"
+        )
 
 
 class BathoBundleManager:
@@ -146,12 +177,18 @@ class BathoBundleManager:
                     return copy.deepcopy(self._manifest_cache)
 
                 manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+                _validate_manifest_shape(manifest)
                 self._manifest_cache = manifest
                 self._manifest_mtime = mtime
                 self._manifest_size = size
                 self._manifest_inode = inode
                 return copy.deepcopy(manifest)
-            except (json.JSONDecodeError, OSError):
+            except (json.JSONDecodeError, OSError, RuntimeError) as exc:
+                LOGGER.warning(
+                    "manifest_load_failed",
+                    path=str(self.manifest_path),
+                    error=str(exc),
+                )
                 self._manifest_cache = None
                 self._manifest_mtime = None
                 self._manifest_size = None
@@ -159,11 +196,7 @@ class BathoBundleManager:
                 return _empty_manifest()
 
     def _write_manifest_atomic(self, manifest: dict[str, Any]) -> None:
-        tmp = self.manifest_path.with_suffix(
-            f".tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
-        )
-        tmp.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-        os.replace(str(tmp), str(self.manifest_path))
+        write_text_atomic(self.manifest_path, json.dumps(manifest, indent=2))
         with self._manifest_lock:
             self._manifest_cache = None
             self._manifest_mtime = None
@@ -300,13 +333,21 @@ class BathoBundleManager:
                         file_gen = int(match.group(1))
                         if file_gen == current_gen + 1:
                             continue  # Skip files from the currently committing generation
-                    except ValueError:
-                        pass
+                    except ValueError as exc:
+                        LOGGER.debug(
+                            "bundle_gc_generation_parse_failed",
+                            file=p.name,
+                            error=str(exc),
+                        )
                     try:
                         p.unlink()
                         cleaned += 1
-                    except PermissionError:
-                        pass
+                    except PermissionError as exc:
+                        LOGGER.warning(
+                            "bundle_gc_unlink_failed",
+                            path=str(p),
+                            error=str(exc),
+                        )
 
         LOGGER.info("bundle_gc_complete", deleted=cleaned)
         return cleaned
@@ -403,103 +444,149 @@ class BathoBundleManager:
         self, zip_path: Path, bsg_target_dir: Path | None
     ) -> dict[str, Any]:
         dctx = zstd.ZstdDecompressor()
+        staged: list[tuple[Path, Path]] = []
+        active_files: dict[str, str] = {}
+        bsg_extracted: list[str] = []
+        generation = 1
 
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            names = zf.namelist()
-            if "manifest.json" not in names:
-                raise RuntimeError(f"Invalid artifact: manifest.json missing in {zip_path}")
+        try:
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                names = zf.namelist()
+                if "manifest.json" not in names:
+                    raise RuntimeError(
+                        f"Invalid artifact: manifest.json missing in {zip_path}"
+                    )
 
-            manifest_info = zf.getinfo("manifest.json")
-            MAX_MANIFEST_SIZE = 10 * 1024 * 1024  # 10 MB
-            if manifest_info.file_size > MAX_MANIFEST_SIZE:
-                raise RuntimeError(
-                    f"manifest.json size {manifest_info.file_size} bytes exceeds maximum limit of {MAX_MANIFEST_SIZE} bytes"
-                )
-            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
-            schema_ver = manifest.get("schema_version", "")
-            if schema_ver != BUNDLE_SCHEMA_VERSION:
-                raise RuntimeError(
-                    f"Bundle schema mismatch: found {schema_ver!r}, "
-                    f"expected {BUNDLE_SCHEMA_VERSION!r}. "
-                    "Rebuild with: batho build --full"
-                )
-
-            generation = manifest.get("generation", 1)
-            active_files: dict[str, str] = {}
-            bsg_extracted: list[str] = []
-
-            for member in names:
-                if member == "manifest.json":
-                    continue
-                if not member.endswith(".ipc.zst"):
-                    continue
-
-                if member.startswith("bsg/"):
-                    logical = member[len("bsg/"):].replace(".ipc.zst", "")
-                    if not is_safe_filename(logical):
-                        raise PathSecurityError(f"Unsafe ZIP member path detected: {member}")
-                else:
-                    logical_name = member.replace(".ipc.zst", "")
-                    if not is_safe_filename(logical_name):
-                        raise PathSecurityError(f"Unsafe ZIP member path detected: {member}")
-
-                compressed_size = zf.getinfo(member).compress_size
+                manifest_info = zf.getinfo("manifest.json")
+                max_manifest_size = 10 * 1024 * 1024  # 10 MB
+                if manifest_info.file_size > max_manifest_size:
+                    raise RuntimeError(
+                        f"manifest.json size {manifest_info.file_size} bytes exceeds "
+                        f"maximum limit of {max_manifest_size} bytes"
+                    )
                 try:
-                    chunks = []
-                    total_size = 0
-                    with zf.open(member) as compressed_stream:
-                        with dctx.stream_reader(compressed_stream) as reader:
-                            while True:
-                                chunk = reader.read(65536)
-                                if not chunk:
-                                    break
-                                total_size += len(chunk)
-                                if total_size > MAX_DECOMPRESS_SIZE:
-                                    raise RuntimeError(
-                                        f"Decompressed size exceeded maximum limit of {MAX_DECOMPRESS_SIZE} bytes"
-                                    )
-                                if total_size > 1024 * 1024:  # > 1 MB
-                                    ratio = total_size / max(1, compressed_size)
-                                    if ratio > MAX_DECOMPRESS_RATIO:
-                                        raise RuntimeError(
-                                            f"Decompression ratio {ratio:.1f}x exceeded safety threshold of {MAX_DECOMPRESS_RATIO}x"
-                                        )
-                                chunks.append(chunk)
-                    raw_ipc = b"".join(chunks)
-                except Exception as exc:
-                    raise RuntimeError(f"Failed to decompress ZIP member {member}: {exc}") from exc
+                    manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise RuntimeError(
+                        f"Invalid artifact manifest JSON in {zip_path}: {exc}"
+                    ) from exc
+                _validate_manifest_shape(manifest)
+                schema_ver = manifest.get("schema_version", "")
+                if schema_ver != BUNDLE_SCHEMA_VERSION:
+                    raise RuntimeError(
+                        f"Bundle schema mismatch: found {schema_ver!r}, "
+                        f"expected {BUNDLE_SCHEMA_VERSION!r}. "
+                        "Rebuild with: batho build --full"
+                    )
 
-                if member.startswith("bsg/"):
-                    # bsg/current/ plain .ipc files
-                    if bsg_target_dir is not None:
-                        bsg_target_dir.mkdir(parents=True, exist_ok=True)
-                        dest = safe_join(bsg_target_dir, f"{logical}.ipc")
-                        dest.write_bytes(raw_ipc)
-                        bsg_extracted.append(logical)
-                else:
-                    # Recover the original on-disk filename from the export
-                    # manifest's active_files. Versioned names (the only
-                    # writable contract) survive the round-trip; every other
-                    # shape — including legacy plain names — is stamped with
-                    # the manifest generation so all tables stay versioned.
-                    original_name = manifest.get("active_files", {}).get(logical_name, "")
-                    if original_name.endswith(".zst"):
-                        original_name = original_name[:-4]
-                    if (
-                        original_name
-                        and is_safe_filename(original_name)
-                        and _VERSIONED_IPC_RE.search(original_name)
-                    ):
-                        dest_name = original_name
+                generation = manifest.get("generation", 1)
+                manifest_active = manifest.get("active_files", {})
+
+                for member in names:
+                    if member == "manifest.json":
+                        continue
+                    if not member.endswith(".ipc.zst"):
+                        continue
+
+                    if member.startswith("bsg/"):
+                        logical = member[len("bsg/"):].replace(".ipc.zst", "")
+                        if not is_safe_filename(logical):
+                            raise PathSecurityError(
+                                f"Unsafe ZIP member path detected: {member}"
+                            )
                     else:
-                        dest_name = f"{logical_name}.v{generation}.ipc"
-                    dest = safe_join(self.artifact_dir, dest_name)
-                    dest.write_bytes(raw_ipc)
-                    active_files[logical_name] = dest_name
+                        logical_name = member.replace(".ipc.zst", "")
+                        if not is_safe_filename(logical_name):
+                            raise PathSecurityError(
+                                f"Unsafe ZIP member path detected: {member}"
+                            )
 
-        new_manifest = dict(manifest)
-        new_manifest["active_files"] = active_files
-        self._write_manifest_atomic(new_manifest)
+                    compressed_size = zf.getinfo(member).compress_size
+                    try:
+                        chunks = []
+                        total_size = 0
+                        with zf.open(member) as compressed_stream:
+                            with dctx.stream_reader(compressed_stream) as reader:
+                                while True:
+                                    chunk = reader.read(65536)
+                                    if not chunk:
+                                        break
+                                    total_size += len(chunk)
+                                    if total_size > MAX_DECOMPRESS_SIZE:
+                                        raise RuntimeError(
+                                            "Decompressed size exceeded maximum limit "
+                                            f"of {MAX_DECOMPRESS_SIZE} bytes"
+                                        )
+                                    if total_size > 1024 * 1024:  # > 1 MB
+                                        ratio = total_size / max(1, compressed_size)
+                                        if ratio > MAX_DECOMPRESS_RATIO:
+                                            raise RuntimeError(
+                                                f"Decompression ratio {ratio:.1f}x exceeded "
+                                                f"safety threshold of {MAX_DECOMPRESS_RATIO}x"
+                                            )
+                                    chunks.append(chunk)
+                        raw_ipc = b"".join(chunks)
+                    except Exception as exc:
+                        raise RuntimeError(
+                            f"Failed to decompress ZIP member {member}: {exc}"
+                        ) from exc
+
+                    if member.startswith("bsg/"):
+                        # bsg/current/ plain .ipc files
+                        if bsg_target_dir is not None:
+                            bsg_target_dir.mkdir(parents=True, exist_ok=True)
+                            dest = safe_join(bsg_target_dir, f"{logical}.ipc")
+                            tmp = dest.with_name(
+                                f".{dest.name}.unpack.{uuid.uuid4().hex[:8]}.tmp"
+                            )
+                            tmp.write_bytes(raw_ipc)
+                            staged.append((tmp, dest))
+                            bsg_extracted.append(logical)
+                    else:
+                        # Recover the original on-disk filename from the export
+                        # manifest's active_files. Versioned names (the only
+                        # writable contract) survive the round-trip; every other
+                        # shape — including legacy plain names — is stamped with
+                        # the manifest generation so all tables stay versioned.
+                        original_name = manifest_active.get(logical_name, "")
+                        if original_name.endswith(".zst"):
+                            original_name = original_name[:-4]
+                        if (
+                            original_name
+                            and is_safe_filename(original_name)
+                            and _VERSIONED_IPC_RE.search(original_name)
+                        ):
+                            dest_name = original_name
+                        else:
+                            dest_name = f"{logical_name}.v{generation}.ipc"
+                        dest = safe_join(self.artifact_dir, dest_name)
+                        tmp = dest.with_name(
+                            f".{dest.name}.unpack.{uuid.uuid4().hex[:8]}.tmp"
+                        )
+                        tmp.write_bytes(raw_ipc)
+                        staged.append((tmp, dest))
+                        active_files[logical_name] = dest_name
+
+            # Every payload was validated and staged; publish atomically and
+            # write the manifest last so a failed unpack never exposes partial
+            # active-table files.
+            for tmp, dest in staged:
+                atomic_replace(tmp, dest)
+
+            new_manifest = dict(manifest)
+            new_manifest["active_files"] = active_files
+            self._write_manifest_atomic(new_manifest)
+        except BaseException:
+            for tmp, _dest in staged:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError as exc:
+                    LOGGER.warning(
+                        "unpack_staging_cleanup_failed",
+                        path=str(tmp),
+                        error=str(exc),
+                    )
+            raise
 
         LOGGER.info(
             "artifact_unpacked",
