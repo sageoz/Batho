@@ -232,6 +232,13 @@ class ManifestParser:
         root = Path(root)
         found: list[Path] = []
 
+        def _manifest_key(path: Path) -> tuple[int, str]:
+            try:
+                rel = path.relative_to(root)
+            except ValueError:
+                return (len(path.parts), path.as_posix())
+            return (len(rel.parts), rel.as_posix())
+
         # Root-level check (fast path)
         root_file = root / pattern
         if root_file.is_file():
@@ -241,7 +248,7 @@ class ManifestParser:
         # Always search — monorepos and Rust workspaces have both root and
         # nested manifests (e.g. root Cargo.toml + member crates at subdir/Cargo.toml).
         seen = set(found)
-        for path in root.rglob(pattern):
+        for path in sorted(root.rglob(pattern), key=_manifest_key):
             if path in seen:
                 continue
             # Skip if any path component is in the skip set
@@ -258,7 +265,8 @@ class ManifestParser:
                 seen.add(path)
 
         # T6: optional workspace.manifest_dirs allow/deny filter
-        return [p for p in found if cls._manifest_allowed(root, p)]
+        allowed = [p for p in found if cls._manifest_allowed(root, p)]
+        return sorted(allowed, key=_manifest_key)
 
     def parse_manifests(self, root: Path) -> List[DependencySpec]:
         """Parse all detected manifests in the root directory tree.
@@ -271,7 +279,7 @@ class ManifestParser:
         root = Path(root)
 
         # 1. Pip/Poetry/Setuptools (Python)
-        for req_file in root.glob("requirements*.txt"):
+        for req_file in sorted(root.glob("requirements*.txt"), key=lambda p: p.name):
             all_deps.extend(self._parse_requirements_txt(req_file))
 
         for pyproject in self._find_manifests(root, "pyproject.toml"):

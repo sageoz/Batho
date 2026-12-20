@@ -220,6 +220,7 @@ class DependencyIndexer:
         # Parsed manifest dep specs from run() — lets the workspace_manifests
         # emit reuse them instead of re-walking and re-parsing the tree.
         self.manifest_deps: List[DependencySpec] | None = None
+        self._key_owners: Dict[str, tuple[str, bool]] = {}
 
         # Initialize components
         self.parser = ManifestParser()
@@ -322,6 +323,8 @@ class DependencyIndexer:
                 detected |= {"java", "kotlin", "scala"}
             enabled_langs = sorted(detected) if detected else ["python"]
 
+        enabled_langs = sorted(enabled_langs)
+
         if not self.cfg.get("stdlib", {}).get("enabled", True):
             return
 
@@ -332,7 +335,8 @@ class DependencyIndexer:
 
         for lang in enabled_langs:
             modules = self.stdlib.get_all_modules(lang)
-            for mod_name, symbols in modules.items():
+            for mod_name in sorted(modules):
+                symbols = modules[mod_name]
                 self.stats.stdlib_modules_indexed += 1
 
                 # Register module once per language
@@ -342,7 +346,7 @@ class DependencyIndexer:
                     module_id = f"batho stdlib {lang} {lang} {mod_name}/"
                     symbols_to_add.append((mod_name, f"{lang}:{mod_name}", module_id, "module"))
 
-                for sym in symbols:
+                for sym in sorted(symbols):
                     qualified_name = f"{mod_name}.{sym}"
 
                     # Language-specific symbol ID format
@@ -417,8 +421,17 @@ class DependencyIndexer:
         env_cache: Dict[tuple, Optional[Path]] = {}
         warned_managers: Set[str] = set()
 
-        for key, dep in unique_deps.items():
-            siblings = dep_scopes.get(key) or [dep]
+        for key in sorted(unique_deps):
+            dep = unique_deps[key]
+            siblings = sorted(
+                dep_scopes.get(key) or [dep],
+                key=lambda s: (
+                    s.source_file or "",
+                    s.manager.value,
+                    s.name,
+                    s.version_spec,
+                ),
+            )
             # ① Check cache first — scoped by the declaring manifest's dir so
             # the same dep/spec in different subproject envs stays distinct.
             # Consult every declaring scope: a cache hit under any of them
@@ -497,29 +510,45 @@ class DependencyIndexer:
         # Introspect in parallel (I/O bound - safe to use threads)
         max_workers = min(4, len(deps_to_introspect))
 
+        outcomes: Dict[int, tuple[Dict[str, List[str]] | None, Exception | None]] = {}
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = {
-                executor.submit(self._introspect_dep, dep, env): (dep, env_dep)
-                for dep, env, env_dep in deps_to_introspect
+            future_to_index = {
+                executor.submit(self._introspect_dep, dep, env): idx
+                for idx, (dep, env, _env_dep) in enumerate(deps_to_introspect)
             }
 
-            for future in as_completed(futures):
-                dep, env_dep = futures[future]
+            for future in as_completed(future_to_index):
+                idx = future_to_index[future]
                 try:
-                    symbols_map = future.result()
-                    if symbols_map:
-                        self.stats.deps_introspected += 1
-                        self.cache.put_symbols(
-                            dep.name, dep.version_spec, dep.manager.value,
-                            symbols_map, scope=self._dep_scope_key(env_dep),
-                        )
-                        self._add_symbols_to_scope(dep, symbols_map)
-                    else:
-                        # Attempted but produced no symbols — distinct from
-                        # skipped-no-env (dep-02).
-                        self.stats.deps_no_symbols += 1
-                except Exception as e:
-                    logger.warning(f"Failed to introspect {dep.name}: {e}")
+                    outcomes[idx] = (future.result(), None)
+                except Exception as exc:
+                    outcomes[idx] = (None, exc)
+
+        for idx, (dep, _env, env_dep) in enumerate(deps_to_introspect):
+            outcome = outcomes.get(idx)
+            if outcome is None:
+                logger.warning("introspection_outcome_missing", package=dep.name)
+                continue
+            symbols_map, error = outcome
+            if error is not None:
+                logger.warning(
+                    "introspection_failed",
+                    package=dep.name,
+                    language=dep.language,
+                    error=str(error),
+                )
+                continue
+            if symbols_map:
+                self.stats.deps_introspected += 1
+                self.cache.put_symbols(
+                    dep.name, dep.version_spec, dep.manager.value,
+                    symbols_map, scope=self._dep_scope_key(env_dep),
+                )
+                self._add_symbols_to_scope(dep, symbols_map)
+            else:
+                # Attempted but produced no symbols — distinct from
+                # skipped-no-env (dep-02).
+                self.stats.deps_no_symbols += 1
 
         self._assert_accounting_invariant()
 
@@ -693,31 +722,53 @@ class DependencyIndexer:
         stdlib branch) claims flat keys so third-party re-exports of the
         same bare name can never shadow the stdlib symbol.
         """
-        for name, ns_name, symbol_id, sym_type in symbols_to_add:
-            self.scope_manager.add_external_symbol(
-                name=name,
-                symbol_id=symbol_id,
-                symbol_type=sym_type,
-                stdlib=stdlib,
-            )
-            self.scope_manager.add_external_symbol(
-                name=ns_name,
-                symbol_id=symbol_id,
-                symbol_type=sym_type,
-                stdlib=stdlib,
-            )
-            if "::" in name:
-                self.scope_manager.add_external_symbol(
-                    name=name.replace("::", "."),
-                    symbol_id=symbol_id,
-                    symbol_type=sym_type,
-                    stdlib=stdlib,
+        def _register_key(
+            key: str, symbol_id: str, sym_type: str, *, is_flat: bool
+        ) -> None:
+            prior = self._key_owners.get(key)
+            if prior is not None and prior[0] != symbol_id:
+                prior_symbol_id, prior_stdlib = prior
+                if prior_stdlib and not stdlib:
+                    new_wins = False
+                elif stdlib and not prior_stdlib:
+                    new_wins = True
+                else:
+                    new_wins = symbol_id > prior_symbol_id
+                winner_id, loser_id = (
+                    (symbol_id, prior_symbol_id)
+                    if new_wins
+                    else (prior_symbol_id, symbol_id)
                 )
-                self.scope_manager.add_external_symbol(
-                    name=ns_name.replace("::", "."),
-                    symbol_id=symbol_id,
-                    symbol_type=sym_type,
-                    stdlib=stdlib,
+                if is_flat:
+                    logger.debug(
+                        "flat_symbol_key_collision",
+                        key=key,
+                        winner_symbol_id=winner_id,
+                        loser_symbol_id=loser_id,
+                        winner_is_stdlib=stdlib if new_wins else prior_stdlib,
+                    )
+                if not new_wins:
+                    return
+            self._key_owners[key] = (symbol_id, stdlib)
+            self.scope_manager.add_external_symbol(
+                name=key,
+                symbol_id=symbol_id,
+                symbol_type=sym_type,
+                stdlib=stdlib,
+            )
+
+        sorted_entries = sorted(
+            symbols_to_add, key=lambda item: (item[0], item[1], item[2], item[3])
+        )
+        for name, ns_name, symbol_id, sym_type in sorted_entries:
+            _register_key(name, symbol_id, sym_type, is_flat=True)
+            _register_key(ns_name, symbol_id, sym_type, is_flat=False)
+            if "::" in name:
+                _register_key(
+                    name.replace("::", "."), symbol_id, sym_type, is_flat=True
+                )
+                _register_key(
+                    ns_name.replace("::", "."), symbol_id, sym_type, is_flat=False
                 )
 
     def _add_symbols_to_scope(self, dep: DependencySpec, symbols_map: Dict[str, List[str]]):
@@ -731,7 +782,8 @@ class DependencyIndexer:
         registered_modules: Set[str] = set()
         suffix = "()." if dep.language == "python" else "#"
 
-        for mod_path, symbols in symbols_map.items():
+        for mod_path in sorted(symbols_map):
+            symbols = symbols_map[mod_path] or []
             # Register module once
             if mod_path not in registered_modules:
                 registered_modules.add(mod_path)
@@ -742,7 +794,7 @@ class DependencyIndexer:
                     "module"
                 ))
 
-            for sym in symbols:
+            for sym in sorted(symbols):
                 qualified_name = f"{mod_path}.{sym}"
                 symbol_id = f"batho {dep.manager.value} {dep.name} {dep.version_spec} {mod_path}/{sym}{suffix}"
                 symbols_to_add.append((qualified_name, f"{dep.language}:{qualified_name}", symbol_id, "external"))

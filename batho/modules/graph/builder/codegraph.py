@@ -223,12 +223,20 @@ class InMemoryGraph:
     def entities_by_file(self, file_path: str) -> list[Entity]:
         """Return entities for a file path using secondary index (O(k))."""
         with self._lock:
-            return [self.entities[eid] for eid in self._by_file.get(file_path, []) if eid in self.entities]
+            return [
+                self.entities[eid]
+                for eid in sorted(self._by_file.get(file_path, set()))
+                if eid in self.entities
+            ]
 
     def entities_by_type(self, entity_type: EntityType) -> list[Entity]:
         """Return entities of a specific type using secondary index (O(k))."""
         with self._lock:
-            return [self.entities[eid] for eid in self._by_type.get(entity_type, []) if eid in self.entities]
+            return [
+                self.entities[eid]
+                for eid in sorted(self._by_type.get(entity_type, set()))
+                if eid in self.entities
+            ]
 
     def get_rels_by_endpoint(self, entity_id: str) -> list[Relationship]:
         """Return all relationships where entity_id is source or target (O(k))."""
@@ -243,7 +251,7 @@ class InMemoryGraph:
         with self._lock:
             return [
                 eid
-                for eid in self._by_type.get(entity_type, ())
+                for eid in sorted(self._by_type.get(entity_type, set()))
                 if eid in self.entities
             ]
 
@@ -1191,6 +1199,16 @@ _PRUNABLE_METHOD_NAMES: frozenset[str] = frozenset({
 })
 
 
+def _relative_path_key(file_path: Path, fallback: str, root_path: Path) -> str:
+    try:
+        return file_path.relative_to(root_path).as_posix()
+    except ValueError:
+        try:
+            return file_path.resolve().relative_to(root_path).as_posix()
+        except (ValueError, OSError):
+            return fallback.replace("\\", "/")
+
+
 def _materialize_external_symbols(graph: "InMemoryGraph | ArrowGraph", scope_manager: ScopeManager) -> int:
     """Create EXTERNAL_SYMBOL entities in the graph for all external symbols in the scope manager.
     
@@ -1200,37 +1218,43 @@ def _materialize_external_symbols(graph: "InMemoryGraph | ArrowGraph", scope_man
     
     global_symbols = scope_manager.get_global_symbols()
     created = 0
-    
-    for _partition, symbols_map in global_symbols.items():
-        for name, info in symbols_map.items():
+
+    external_entries: list[tuple[str, str, str, dict[str, Any]]] = []
+    for partition in sorted(global_symbols):
+        symbols_map = global_symbols[partition]
+        for name in sorted(symbols_map):
+            info = symbols_map[name]
             if not info.get("is_external", False):
                 continue
-            symbol_id = info["symbol_id"]
-            # Skip if entity already exists in graph
-            if symbol_id in graph.entities:
-                continue
-            ent = Entity.model_construct(
-                id_override=symbol_id,
-                name=name,
-                type=EntityType.EXTERNAL_SYMBOL,
-                file="",
-                start_line=1,
-                end_line=1,
-                start_byte=0,
-                end_byte=0,
-                parent_id=None,
-                raw_content=None,
-                raw_bytes=None,
-                metadata={
-                    "is_hollow": True,
-                    "is_external": True,
-                    "symbol_type": info.get("symbol_type", "external"),
-                    "scope_path": info.get("scope_path", ""),
-                },
-            )
-            graph.add_entity(ent)
-            created += 1
-    
+            external_entries.append((info["symbol_id"], name, partition, info))
+    external_entries.sort(key=lambda item: (item[0], item[1], item[2]))
+
+    for symbol_id, name, _partition, info in external_entries:
+        # Skip if entity already exists in graph
+        if symbol_id in graph.entities:
+            continue
+        ent = Entity.model_construct(
+            id_override=symbol_id,
+            name=name,
+            type=EntityType.EXTERNAL_SYMBOL,
+            file="",
+            start_line=1,
+            end_line=1,
+            start_byte=0,
+            end_byte=0,
+            parent_id=None,
+            raw_content=None,
+            raw_bytes=None,
+            metadata={
+                "is_hollow": True,
+                "is_external": True,
+                "symbol_type": info.get("symbol_type", "external"),
+                "scope_path": info.get("scope_path", ""),
+            },
+        )
+        graph.add_entity(ent)
+        created += 1
+
     return created
 
 class CodeGraphIndexer:
@@ -1446,7 +1470,7 @@ class CodeGraphIndexer:
         # Marker/manifest evidence was reset at the top of build_graph;
         # nothing to reset here — caches live only for the pass duration.
         registered = 0
-        for entity in graph.entities.values():
+        for entity in sorted(graph.entities.values(), key=lambda e: e.id):
             if entity.is_contextual_stub:
                 continue
             if entity.type not in self._GLOBAL_SYMBOL_ENTITY_TYPES:
@@ -1514,7 +1538,7 @@ class CodeGraphIndexer:
         # project entities. __init__.py files may produce zero entities, so
         # iterate indexed files and fall back to the file's top-dir prefix.
         prefix_by_topdir: dict[str, str] = {}
-        for ent in graph.entities.values():
+        for ent in sorted(graph.entities.values(), key=lambda e: e.id):
             if ent.is_contextual_stub or not ent.id.startswith("batho "):
                 continue
             ent_path = Path(ent.file)
@@ -1531,7 +1555,7 @@ class CodeGraphIndexer:
             )
         default_prefix = (
             prefix_by_topdir.get("")
-            or next(iter(prefix_by_topdir.values()), "")
+            or (prefix_by_topdir[min(prefix_by_topdir)] if prefix_by_topdir else "")
         )
         if not prefix_by_topdir:
             return {"_modules": []}
@@ -2309,6 +2333,7 @@ class CodeGraphIndexer:
             for ent in graph.entities_by_type(etype)
             if ent.is_contextual_stub
         ]
+        stubs.sort(key=lambda ent: ent.id)
         self.logger.info("stubs_found_in_graph", count=len(stubs))
 
         # Phase 5: Lazy mode — skip upfront resolution entirely.
@@ -2606,8 +2631,8 @@ class CodeGraphIndexer:
         if cached is not None and cached[0] == maps_key:
             return cached[1]
         out: dict[str, list[Entity]] = {}
-        for etype in _TYPE_LIKE_ENTITY_TYPES:
-            for ent in graph.entities_by_type(etype):
+        for etype in sorted(_TYPE_LIKE_ENTITY_TYPES, key=lambda t: t.name):
+            for ent in sorted(graph.entities_by_type(etype), key=lambda e: e.id):
                 out.setdefault(ent.name, []).append(ent)
         for entries in out.values():
             entries.sort(key=lambda e: e.id)
@@ -2787,7 +2812,7 @@ class CodeGraphIndexer:
         if cached is not None and cached[0] == maps_key:
             return cached[1]
         out: dict[str, str] = {}
-        for ent in graph.entities.values():
+        for ent in sorted(graph.entities.values(), key=lambda e: e.id):
             # Contextual stubs are reference-site records, never definition
             # targets — a resolved import stub must not shadow the real
             # class it points at under the stub's dotted-tail name.
@@ -3181,7 +3206,7 @@ class CodeGraphIndexer:
                 _try(*self_res)
 
         # 2. Try building qualified path from parent stubs
-        for parent_id in graph.neighbors(stub.id, "in"):
+        for parent_id in sorted(graph.neighbors(stub.id, "in")):
             source_ent = graph.get_entity(parent_id)
             if source_ent and source_ent.is_contextual_stub:
                 parent_name = source_ent.metadata.get("target_name")
@@ -3200,7 +3225,9 @@ class CodeGraphIndexer:
         # `structlog/foo`-style edges for any unresolved bare name co-scoped
         # with a module import.
         if "." not in target_name and caller_scope and _siblings_by_scope:
-            for sib in _siblings_by_scope.get(caller_scope, ()):
+            for sib in sorted(
+                _siblings_by_scope.get(caller_scope, ()), key=lambda ent: ent.id
+            ):
                 if sib.id == stub.id:
                     continue
                 sib_tn = sib.metadata.get("target_name")
@@ -3454,7 +3481,9 @@ class CodeGraphIndexer:
                         (_md.get("line_number"), rel.target_id, _md.get("assigned_inner"))
                     )
             for etype in (EntityType.EXTERNAL_SYMBOL, EntityType.UNRESOLVED):
-                for s in graph.entities_by_type(etype):
+                for s in sorted(
+                    graph.entities_by_type(etype), key=lambda ent: ent.id
+                ):
                     if s.is_contextual_stub:
                         sib_scope = s.metadata.get("caller_scope")
                         if sib_scope:
@@ -3823,8 +3852,6 @@ class CodeGraphIndexer:
                             continue
                         candidates.append((file_path, str(file_path)))
 
-                    if max_indexed_files_cap and len(candidates) >= max_indexed_files_cap:
-                        break
             else:
                 # Walk directory tree (full build mode).
                 # T3: build-report visibility — collect every path the ignore
@@ -3857,10 +3884,15 @@ class CodeGraphIndexer:
                                 continue
                             candidates.append((file_path, str(file_path)))
 
-                        if max_indexed_files_cap and len(candidates) >= max_indexed_files_cap:
-                            break
-                    if max_indexed_files_cap and len(candidates) >= max_indexed_files_cap:
-                        break
+            candidates.sort(
+                key=lambda item: (
+                    _relative_path_key(item[0], item[1], root_path),
+                    item[1],
+                )
+            )
+            if max_indexed_files_cap:
+                candidates = candidates[:max_indexed_files_cap]
+            self._unindexed_files.sort(key=lambda item: (item[1], item[0]))
 
             # T3: hygiene visibility — report how many paths the built-in
             # default patterns vs user/gitignore patterns filtered out, so
@@ -4095,8 +4127,8 @@ class CodeGraphIndexer:
                 ws_packages = ManifestParser.detect_workspace_packages(root_path)
                 if ws_packages:
                     package_map = {
-                        rel_dir: [m.to_dict() for m in metas]
-                        for rel_dir, metas in ws_packages.items()
+                        rel_dir: [m.to_dict() for m in ws_packages[rel_dir]]
+                        for rel_dir in sorted(ws_packages)
                     }
             except Exception as map_error:
                 self.logger.warning(
@@ -4166,6 +4198,12 @@ class CodeGraphIndexer:
                 progress_callback=progress_callback,
             )
             errors += extract_errors
+            results.sort(
+                key=lambda result: (
+                    _relative_path_key(Path(result[0]), result[0], root_path),
+                    result[0],
+                )
+            )
 
             # Add failed or skipped candidates to unindexed files so they are tracked as opaque snapshots
             successful_paths = {r[0] for r in results}
@@ -4177,6 +4215,7 @@ class CodeGraphIndexer:
                         rel = str(filepath)
                     if (str(file_path), rel) not in self._unindexed_files:
                         self._unindexed_files.append((str(file_path), rel))
+            self._unindexed_files.sort(key=lambda item: (item[1], item[0]))
 
             # Populate ScopeManager with all definition symbols from GlobalSymbolManifests
             scope_manager = ScopeManager()
@@ -4319,10 +4358,19 @@ class CodeGraphIndexer:
             # Batch resolve contextual stubs using populated ScopeManager.
             # Phase 5: when lazy_stub_resolution=True, skip upfront resolution.
             _t_stub_res = time.monotonic()
-            stub_resolved_count, _ = self.resolve_contextual_stubs(
-                graph, scope_manager, lazy=lazy_stub_resolution,
-            )
-            stub_resolution_ms = (time.monotonic() - _t_stub_res) * 1000
+            if symbol_resolution_enabled:
+                stub_resolved_count, _ = self.resolve_contextual_stubs(
+                    graph, scope_manager, lazy=lazy_stub_resolution,
+                )
+                stub_resolution_ms = (time.monotonic() - _t_stub_res) * 1000
+            else:
+                stub_resolved_count = 0
+                stub_resolution_ms = 0.0
+                self.logger.info(
+                    "contextual_stub_resolution_skipped",
+                    enabled=False,
+                    lazy=lazy_stub_resolution,
+                )
 
             # Materialize EXTERNAL_SYMBOL entities in the graph from the scope manager
             # (after stub resolution so only symbols actually used as resolution targets are kept)
@@ -4333,7 +4381,11 @@ class CodeGraphIndexer:
             # re-resolved. This catches stubs that reference stdlib/third-party
             # symbols which weren't in the graph during the first pass.
             # Skipped in lazy mode (on-demand resolution handles it).
-            if external_symbol_count > 0 and not lazy_stub_resolution:
+            if (
+                symbol_resolution_enabled
+                and external_symbol_count > 0
+                and not lazy_stub_resolution
+            ):
                 # Clear failed-lookup cache: newly materialized external symbols
                 # may resolve stubs that failed in the first pass.
                 scope_manager.clear_failed_lookups()
@@ -4872,8 +4924,10 @@ class CodeGraphIndexer:
         visited: set[str] = set()
         seen_keys: set[tuple[str, ...]] = set()
         cycles: list[list[str]] = []
+        for node in adjacency:
+            adjacency[node].sort()
 
-        for start_node in list(adjacency.keys()):
+        for start_node in sorted(adjacency):
             if start_node in visited:
                 continue
 
@@ -5043,7 +5097,7 @@ class CodeGraphIndexer:
         orphan_ids = all_entity_ids - active_node_ids
 
         orphans = []
-        for node_id in orphan_ids:
+        for node_id in sorted(orphan_ids):
             if node_id in self._keep_nodes:
                 continue
             entity = graph.get_entity(node_id)
@@ -5181,7 +5235,7 @@ class CodeGraphIndexer:
         # FIX 5: collect class-like entities during the name_to_id pass so we
         # only iterate graph.entities.values() once instead of twice.
         class_entities: list[Entity] = []
-        for ent in graph.entities.values():
+        for ent in sorted(graph.entities.values(), key=lambda e: e.id):
             name_to_id[ent.name] = ent.id
             if "." in ent.name:
                 name_to_id[ent.name.split(".")[-1]] = ent.id
@@ -5282,7 +5336,7 @@ class CodeGraphIndexer:
         """
         docs = [
             e
-            for e in graph.entities.values()
+            for e in sorted(graph.entities.values(), key=lambda ent: ent.id)
             if e.type == EntityType.DOCUMENT
             and (
                 (e.metadata or {}).get("language") == "markdown"
@@ -5290,7 +5344,7 @@ class CodeGraphIndexer:
             )
         ]
         mod_segments: list[tuple[str, list[str]]] = []
-        for ent in graph.entities.values():
+        for ent in sorted(graph.entities.values(), key=lambda e: e.id):
             if ent.type == EntityType.MODULE:
                 parts = [
                     p
@@ -5401,11 +5455,12 @@ class CodeGraphIndexer:
                 parent_map[source.id].add(target.id)
 
         added = 0
-        for class_id, methods_by_name in class_methods.items():
+        for class_id in sorted(class_methods):
+            methods_by_name = class_methods[class_id]
             if not methods_by_name:
                 continue
 
-            stack = list(parent_map.get(class_id, set()))
+            stack = sorted(parent_map.get(class_id, set()))
             visited: set[str] = set()
             ancestors: list[str] = []
             while stack:
@@ -5414,20 +5469,21 @@ class CodeGraphIndexer:
                     continue
                 visited.add(ancestor_id)
                 ancestors.append(ancestor_id)
-                stack.extend(parent_map.get(ancestor_id, set()))
+                stack.extend(sorted(parent_map.get(ancestor_id, set())))
 
-            for ancestor_id in ancestors:
+            for ancestor_id in sorted(ancestors):
                 ancestor_methods = class_methods.get(ancestor_id, {})
                 if not ancestor_methods:
                     continue
 
-                for method_name, child_method_ids in methods_by_name.items():
+                for method_name in sorted(methods_by_name):
+                    child_method_ids = methods_by_name[method_name]
                     parent_method_ids = ancestor_methods.get(method_name, [])
                     if not parent_method_ids:
                         continue
 
-                    for child_method_id in child_method_ids:
-                        for parent_method_id in parent_method_ids:
+                    for child_method_id in sorted(child_method_ids):
+                        for parent_method_id in sorted(parent_method_ids):
                             if child_method_id == parent_method_id:
                                 continue
                             key = (

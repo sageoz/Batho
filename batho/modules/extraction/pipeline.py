@@ -17,6 +17,7 @@ import gc
 import msgpack
 import os
 import orjson
+from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any, Callable
 
@@ -50,6 +51,20 @@ _LANG_TO_MANAGER: dict[str, str] = {
     "go": "go",
     "java": "maven",
 }
+
+
+def _canonical_relative_path(filepath: str, root_path: str | None) -> str:
+    normalized = str(filepath).replace("\\", "/")
+    if root_path:
+        root_norm = str(root_path).replace("\\", "/").rstrip("/")
+        prefix = root_norm + "/"
+        if normalized.startswith(prefix):
+            return normalized[len(prefix):]
+        try:
+            return Path(filepath).resolve().relative_to(Path(root_path).resolve()).as_posix()
+        except (ValueError, OSError):
+            return normalized
+    return normalized
 
 
 def _lang_to_manager(lang: str) -> str | None:
@@ -191,6 +206,33 @@ def _serialize_extraction_result(
         Tuple of (hollow_bytes, rel_bytes, agent_blob, storage_blob, global_manifest, local_hits)
     """
     from batho.modules.storage.arrow_bundle.helpers import _minify_graph_payload
+
+    entities = sorted(
+        entities,
+        key=lambda ent: (ent.start_byte, ent.start_line, ent.id),
+    )
+    entity_ids = {ent.id for ent in entities}
+    canonical_entities: list[Entity] = []
+    for ent in entities:
+        if ent.is_contextual_stub:
+            caller_scope = (ent.metadata or {}).get("caller_scope")
+            canonical_parent = caller_scope if caller_scope in entity_ids else None
+            if ent.parent_id != canonical_parent:
+                ent = ent._evolve(parent_id=canonical_parent)
+        canonical_entities.append(ent)
+    entities = canonical_entities
+    relationships = sorted(
+        relationships,
+        key=lambda rel: (
+            rel.metadata.get("line_number", 0)
+            if isinstance(rel.metadata, dict)
+            else 0,
+            rel.reference_start_byte if rel.reference_start_byte is not None else -1,
+            rel.source_id,
+            rel.target_id,
+            str(rel.type),
+        ),
+    )
 
     # Build hollow topology for graph (excludes heavy raw_content/raw_bytes)
     hollow_topology: list[dict] = []
@@ -947,6 +989,10 @@ def extract_and_emit_parallel(
         ).hexdigest()[:12]
     rules_config = bsg_cfg.get("rules", {})
     root_path = bsg_cfg.get("root_path")
+    candidates = sorted(
+        candidates,
+        key=lambda item: (_canonical_relative_path(item[1], root_path), item[1]),
+    )
 
     # Rules dimension of the cache variant: per-file rules stamp metadata
     # onto entities inside workers before set_ast, so a changed rule set
@@ -1164,6 +1210,24 @@ def extract_and_emit_parallel(
         )
 
         pre_pool_errors = error_count
+        positions_by_path: dict[str, deque[int]] = defaultdict(deque)
+        for idx, item in enumerate(work_items):
+            positions_by_path[item[1]].append(idx)
+        pending_results: dict[int, Any] = {}
+        next_emit_index = 0
+
+        def _emit_ready_results() -> None:
+            nonlocal next_emit_index
+            while next_emit_index in pending_results:
+                res = pending_results.pop(next_emit_index)
+                item_filepath = work_items[next_emit_index][1]
+                raw_results.append(res)
+                if result_callback is not None and res is not None:
+                    _callback_done.add(item_filepath)
+                    result_callback(res)
+                    raw_results[-1] = res[:4] + (None, None) + res[6:]
+                next_emit_index += 1
+
         try:
             import multiprocessing as _mp
             from batho.core.config import get_config_cached
@@ -1178,16 +1242,24 @@ def extract_and_emit_parallel(
                 for filepath, res in pool.imap_unordered(
                     _process_file_worker_wrapper, work_items, chunksize=chunk_size
                 ):
-                    raw_results.append(res)
-                    if result_callback is not None and res is not None:
-                        _callback_done.add(filepath)
-                        result_callback(res)
-                        # Heavy blobs are now streamed via callback; trim to save memory
-                        raw_results[-1] = res[:4] + (None, None) + res[6:]
+                    positions = positions_by_path.get(filepath)
+                    if not positions:
+                        logger.debug(
+                            "unexpected_pool_result_filepath", filepath=filepath
+                        )
+                        raw_results.append(res)
+                        if result_callback is not None and res is not None:
+                            _callback_done.add(filepath)
+                            result_callback(res)
+                            raw_results[-1] = res[:4] + (None, None) + res[6:]
+                    else:
+                        pending_results[positions.popleft()] = res
+                        _emit_ready_results()
                     _tick(filepath)
         except Exception as exc:
             logger.warning("parallel_extract_and_emit_failed_fallback_sequential", error=str(exc))
             raw_results = []
+            pending_results.clear()
             # Candidates skipped during work-item construction already counted;
             # only pool-phase errors are reprocessed by the fallback loop.
             error_count = pre_pool_errors
@@ -1212,7 +1284,6 @@ def extract_and_emit_parallel(
                 _tick(item[1])
 
     valid_results = []
-    from collections import defaultdict
     merged_audit = {
         "schema_version": "interception-stats.v1",
         "plugins": defaultdict(lambda: {"plugin_id": "", "name": "", "interceptions": 0})
@@ -1231,6 +1302,9 @@ def extract_and_emit_parallel(
             local_hits = r[8] if len(r) > 8 else {"rules_applied": 0, "entities_tagged": 0}
             valid_results.append((r[0], r[1], r[2], r[3], r[4], r[5], r[6], local_hits))
 
+    valid_results.sort(
+        key=lambda item: (_canonical_relative_path(item[0], root_path), item[0])
+    )
     merged_audit["plugins"] = dict(merged_audit["plugins"])
     return valid_results, error_count, merged_audit
 

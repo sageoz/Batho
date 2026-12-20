@@ -5,15 +5,15 @@ test-controlled worker pool that completes files in reversed order, then
 compares canonical artifact table bytes (ignoring ARCH-EXTR-003's wall-clock
 ``created_at`` so the probe isolates ordering).
 
-Baseline note (ARCH-GRAPH-015 / ARCH-XCUT-001): completion order leaks into
-file-id assignment and persisted row order, so the probe fails on baseline.
+Regression guard (ARCH-GRAPH-015 / ARCH-XCUT-001): extraction results are
+buffered and emitted in canonical normalized-relative-path order before
+callback/file-id assignment, so completion order cannot leak into persisted
+artifact bytes.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-
-import pytest
 
 from tests.determinism.support import (
     clear_artifact,
@@ -26,13 +26,6 @@ from tests.golden.artifact_bytes import (
 )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "ARCH-GRAPH-015/ARCH-XCUT-001: extraction completion order leaks into "
-        "artifact file_id/row ordering"
-    ),
-)
 def test_arch_graph_015_arch_xcut_001_shuffled_completion_order_bytes_identical(
     tmp_path: Path,
 ) -> None:

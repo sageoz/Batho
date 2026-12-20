@@ -775,7 +775,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                     precompiled_blobs = {}
                     root_str = str(root)
 
-                    for abs_path, content_hash in precompiled_hashes_abs.items():
+                    for abs_path, content_hash in sorted(precompiled_hashes_abs.items()):
                         rel = abs_path[len(root_str)+1:] if abs_path.startswith(root_str) else abs_path
                         precompiled_blobs[rel] = content_hash
 
@@ -785,6 +785,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                         for file_path in indexer._indexed_files:
                             rel = file_path[len(root_str)+1:] if file_path.startswith(root_str) else file_path
                             indexed_rels.append(rel)
+                    indexed_rels.sort()
 
                     all_file_paths = set(bsg_map._by_file.keys()) | set(indexed_rels) | set(precompiled_blobs.keys())
                     legacy_files = all_file_paths - set(precompiled_blobs.keys())
@@ -805,7 +806,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                     # append is required. legacy_files are excluded: they get
                     # synthesized entities via entities_by_file below.
                     synth_items = []
-                    for _ent in graph.entities.values():
+                    for _ent in sorted(graph.entities.values(), key=lambda e: e.id):
                         if not (getattr(_ent, "metadata", None) or {}).get("synthesized"):
                             continue
                         _fp = _ent.file
@@ -839,6 +840,12 @@ def run_build(options: BuildOptions) -> BuildResult:
                             "storage_delta_data": {"entities": []},
                             "relationships_data": [],
                         })
+                    synth_items.sort(
+                        key=lambda item: (
+                            item["file_path"],
+                            item["agent_view_data"]["entities"][0]["id"],
+                        )
+                    )
                     if synth_items:
                         # store=None: the scratch store already accumulates
                         # synthesized entities via entities_by_file below —
@@ -853,7 +860,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                     if legacy_files or store_files:
                         from collections import defaultdict
                         entities_by_file = defaultdict(list)
-                        for entity in graph.entities.values():
+                        for entity in sorted(graph.entities.values(), key=lambda e: e.id):
                             filepath = entity.file
                             rel = filepath[len(root_str)+1:] if filepath.startswith(root_str) else filepath
                             # Externals riding the '.' / '__external_symbols__'
@@ -882,7 +889,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                         # their referencing file only; a second state-less copy
                         # under __external_symbols__ duplicates entity ids.
                         external_entities = []
-                        for e in graph.entities.values():
+                        for e in sorted(graph.entities.values(), key=lambda ent: ent.id):
                             if (
                                 e.type != EntityType.EXTERNAL_SYMBOL
                                 or e.is_contextual_stub
@@ -941,7 +948,8 @@ def run_build(options: BuildOptions) -> BuildResult:
                                     synthesized_rels_by_file[file_rel].append(rel)
 
                         if synthesized_rels_by_file:
-                            for file_rel, syn_rels in synthesized_rels_by_file.items():
+                            for file_rel in sorted(synthesized_rels_by_file):
+                                syn_rels = synthesized_rels_by_file[file_rel]
                                 db.append_relationships_for_file(
                                     run_internal_id,
                                     file_rel,
@@ -1068,7 +1076,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                     # --- Accumulate precompiled-path files into BSG Arrow store ---
                     if precompiled_blobs and store_files:
                         from batho.modules.storage.arrow_bundle.helpers import _accumulate_scratch_rows
-                        for file_rel in precompiled_blobs:
+                        for file_rel in sorted(precompiled_blobs):
                             avd = {"entities": [
                                 {
                                     "id": e.get("id"),
@@ -1392,7 +1400,7 @@ def _build_file_tracking(graph: Any, root: Path, indexer: Any = None, *, run_id:
     precompiled_hashes: dict[str, str] = {}
     if indexer is not None:
         precompiled_hashes_abs = getattr(indexer, "_precompiled_hashes", {})
-        for abs_path, content_hash in precompiled_hashes_abs.items():
+        for abs_path, content_hash in sorted(precompiled_hashes_abs.items()):
             try:
                 rel = Path(abs_path).relative_to(root).as_posix()
             except ValueError:
@@ -1437,7 +1445,7 @@ def _build_file_tracking(graph: Any, root: Path, indexer: Any = None, *, run_id:
             except OSError:
                 continue
 
-    for entity in graph.entities.values():
+    for entity in sorted(graph.entities.values(), key=lambda e: e.id):
         file_path = entity.file
         if not file_path:
             continue
@@ -1523,4 +1531,5 @@ def _build_file_tracking(graph: Any, root: Path, indexer: Any = None, *, run_id:
             except OSError:
                 continue
 
+    records.sort(key=lambda record: record["file_path"])
     return records

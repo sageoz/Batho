@@ -275,6 +275,8 @@ def walk_ignored_filtered(
 
     import os
     for dirpath_str, dirnames, filenames in os.walk(str(root)):
+        dirnames.sort()
+        filenames.sort()
         current_path = Path(dirpath_str)
         # Filter out ignored directories to prevent descending into them
         kept_dirs = []
@@ -321,6 +323,6 @@ def rglob_ignored_filtered(
     if spec is None:
         spec = load_ignore_spec(root)
 
-    for path in root.rglob(pattern):
+    for path in sorted(root.rglob(pattern), key=lambda p: p.as_posix()):
         if not should_ignore_path(path, root, spec, include_hidden=skip_hidden):
             yield path
