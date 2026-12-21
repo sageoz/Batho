@@ -206,7 +206,7 @@ class BsgScratchStore:
             return
         self._stream_dir.mkdir(parents=True, exist_ok=True)
         path = self._stream_dir / "relationships_stream.ipc.zst"
-        existing = self._load_stream_rows_generic(path, 5)
+        existing = self._load_stream_rows_generic(path)
         all_rows = existing + self._rel_rows
         _write_stream_zst(rows_to_relationships_table(all_rows), path)
         self._rel_rows.clear()
@@ -249,7 +249,7 @@ class BsgScratchStore:
             )
             return []
 
-    def _load_stream_rows_generic(self, path: Path, ncols: int) -> list[tuple]:
+    def _load_stream_rows_generic(self, path: Path) -> list[tuple]:
         if not path.exists():
             return []
         try:
@@ -301,7 +301,7 @@ class BsgScratchStore:
             dan_stream_path = self._stream_dir / "dangling_stream.ipc.zst"
 
             all_entity_rows = self._load_stream_rows_entities(ent_stream_path) + self._entity_rows
-            all_rel_rows = self._load_stream_rows_generic(rel_stream_path, 5) + self._rel_rows
+            all_rel_rows = self._load_stream_rows_generic(rel_stream_path) + self._rel_rows
             all_dangling_rows = self._load_stream_rows_dangling(dan_stream_path) + self._dangling_rows
 
             # Deduplicate entities by (entity_key, run_id)
@@ -561,7 +561,7 @@ class BsgScratchStore:
         """Merge stream relationships with existing compacted file."""
         stream_path = self._stream_dir / "relationships_stream.ipc.zst"
         if stream_path.exists():
-            stream_rows = self._load_stream_rows_generic(stream_path, 5)
+            stream_rows = self._load_stream_rows_generic(stream_path)
         else:
             stream_rows = []
 

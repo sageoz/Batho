@@ -1,14 +1,15 @@
 """Arrow IPC schema definitions for the Batho Arrow Bundle.
 
-Seven tables replacing the legacy SQLite database:
-  runs              — index_runs
-  string_dict       — global string dedup dictionary
-  file_tracking     — file_path → hash/mtime/inode/size
-  agent_views       — bsg_agent_view entities (sorted by file_id)
-  storage_views     — bsg_storage_view entities (sorted by file_id)
-  rels_views        — bsg_rel_view relationships (sorted by file_id)
-  file_changelog    — flattened NodeDiff rows
-  run_artifacts     — telemetry/metrics JSON columns per run
+Nine tables replacing the legacy SQLite database:
+  runs                — index_runs
+  file_tracking       — file_path → hash/mtime/inode/size
+  agent_views         — bsg_agent_view entities (sorted by file_id)
+  storage_views       — bsg_storage_view entities (sorted by file_id)
+  rels_views          — bsg_rel_view relationships (sorted by file_id)
+  file_changelog      — flattened NodeDiff rows
+  run_artifacts       — telemetry/metrics JSON columns per run
+  communities         — community partitions and labels
+  workspace_manifests — workspace/dependency manifest records
 """
 
 from __future__ import annotations
@@ -16,11 +17,6 @@ from __future__ import annotations
 import pyarrow as pa
 
 BUNDLE_SCHEMA_VERSION = "batho-bundle.v1"
-
-STRING_DICT_SCHEMA: pa.Schema = pa.schema([
-    pa.field("id", pa.int64(), nullable=False),
-    pa.field("val", pa.large_utf8(), nullable=False),
-])
 
 RUNS_SCHEMA: pa.Schema = pa.schema([
     pa.field("run_uuid", pa.utf8(), nullable=False),

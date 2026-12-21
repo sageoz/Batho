@@ -7,7 +7,6 @@ File snapshots remain in-memory (session-local).
 
 from __future__ import annotations
 
-import fnmatch
 import hashlib
 import json
 import threading
@@ -187,50 +186,8 @@ class BathoCache:
             return 0
         return self._ast_cache.clear(older_than_days)
 
-    def invalidate_cache(self, pattern: str | None = None) -> None:
-        if self._ast_cache is None:
-            return
-        if pattern is None or pattern in ("*", "**", ""):
-            self._ast_cache.clear()
-            self.logger.info("cache_invalidated", pattern="*", deleted_count=-1)
-            return
-        # Prefix glob: e.g. "src/" or "src/**"
-        prefix = pattern.rstrip("*").rstrip("/")
-        if "*" not in pattern and "?" not in pattern:
-            # Exact file path — delete single entry
-            deleted = self._ast_cache.delete_ast(pattern)
-        elif pattern.endswith(("/**", "/*")) or pattern == prefix + "/":
-            # Directory prefix pattern
-            deleted = self._ast_cache.delete_by_path_prefix(prefix + "/")
-        else:
-            # Generic fnmatch pattern — scan manifest and delete matching entries.
-            # The entire read+delete sequence is kept inside _lock_manifest to prevent
-            # a TOCTOU race where a freshly written entry could be deleted after the
-            # manifest snapshot but before the per-file delete acquires the lock.
-            deleted = 0
-            with self._ast_cache._lock_manifest():
-                manifest = self._ast_cache._load_manifest_for_gc()
-                matching = [k for k in list(manifest) if fnmatch.fnmatch(k, pattern)]
-                for file_path in matching:
-                    cache_hashes = manifest.pop(file_path, [])
-                    for cache_hash in cache_hashes:
-                        cache_file = self._ast_cache.ast_dir / f"{cache_hash}.msgpack"
-                        try:
-                            if cache_file.exists():
-                                cache_file.unlink()
-                                deleted += 1
-                        except OSError as exc:
-                            self.logger.warning(
-                                "cache_file_delete_failed",
-                                path=str(cache_file),
-                                error=str(exc),
-                            )
-                if matching:
-                    self._ast_cache._save_manifest_for_gc()
-        self.logger.info("cache_invalidated", pattern=pattern, deleted_count=deleted)
-
     # ------------------------------------------------------------------
-    # File tracking methods (delegates to BathoDatabase)
+    # File tracking methods (delegates to BathoBundle)
     # ------------------------------------------------------------------
 
     def get_file_hash(self, file_path: str) -> str | None:
@@ -260,22 +217,6 @@ class BathoCache:
             "last_run_uuid": None,
         }])
 
-    def delete_file_hash(self, file_path: str) -> None:
-        if self._db is None:
-            return
-        self._db.delete_file_tracking(file_path)
-
-    def get_all_file_hashes(self) -> dict[str, str]:
-        if self._db is None:
-            return {}
-        return self._db.get_all_file_hashes()
-
-    def get_unindexed_files(self) -> dict[str, str]:
-        if self._db is None:
-            return {}
-        rows = self._db.get_unindexed_files_with_details()
-        return {r["file_path"]: r["content_hash"] for r in rows}
-
     def save_all(
         self, file_hashes: dict[str, str], root: Path, is_indexed: bool = False
     ) -> None:
@@ -303,9 +244,6 @@ class BathoCache:
             })
         if records and self._db is not None:
             self._db.upsert_file_tracking(records)
-
-    def load_all(self) -> dict[str, str]:
-        return self.get_all_file_hashes()
 
     # ------------------------------------------------------------------
     # File snapshot methods (in-memory)
@@ -373,5 +311,6 @@ class BathoCache:
                 self._db.flush_file_tracking()
             except Exception as exc:
                 self.logger.warning("cache_close_flush_failed", error=str(exc))
-        # Note: Do NOT close self._db here - it's shared via _DB_CACHE in engine.py
-        # and may be used by other components (e.g., patch operations after build)
+        # Note: Do NOT close self._db here - it's shared via _BUNDLE_CACHE in
+        # batho/modules/storage/arrow_bundle/bundle.py and may be used by other
+        # components (e.g., patch operations after build)

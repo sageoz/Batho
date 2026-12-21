@@ -213,7 +213,7 @@ def test_arch_stor_010_corrupt_stream_load_is_logged(tmp_path: Path) -> None:
     assert any(entry.get("event") == "stream_rows_load_failed" for entry in logs)
 
 
-def test_arch_stor_010_metrics_fallback_is_logged(tmp_path: Path) -> None:
+def test_arch_stor_010_metrics_does_not_probe_db_connection(tmp_path: Path) -> None:
     from batho.modules.storage.arrow_store.metrics import compute_run_metrics
 
     class _Store:
@@ -223,12 +223,13 @@ def test_arch_stor_010_metrics_fallback_is_logged(tmp_path: Path) -> None:
 
     class _Db:
         def connection(self, read_only: bool = True):
-            raise RuntimeError("db unavailable")
+            raise AssertionError("dead SQLite probe touched")
 
     with capture_logs() as logs:
-        compute_run_metrics(_Store(), _Db(), tmp_path)
+        metrics = compute_run_metrics(_Store(), _Db(), tmp_path)
 
-    assert any(entry.get("event") == "metrics_file_paths_failed" for entry in logs)
+    assert metrics["context_overview"]["total_entities"] == 0
+    assert not any(entry.get("event") == "metrics_file_paths_failed" for entry in logs)
 
 
 def test_arch_stor_010_no_silent_except_pass_in_storage_unit() -> None:

@@ -390,9 +390,6 @@ class BathoBundle:
                 streams = self._merge_patch_views(run_uuid, streams)
 
             if streams:
-                for name, path in streams.items():
-                    p = path
-                    streams[name] = p
                 self._manager.commit_patch(streams, run_uuid)
                 for name in streams:
                     self._reader.invalidate(name)

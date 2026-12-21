@@ -18,7 +18,7 @@ LOGGER = get_logger(__name__, component="arrow_store_metrics")
 
 
 def compute_run_metrics(store: "BsgScratchStore", db: Any, root: Path) -> dict:
-    """Compute all run metrics from the compacted Arrow files + db.file_artifacts.
+    """Compute all run metrics from the compacted Arrow scratch files.
 
     Returns a dict with keys: context_overview, structural_metrics, artifact_payload.
     Mirrors the output contract of the original _compute_run_metrics() in build.py.
@@ -61,30 +61,41 @@ def compute_run_metrics(store: "BsgScratchStore", db: Any, root: Path) -> dict:
     total_entities = len(ent_tbl)
     total_relationships = len(rel_tbl)
 
-    # --- File paths from db.file_artifacts (Arrow Bundle) ---
+    # --- File paths from entities table ---
     file_paths: list[str] = []
-    try:
-        with db.connection(read_only=True) as conn:
-            rows = conn.execute(
-                "SELECT val FROM string_dict WHERE id IN (SELECT file_id FROM file_artifacts WHERE run_id = ?)",
-                (store.run_internal_id,),
-            ).fetchall()
-            file_paths = [r["val"] for r in rows]
-    except Exception as exc:
-        LOGGER.warning(
-            "metrics_file_paths_failed",
-            run_internal_id=store.run_internal_id,
-            error=str(exc),
-        )
-        if total_entities > 0:
-            file_paths = ent_tbl.column("file_path").cast(pa.utf8()).to_pylist()
-            file_paths = list(set(fp for fp in file_paths if fp))
+    if total_entities > 0:
+        try:
+            raw_file_paths = ent_tbl.column("file_path").cast(pa.utf8()).to_pylist()
+            file_paths = list(set(fp for fp in raw_file_paths if fp))
+        except Exception as exc:
+            LOGGER.warning(
+                "metrics_file_paths_failed",
+                run_internal_id=store.run_internal_id,
+                error=str(exc),
+            )
+            file_paths = []
     total_files = len(file_paths)
+
+    # --- Entity key → file path map ---
+    key_to_fp: dict[int, str] = {}
+    if total_entities > 0:
+        try:
+            ent_key_col = ent_tbl.column("entity_key").cast(pa.int64())
+            ent_fp_col = ent_tbl.column("file_path").cast(pa.utf8())
+            for k, fp in zip(ent_key_col.to_pylist(), ent_fp_col.to_pylist()):
+                if k is not None and fp is not None:
+                    key_to_fp[k] = fp
+        except Exception as exc:
+            LOGGER.warning(
+                "metrics_key_to_file_map_failed",
+                run_internal_id=store.run_internal_id,
+                error=str(exc),
+            )
+            key_to_fp = {}
 
     # --- Entity type distribution ---
     entity_types: dict[str, int] = {}
     if total_entities > 0:
-        et_col = ent_tbl.column("entity_type").cast(pa.utf8())
         agg = ent_tbl.group_by("entity_type").aggregate([("entity_key", "count")])
         for i in range(len(agg)):
             etype = str(agg.column("entity_type")[i].as_py())
@@ -119,13 +130,6 @@ def compute_run_metrics(store: "BsgScratchStore", db: Any, root: Path) -> dict:
     top_coupled: list[dict] = []
     if total_relationships > 0 and total_entities > 0:
         try:
-            ent_key_col = ent_tbl.column("entity_key").cast(pa.int64())
-            ent_fp_col = ent_tbl.column("file_path").cast(pa.utf8())
-            key_to_fp: dict[int, str] = {}
-            for k, fp in zip(ent_key_col.to_pylist(), ent_fp_col.to_pylist()):
-                if k is not None and fp is not None:
-                    key_to_fp[k] = fp
-
             src_keys = rel_tbl.column("source_key").to_pylist()
             tgt_keys = rel_tbl.column("target_key").to_pylist()
             coupling_counter: dict[str, int] = defaultdict(int)
@@ -188,7 +192,7 @@ def compute_run_metrics(store: "BsgScratchStore", db: Any, root: Path) -> dict:
             src_keys = rel_tbl.column("source_key").to_pylist()
             per_file_counter: dict[str, int] = defaultdict(int)
             for src_k in src_keys:
-                fp = key_to_fp.get(src_k) if "key_to_fp" in dir() else None
+                fp = key_to_fp.get(src_k)
                 if fp:
                     per_file_counter[fp] += 1
             rel_count_per_file = dict(per_file_counter)
