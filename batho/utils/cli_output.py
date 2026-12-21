@@ -5,8 +5,13 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any, Callable, Iterator
+from typing import Any
+
+from batho.utils.logging import get_logger
+
+logger = get_logger(__name__, component="utils.cli_output")
 
 
 class CLIOutput:
@@ -149,13 +154,16 @@ class CLIOutput:
     def _get_progress_engine(self) -> Any:
         """Lazily build (and cache) the progress engine from current output policy."""
         if self._progress_engine is None:
-            from batho.core.config import get_config_cached
+            from batho.core.config import ConfigRootNotSetError, get_config_cached
             from batho.utils.progress import ProgressEngine, ProgressGate
 
             try:
                 cfg = get_config_cached()
-            except Exception:
+            except ConfigRootNotSetError:
                 cfg = {}
+            except Exception as exc:
+                cfg = {}
+                logger.debug("progress_config_load_failed", error=str(exc))
             logging_quiet = bool((cfg.get("logging") or {}).get("quiet", False))
             self._progress_engine = ProgressEngine(
                 gate=ProgressGate(

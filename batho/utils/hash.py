@@ -1,5 +1,4 @@
-"""
-backend/utils/hash.py — Unified SHA256 hash computation utilities.
+"""batho/utils/hash.py — unified SHA256 hash computation utilities.
 
 Provides consistent hash functions for:
 - Content hashing (bytes and strings)
@@ -10,13 +9,9 @@ from __future__ import annotations
 
 import functools
 import hashlib
-
-# Binary detection functions copied from file_io to avoid circular import
 import math
 from collections import Counter
-from datetime import datetime, timezone
 from pathlib import Path
-from typing import Union
 
 _BINARY_MAGIC_BYTES: tuple[bytes, ...] = (
     b"\x00\x00\x01\xba",  # MPEG-2
@@ -182,7 +177,7 @@ def compute_file_hash_cached(filepath: str, mtime: float) -> str | None:
     except OSError:
         return None
     return _compute_file_hash_cached_impl(
-        str(path.resolve()), stat.st_mtime, size, mtime_ns, ino
+        str(path.resolve()), mtime, size, mtime_ns, ino
     )
 
 

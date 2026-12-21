@@ -1,15 +1,16 @@
-"""
-Memory usage monitoring utilities for large repository operations.
+"""batho/utils/memory_monitor.py — memory usage monitoring for large repository operations.
 
 Provides functions to monitor memory usage and detect potential memory leaks.
 """
+
+from __future__ import annotations
 
 import gc
 import os
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any
 
 try:
     import psutil as _psutil
@@ -23,7 +24,7 @@ from batho.utils.logging import get_logger
 logger = get_logger(__name__, component="memory_monitor")
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class MemoryStats:
     """Memory usage statistics."""
 
@@ -80,22 +81,7 @@ class MemoryMonitor:
             # Get system memory info
             system_memory = _psutil.virtual_memory()
 
-            # Get garbage collector stats (expensive operation)
-            try:
-                gc_stats = gc.get_stats()
-                gc_objects = sum(stat.get("count", 0) for stat in gc_stats)
-            except Exception:
-                # Use efficient fallback - skip GC object counting if stats fail
-                # gc.get_objects() is extremely expensive and can cause memory pressure
-                # Instead, we'll estimate based on available information or skip counting
-                try:
-                    gc_objects = sum(gc.get_count())
-                except Exception:
-                    # Final fallback - use a reasonable estimate or 0
-                    gc_objects = 0
-                    logger.debug(
-                        "gc_object_counting_skipped", reason="expensive_fallback_failed"
-                    )
+            gc_objects = sum(gc.get_count())
 
             stats = MemoryStats(
                 rss_mb=memory_info.rss / 1024 / 1024,
@@ -114,7 +100,7 @@ class MemoryMonitor:
             logger.error("failed_to_get_memory_stats", error=str(e))
             return MemoryStats(0, 0, 0, 0, 0)
 
-    def check_memory_usage(self, operation: str = "unknown") -> Optional[str]:
+    def check_memory_usage(self, operation: str = "unknown") -> str | None:
         """
         Check memory usage and return warning if threshold exceeded.
 
@@ -142,24 +128,6 @@ class MemoryMonitor:
             return message
 
         return None
-
-    def log_memory_stats(self, operation: str) -> None:
-        """
-        Log current memory statistics.
-
-        Args:
-            operation: Name of the operation
-        """
-        stats = self.get_memory_stats()
-        logger.info(
-            "memory_stats",
-            operation=operation,
-            rss_mb=f"{stats.rss_mb:.1f}",
-            vms_mb=f"{stats.vms_mb:.1f}",
-            percent=f"{stats.percent:.1f}",
-            available_mb=f"{stats.available_mb:.1f}",
-            gc_objects=stats.gc_objects,
-        )
 
 
 @contextmanager
@@ -234,23 +202,16 @@ def memory_monitor(
         raise
 
 
-def force_garbage_collection() -> Dict[str, Any]:
+def force_garbage_collection() -> dict[str, Any]:
     """
     Force garbage collection and return statistics.
 
     Returns:
         Dictionary with garbage collection statistics
     """
-    # Get stats before GC
-    before_stats = gc.get_stats()
-    before_objects = sum(stat.get("count", 0) for stat in before_stats)
-
-    # Force garbage collection
+    before_objects = sum(gc.get_count())
     collected = gc.collect()
-
-    # Get stats after GC
-    after_stats = gc.get_stats()
-    after_objects = sum(stat.get("count", 0) for stat in after_stats)
+    after_objects = sum(gc.get_count())
 
     result = {
         "collected_objects": collected,
@@ -263,53 +224,6 @@ def force_garbage_collection() -> Dict[str, Any]:
     logger.info("garbage_collection_completed", **result)
 
     return result
-
-
-def get_system_memory_info() -> Dict[str, Any]:
-    """
-    Get system-wide memory information.
-
-    Returns:
-        Dictionary with system memory statistics
-    """
-    if not _PSUTIL_AVAILABLE:
-        return {}
-    try:
-        virtual_memory = _psutil.virtual_memory()
-        swap_memory = _psutil.swap_memory()
-
-        return {
-            "total_mb": virtual_memory.total / 1024 / 1024,
-            "available_mb": virtual_memory.available / 1024 / 1024,
-            "used_mb": virtual_memory.used / 1024 / 1024,
-            "percent": virtual_memory.percent,
-            "swap_total_mb": swap_memory.total / 1024 / 1024,
-            "swap_used_mb": swap_memory.used / 1024 / 1024,
-            "swap_percent": swap_memory.percent,
-        }
-    except Exception as e:
-        logger.error("failed_to_get_system_memory", error=str(e))
-        return {}
-
-
-def check_memory_pressure(threshold_percent: float = 90.0) -> bool:
-    """
-    Check if system is under memory pressure.
-
-    Args:
-        threshold_percent: Memory usage percentage threshold
-
-    Returns:
-        True if system is under memory pressure, False otherwise
-    """
-    if not _PSUTIL_AVAILABLE:
-        return False
-    try:
-        virtual_memory = _psutil.virtual_memory()
-        return virtual_memory.percent > threshold_percent
-    except Exception as e:
-        logger.error("failed_to_check_memory_pressure", error=str(e))
-        return False
 
 
 def cap_workers_by_ram(configured_max_workers: int, max_per_worker_mb: float) -> int:

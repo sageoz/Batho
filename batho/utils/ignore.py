@@ -300,29 +300,3 @@ def walk_ignored_filtered(
                 filtered_files.append(f)
 
         yield current_path, dirnames, filtered_files
-
-
-def rglob_ignored_filtered(
-    root: Path,
-    pattern: str,
-    spec: Any | None = None,
-    skip_hidden: bool = True,
-):
-    """
-    Yield paths matching pattern like Path.rglob(), but filter out ignored paths.
-
-    Args:
-        root: The root directory to search.
-        pattern: The glob pattern to match.
-        spec: Optional pre-loaded ignore spec.
-        skip_hidden: If True, also skip hidden files.
-
-    Yields:
-        Path objects that match the pattern and are not ignored.
-    """
-    if spec is None:
-        spec = load_ignore_spec(root)
-
-    for path in sorted(root.rglob(pattern), key=lambda p: p.as_posix()):
-        if not should_ignore_path(path, root, spec, include_hidden=skip_hidden):
-            yield path

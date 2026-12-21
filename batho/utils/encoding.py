@@ -1,5 +1,4 @@
-"""
-backend/utils/encoding.py — File encoding utilities.
+"""batho/utils/encoding.py — file encoding utilities.
 
 Provides consistent encoding detection and handling for reading files
 with multiple encoding fallbacks.
@@ -7,14 +6,14 @@ with multiple encoding fallbacks.
 
 from __future__ import annotations
 
-from pathlib import Path
+from collections.abc import Sequence
 
 DEFAULT_ENCODING = "utf-8"
-FALLBACK_ENCODINGS = ["utf-8", "ascii", "latin-1", "cp1252"]
+FALLBACK_ENCODINGS: tuple[str, ...] = ("utf-8", "ascii", "latin-1", "cp1252")
 
 
 def decode_bytes_with_fallback(
-    data: bytes, encodings: list[str] | None = None, errors: str = "replace"
+    data: bytes, encodings: Sequence[str] | None = None, errors: str = "replace"
 ) -> str:
     """
     Decode bytes with encoding fallback.
@@ -31,7 +30,7 @@ def decode_bytes_with_fallback(
         Decoded text string
 
     Example:
-        >>> from backend.utils.encoding import decode_bytes_with_fallback
+        >>> from batho.utils.encoding import decode_bytes_with_fallback
         >>> text = decode_bytes_with_fallback(b"\xff\xfe")
     """
     encodings = encodings or FALLBACK_ENCODINGS
@@ -61,7 +60,7 @@ def normalize_to_utf8(data: bytes, errors: str = "replace") -> bytes:
         Valid UTF-8 encoded bytes
 
     Example:
-        >>> from backend.utils.encoding import normalize_to_utf8
+        >>> from batho.utils.encoding import normalize_to_utf8
         >>> utf8_data = normalize_to_utf8(raw_bytes)
     """
     text = decode_bytes_with_fallback(data)

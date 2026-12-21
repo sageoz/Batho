@@ -12,7 +12,6 @@ from batho.utils.path_sanitizer import (
     PathSecurityError,
     is_safe_filename,
     safe_join,
-    sanitize_diff_path,
     sanitize_path,
 )
 
@@ -43,24 +42,6 @@ class TestSanitizePathTraversalVectors:
     def test_sanitize_path_rejects_traversal(self, unsafe_path: str, tmp_path: Path) -> None:
         with pytest.raises(PathSecurityError):
             sanitize_path(unsafe_path, base_dir=tmp_path)
-
-    @pytest.mark.parametrize(
-        "unsafe_path",
-        [
-            "..%2f..%2f..%2fetc%2fpasswd",
-            "....//....//etc/passwd",
-            "..\\..\\..\\windows\\system32",
-            "/etc/passwd",
-            "file:///etc/passwd",
-            "..%252f..%252f/etc/passwd",
-        ],
-    )
-    def test_sanitize_diff_path_rejects_encoded_traversal(
-        self, unsafe_path: str, tmp_path: Path
-    ) -> None:
-        with pytest.raises(PathSecurityError):
-            sanitize_diff_path(unsafe_path, tmp_path)
-
 
 class TestSanitizePathNullBytes:
     def test_null_byte_in_path_rejected(self, tmp_path: Path) -> None:

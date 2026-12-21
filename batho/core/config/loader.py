@@ -5,9 +5,10 @@ from __future__ import annotations
 import contextvars
 import os
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import ValidationError
