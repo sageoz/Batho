@@ -231,7 +231,6 @@ def _deserialize_scope_manager_from_table(table: Any) -> dict:
 
 def _load_project_scope_from_store(
     db: Any,
-    base_run_internal_id: int | None,
     changed_file_paths: set[str],
 ) -> Any:
     """Load project symbols from the base run's artifact store into a ScopeManager.
@@ -244,9 +243,6 @@ def _load_project_scope_from_store(
 
     Args:
         db: Open ArrowBundle instance for the base run.
-        base_run_internal_id: Internal numeric run id of the base run
-            (reserved for future run-scoped filtering; currently the
-            agent_views table is already scoped to the active run).
         changed_file_paths: Set of repo-relative paths being patched in
             this run. Their stale symbols are skipped.
 
@@ -706,7 +702,7 @@ def run_patch(options: PatchOptions) -> PatchResult:
 
                 try:
                     project_scope = _load_project_scope_from_store(
-                        db, base_run_internal_id, changed_file_paths
+                        db, changed_file_paths
                     )
                     merge_external_scope(dep_scope_manager, project_scope)
                     LOGGER.info(

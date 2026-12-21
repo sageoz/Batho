@@ -12,7 +12,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from batho.cli._utils import create_base_parser
+from batho.cli._utils import add_json_flag, create_base_parser
 
 
 def register_history_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -53,12 +53,7 @@ def register_history_parser(subparsers: argparse._SubParsersAction) -> None:
         type=str,
         help="Bounded history start run ID (only applicable with --entity)",
     )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        default=False,
-        help="Output in machine-readable JSON format",
-    )
+    add_json_flag(parser, help="Output in machine-readable JSON format")
 
     parser.set_defaults(func=cmd_history)
 

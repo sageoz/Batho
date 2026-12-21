@@ -15,7 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 
-from batho.cli._utils import create_base_parser
+from batho.cli._utils import add_json_flag, create_base_parser
 
 # Typed outcomes and their exit codes: continue-worthy outcomes exit 0,
 # terminal stops exit 0 as well (they are SUCCESSFUL loop states, not
@@ -66,7 +66,7 @@ def register_refine_parser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Keep the scratch evaluation generation for debugging.",
     )
-    parser.add_argument("--json", action="store_true", dest="json_output")
+    add_json_flag(parser)
     parser.set_defaults(func=_cmd_refine)
 
 

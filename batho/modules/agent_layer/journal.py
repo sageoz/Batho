@@ -85,7 +85,13 @@ def append_journal_entries(
     stamp = datetime.now(timezone.utc).isoformat()
     lines = []
     for entry in entries:
-        record = {"schema": JOURNAL_SCHEMA, "applied_at": stamp, **entry}
+        overridden = [key for key in ("schema", "applied_at") if key in entry]
+        if overridden:
+            LOGGER.warning(
+                "journal_entry_stamps_overridden",
+                keys=overridden,
+            )
+        record = {**entry, "schema": JOURNAL_SCHEMA, "applied_at": stamp}
         lines.append(json.dumps(record, sort_keys=True, default=str))
     with path.open("a", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")

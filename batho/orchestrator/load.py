@@ -238,7 +238,11 @@ def _write_bsg_meta(bsg_current_dir: Path, manifest: dict[str, Any]) -> None:
         "rel_count": rel_count,
         "dangling_count": 0,
     }
-    (bsg_current_dir / "meta.json").write_text(_json.dumps(meta, indent=2))
+    from batho.utils.file_io import write_atomically
+
+    meta_path = bsg_current_dir / "meta.json"
+    if not write_atomically(meta_path, _json.dumps(meta, indent=2)):
+        raise OSError(f"atomic write failed: {meta_path}")
 
     LOGGER.info(
         "load_bsg_current_written",

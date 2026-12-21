@@ -20,6 +20,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from batho.install._atomic import atomic_write_text
+
 RECEIPT_NAME = "skills-receipt.json"
 
 
@@ -44,27 +46,6 @@ CHECK_NAME = "skills-last-check.json"
 CHECK_TTL_S = 24 * 3600
 
 
-def _atomic_write_json(p: Path, payload: dict[str, Any]) -> Path:
-    """Write JSON atomically — tempfile in the same dir + os.replace, so a
-    crash mid-write can't leave a torn file (RepoRegistry's pattern)."""
-    import tempfile
-
-    fd, tmp = tempfile.mkstemp(
-        dir=p.parent, prefix=p.name + ".", suffix=".tmp"
-    )
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(payload, indent=2) + "\n")
-        os.replace(tmp, p)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    return p
-
-
 def write_receipt(
     version: str,
     scope: str,
@@ -73,7 +54,6 @@ def write_receipt(
 ) -> Path:
     """Write the receipt in the install.sh schema. Returns the path written."""
     p = path or receipt_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "pack": "batho",
         "version": version,
@@ -81,7 +61,7 @@ def write_receipt(
         "installed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "dirs": sorted(dict.fromkeys(dirs)),
     }
-    return _atomic_write_json(p, payload)
+    return atomic_write_text(p, json.dumps(payload, indent=2) + "\n")
 
 
 def last_check_path() -> Path:
@@ -116,11 +96,11 @@ def read_last_check() -> dict[str, Any] | None:
 def write_last_check(version: str) -> Path:
     """Record a successful latest-version probe (atomic, same-dir)."""
     p = last_check_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    return _atomic_write_json(p, {
+    payload = {
         "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "version": version,
-    })
+    }
+    return atomic_write_text(p, json.dumps(payload, indent=2) + "\n")
 
 
 def remove_receipt(path: Path | None = None) -> None:

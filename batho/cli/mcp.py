@@ -8,6 +8,8 @@ from __future__ import annotations
 import argparse
 from typing import Any
 
+from batho.cli._utils import add_json_flag
+
 
 def register_mcp_parser(subparsers: argparse._SubParsersAction) -> None:
     """Register the `mcp` subcommand on the given subparsers action."""
@@ -64,10 +66,8 @@ def register_mcp_parser(subparsers: argparse._SubParsersAction) -> None:
             "without starting the server or watcher."
         ),
     )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        default=False,
+    add_json_flag(
+        parser,
         help=(
             "With --list-tools, print deterministic JSON tool descriptors "
             "(name, title, description, inputSchema, outputSchema, "

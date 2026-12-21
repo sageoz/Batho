@@ -99,10 +99,11 @@ def test_install_honors_version_pin(isolated_home: Path, empty_path: Path, monke
     assert "up to date (v1.0.0)" in capsys.readouterr().out
 
 
-def test_install_drifted_pack_refetches_with_force(
+def test_install_drifted_pack_refetches_without_implicit_force(
     isolated_home: Path, empty_path: Path, monkeypatch, capsys
 ) -> None:
-    """Re-running `batho install` after an upstream release is the update path."""
+    """Re-running `batho install` after an upstream release is the update path,
+    but a receipt must not silently enable force-overwrites."""
     from batho.install.install import InstallResult
     from batho.install.receipt import write_receipt
 
@@ -118,7 +119,7 @@ def test_install_drifted_pack_refetches_with_force(
     from batho.cli.install import cmd_install
 
     assert cmd_install(_ns()) == 0
-    assert calls.get("force") is True
+    assert calls.get("force") is False
     assert calls.get("scope") == "global"
     assert "updated to v2.0.0" in capsys.readouterr().out
 

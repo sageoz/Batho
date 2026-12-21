@@ -29,11 +29,12 @@ import os
 import re
 import shutil
 import sys
-import tempfile
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from batho.install._atomic import atomic_write_text
 from batho.install.detect import _expand, load_agent_table
 
 MCP_SERVER_NAME = "batho"
@@ -196,44 +197,100 @@ def _merge_json(path: Path, key: str, entry: dict[str, Any]) -> str:
     existed = MCP_SERVER_NAME in servers
     servers[MCP_SERVER_NAME] = entry
     data[key] = servers
-    _atomic_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     return "updated" if existed else "installed"
 
 
-_TOML_SECTION = re.compile(
-    r"^\[mcp_servers\.batho\][^\n]*\n(?:(?!^\[).*\n)*", re.MULTILINE
-)
+_TOML_HEADER = re.compile(r"^\[mcp_servers\.batho\][^\n]*(?:\n|$)", re.MULTILINE)
+
+
+def _toml_section_span(text: str) -> tuple[int, int] | None:
+    """Span of the ``[mcp_servers.batho]`` table: header + its key lines.
+
+    Stops before the next table header or a blank/comment line so neighboring
+    sections and their comments are preserved.
+    """
+    header = _TOML_HEADER.search(text)
+    if header is None:
+        return None
+    start = header.start()
+    end = header.end()
+    while end < len(text):
+        newline = text.find("\n", end)
+        line_end = len(text) if newline == -1 else newline + 1
+        line = text[end:line_end]
+        stripped = line.lstrip()
+        if stripped.startswith(("[", "#")) or not line.strip():
+            break
+        end = line_end
+    return start, end
 
 
 def _merge_toml(path: Path, argv: list[str]) -> str:
     text = path.read_text(encoding="utf-8") if path.exists() else ""
+    parsed: dict[str, Any] = {}
+    if text.strip():
+        try:
+            parsed = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as exc:
+            raise McpConfigError(
+                f"{path} is not valid TOML ({exc}) — fix or remove the file, then re-run"
+            ) from exc
+    servers = parsed.get("mcp_servers")
+    existing_server = (
+        servers.get(MCP_SERVER_NAME) if isinstance(servers, dict) else None
+    )
+    if existing_server is not None and not isinstance(existing_server, dict):
+        raise McpConfigError(
+            f"{path}: 'mcp_servers.{MCP_SERVER_NAME}' is not a table — refusing to overwrite"
+        )
+    span = _toml_section_span(text)
+    if existing_server is not None and span is None:
+        raise McpConfigError(
+            f"{path}: 'mcp_servers.{MCP_SERVER_NAME}' is not defined as a table "
+            "section — refusing to rewrite it"
+        )
+
     block = (
         f"[mcp_servers.{MCP_SERVER_NAME}]\n"
         f"command = {_toml_str(argv[0])}\n"
         f"args = [{', '.join(_toml_str(a) for a in argv[1:])}]\n"
     )
-    existed = _TOML_SECTION.search(text) is not None
-    if existed:
-        text = _TOML_SECTION.sub(block, text, count=1)
+    if span is not None:
+        start, end = span
+        merged_text = text[:start] + block + text[end:]
+        existed = True
     else:
         if text and not text.endswith("\n"):
             text += "\n"
-        text += ("\n" if text else "") + block
-    _atomic_text(path, text)
-    return "updated" if existed else "installed"
+        merged_text = text + ("\n" if text else "") + block
+        existed = False
 
-
-def _atomic_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    tmp_path = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmp_path, path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
+        verified = tomllib.loads(merged_text)
+    except tomllib.TOMLDecodeError as exc:
+        raise McpConfigError(
+            f"{path}: refusing to write invalid TOML ({exc})"
+        ) from exc
+    merged_servers = verified.get("mcp_servers")
+    merged_entry = (
+        merged_servers.get(MCP_SERVER_NAME)
+        if isinstance(merged_servers, dict)
+        else None
+    )
+    if not isinstance(merged_entry, dict):
+        raise McpConfigError(
+            f"{path}: merged 'mcp_servers.{MCP_SERVER_NAME}' is not a table"
+        )
+    if (
+        merged_entry.get("command") != argv[0]
+        or merged_entry.get("args") != list(argv[1:])
+    ):
+        raise McpConfigError(
+            f"{path}: merged 'mcp_servers.{MCP_SERVER_NAME}' entry did not verify"
+        )
+    atomic_write_text(path, merged_text)
+    return "updated" if existed else "installed"
 
 
 def _toml_str(value: str) -> str:

@@ -30,7 +30,7 @@ def register_communities_parser(subparsers: argparse._SubParsersAction) -> None:
         dest="communities_command", required=True, metavar="command"
     )
 
-    from batho.cli._utils import create_base_parser
+    from batho.cli._utils import add_dry_run_flag, add_json_flag, create_base_parser
 
     p_list = sub.add_parser(
         "list",
@@ -44,7 +44,7 @@ def register_communities_parser(subparsers: argparse._SubParsersAction) -> None:
     p_list.add_argument(
         "--top", type=int, default=30, help="Max rows (default 30).",
     )
-    p_list.add_argument("--json", action="store_true", dest="json_output")
+    add_json_flag(p_list)
 
     p_apply = sub.add_parser(
         "apply",
@@ -62,10 +62,7 @@ def register_communities_parser(subparsers: argparse._SubParsersAction) -> None:
         "decisions", nargs="?", default=None,
         help="Path to decisions.json (default: .batho/agent/decisions/decisions.json).",
     )
-    p_apply.add_argument(
-        "--dry-run", action="store_true",
-        help="Validate and preview the diff; no writes.",
-    )
+    add_dry_run_flag(p_apply, help="Validate and preview the diff; no writes.")
     p_apply.add_argument(
         "--source", default="cli",
         help="Harness tag for label_source (e.g. claude-code, cursor, devin).",
@@ -74,7 +71,7 @@ def register_communities_parser(subparsers: argparse._SubParsersAction) -> None:
         "--model", default="",
         help="Model tag for label_model (free form).",
     )
-    p_apply.add_argument("--json", action="store_true", dest="json_output")
+    add_json_flag(p_apply)
 
     cmd.set_defaults(func=cmd_communities)
 

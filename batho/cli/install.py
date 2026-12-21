@@ -114,13 +114,24 @@ def cmd_install(args: argparse.Namespace) -> int:
                 scope=scope,
                 version=args.version,
                 copy=args.copy,
-                force=args.force or bool(receipt),
+                force=args.force,
                 all_agents=args.all,
             )
         except (SkillsError, ValueError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
         _print_records(result.records)
+        conflicts = [
+            r for r in result.records if r.status == "skipped(not-ours)"
+        ]
+        if conflicts:
+            for record in conflicts:
+                print(
+                    f"error: {record.path} exists but is not a Batho-installed "
+                    "skill dir — re-run with --force to overwrite it",
+                    file=sys.stderr,
+                )
+            return 1
         verb = "updated" if receipt else "installed"
         print(f"batho install: skills {verb} to {result.version} — restart your agent(s) to pick up the skills")
 

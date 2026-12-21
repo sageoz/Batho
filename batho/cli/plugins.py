@@ -14,7 +14,7 @@ import re
 import sys
 from pathlib import Path
 
-from batho.cli._utils import create_base_parser
+from batho.cli._utils import add_dry_run_flag, add_json_flag, create_base_parser
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger("cli.plugins")
@@ -63,12 +63,7 @@ def register_plugins_parser(subparsers: argparse._SubParsersAction) -> None:
             "*.yaml/*.yml in the plugins dir, batho-plugins)"
         ),
     )
-    validate.add_argument(
-        "--json",
-        action="store_true",
-        default=False,
-        help="Emit machine-readable JSON result",
-    )
+    add_json_flag(validate)
     validate.add_argument(
         "--entities-sample",
         type=int,
@@ -91,12 +86,6 @@ def register_plugins_parser(subparsers: argparse._SubParsersAction) -> None:
     plugins_sub.add_parser(
         "fingerprint",
         help="Print the current plugin-set fingerprint (host data + hooks + rules)",
-        parents=[create_base_parser()],
-    )
-
-    plugins_sub.add_parser(
-        "doctor",
-        help="Report plugin-host status, worker preload health, and drift vs the artifact",
         parents=[create_base_parser()],
     )
 
@@ -125,25 +114,14 @@ def register_plugins_parser(subparsers: argparse._SubParsersAction) -> None:
         default=False,
         help="Skip builtin plugins — apply custom rules only",
     )
-    apply.add_argument(
-        "--dry-run",
-        action="store_true",
-        default=False,
-        help="Report the delta without writing blobs",
-    )
-    apply.add_argument(
-        "--json",
-        action="store_true",
-        default=False,
-        help="Emit machine-readable JSON result",
-    )
+    add_dry_run_flag(apply, help="Report the delta without writing blobs")
+    add_json_flag(apply)
 
     parser.set_defaults(func=cmd_plugins)
 
 
 def register_doctor_parser(subparsers) -> None:
-    """Top-level ``batho doctor`` mount (spec §8.1 names it at the root).
-    ``batho plugins doctor`` remains; both run the same check."""
+    """Top-level ``batho doctor`` mount (spec §8.1 names it at the root)."""
     doctor = subparsers.add_parser(
         "doctor",
         help="Report plugin-host status, worker preload health, and drift vs the artifact",
@@ -163,8 +141,6 @@ def cmd_plugins(args: argparse.Namespace) -> int:
         return _cmd_apply(args)
     if cmd == "fingerprint":
         return _cmd_fingerprint(args)
-    if cmd == "doctor":
-        return _cmd_doctor(args)
     return 1
 
 
@@ -576,4 +552,4 @@ def _cmd_apply(args: argparse.Namespace) -> int:
     return 0
 
 
-__all__ = ["register_plugins_parser", "cmd_plugins"]
+__all__ = ["register_doctor_parser", "register_plugins_parser", "cmd_plugins"]

@@ -3,19 +3,19 @@
 By default, loads the latest BSG artifact from the Arrow Bundle in .batho/artifact/
 and produces a transportable ZIP (artifact_<dir>.batho). Set pack=False to export
 one of several JSON views (storage, agent, overview, files, symbols, dependencies,
-delta) with optional streaming for large repositories.
+delta).
 """
 
 from __future__ import annotations
 
 import fnmatch
 import json
-import sys
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator, Literal
+from typing import Literal
 
 from batho.orchestrator.lifecycle import dependency_edge_lists
 from batho.utils.logging import get_logger
@@ -54,7 +54,6 @@ class ExportResult:
     entity_count: int = 0
     file_count: int = 0
     output_path: Path | None = None
-    stream_generator: Iterator[str] | None = None  # For streaming mode
     errors: list[str] = field(default_factory=list)
 
 
@@ -374,9 +373,11 @@ def _serialize(data: dict, fmt: str) -> str:
 
 
 def _write_output(content: str, output_path: Path) -> None:
-    """Write string content to a file."""
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(content, encoding="utf-8")
+    """Write string content atomically; raises OSError on failure."""
+    from batho.utils.file_io import write_atomically
+
+    if not write_atomically(output_path, content):
+        raise OSError(f"atomic write failed: {output_path}")
 
 
 # ---------------------------------------------------------------------------
@@ -395,8 +396,8 @@ def run_export(options: ExportOptions) -> ExportResult:
       2. Locate artifact bundle in .batho/artifact/.
       3. Either pack the bundle into a ZIP, or load BSGMap for JSON export.
       4. Apply filters (glob pattern, category) for JSON mode.
-      5. Route to streaming or batch export for JSON mode.
-      6. Write output to file or stdout.
+      5. Generate the requested view.
+      6. Write output atomically to the resolved file.
       7. Return ExportResult.
     """
     t0 = time.monotonic()
@@ -428,7 +429,7 @@ def run_export(options: ExportOptions) -> ExportResult:
             )
 
         root_name = root.resolve().name
-        sanitized = __import__("re").sub(r"[^a-z0-9_-]", "-", root_name.lower()).strip("-")
+        sanitized = re.sub(r"[^a-z0-9_-]", "-", root_name.lower()).strip("-")
         default_zip = root / f"artifact_{sanitized}.batho"
         zip_path = options.output or default_zip
 

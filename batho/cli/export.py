@@ -38,7 +38,8 @@ def register_export_parser(subparsers: argparse._SubParsersAction) -> None:
             "symbols (flat symbol index), "
             "dependencies (dependency graph), "
             "delta (diff vs baseline), "
-            "rel (relationships only). "
+            "rel (relationships only), "
+            "attempts (refinement-ledger journal attempts). "
             "Default: storage"
         ),
     )
