@@ -14,25 +14,15 @@ correctly on toggle (spec §9).
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from batho_plugin.packs import RulePackPlugin, build_rule_pack_plugins
+
 # stdlib logging — external/__init__ is SDK surface: no batho.* imports.
 _LOGGER = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True, slots=True)
-class RulePackPlugin:
-    """Adapter exposing a YAML rule plugin to PluginHost.register_rule()."""
-
-    plugin_id: str
-    version: str
-    rule_ids: tuple[str, ...]
-    path: str  # informational — source file
-    plugin_class: str = "standard"
 
 
 def _external_root() -> Path:
@@ -113,28 +103,7 @@ def discover_external_rule_files(select: tuple[str, ...] | list[str] | None = No
 
 def get_plugins() -> list[RulePackPlugin]:
     """Rule-pack adapters for every external YAML — fingerprint-visible."""
-    plugins: list[RulePackPlugin] = []
-    for path in discover_external_rule_files():
-        try:
-            doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        except Exception as exc:
-            _LOGGER.warning("external_plugin_skip_unreadable path=%s error=%s", str(path), str(exc))
-            continue
-        rule_ids = tuple(
-            str(r.get("rule_id") or r.get("name") or "")
-            for r in doc.get("rules", [])
-            if isinstance(r, dict)
-        )
-        plugins.append(
-            RulePackPlugin(
-                plugin_id=str(doc.get("plugin_id") or path.stem),
-                version=str(doc.get("version") or "0.0.0"),
-                rule_ids=tuple(r for r in rule_ids if r),
-                path=path.name,
-                plugin_class=str(doc.get("class") or "standard"),
-            )
-        )
-    return plugins
+    return build_rule_pack_plugins(discover_external_rule_files())
 
 
 __all__ = ["RulePackPlugin", "discover_external_rule_files", "get_plugins"]

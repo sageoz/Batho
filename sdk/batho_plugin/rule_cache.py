@@ -2,6 +2,10 @@
 
 Atomic local Green Cache read/write, source hashing, and the stable
 rules-config fingerprint used to key AST cache variants.
+
+``rules_cache.bin`` stores canonical compact UTF-8 JSON (a dict keyed by
+``_CACHE_SCHEMA_VERSION``); it is written atomically via
+``batho.utils.file_io.write_atomically``.
 """
 
 from __future__ import annotations
@@ -31,7 +35,8 @@ def _hash_bytes(value: bytes) -> str:
 def _hash_file(path: Path) -> str:
     try:
         return _hash_bytes(path.read_bytes())
-    except OSError:
+    except OSError as exc:
+        _LOGGER.debug("rules_source_hash_missing", path=str(path), error=str(exc))
         return "__missing__"
 
 
@@ -40,7 +45,12 @@ def _rules_cache_path(root_path: Path) -> Path:
     try:
         cfg = get_config_with_root(root_path)
         cache_dir = cfg.get("paths", {}).get("cache_dir")
-    except Exception:
+    except Exception as exc:
+        _LOGGER.debug(
+            "rules_cache_dir_fallback",
+            root_path=str(root_path),
+            error=str(exc),
+        )
         cache_dir = ".batho/cache"
     cache_path = root_path / cache_dir
     cache_path.mkdir(parents=True, exist_ok=True)

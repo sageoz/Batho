@@ -29,7 +29,6 @@ from batho_plugin.rule_models import (
     _SCHEMA_VERSION,
 )
 
-_PLUGIN_SCHEMA_CACHE: dict[str, dict[str, Any]] = {}
 _PLUGIN_VALIDATORS: dict[str, Any] = {}
 _PLUGIN_VALIDATOR_LOCK: threading.Lock = threading.Lock()
 
@@ -117,20 +116,9 @@ def _get_plugin_validator(schema_version: str = _SCHEMA_VERSION) -> Any:
                 f"Invalid plugin schema JSON at {schema_file}: {exc}"
             ) from exc
 
-        _PLUGIN_SCHEMA_CACHE[schema_version] = schema_doc
         validator = Draft202012Validator(schema_doc)
         _PLUGIN_VALIDATORS[schema_version] = validator
         return validator
-
-
-def _detect_plugin_schema_version(raw_data: Any) -> str:
-    """Best-effort schema version detection from a raw plugin YAML payload."""
-
-    if isinstance(raw_data, dict):
-        declared = raw_data.get("schema_version")
-        if isinstance(declared, str) and declared.strip():
-            return declared.strip()
-    return _SCHEMA_VERSION
 
 
 def _json_pointer(path_tokens: list[Any]) -> str:

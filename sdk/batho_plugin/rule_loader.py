@@ -744,6 +744,11 @@ def rules_fingerprint_for_config(
     try:
         loader = facade_callable("load_effective_rules", load_effective_rules)
         _, stats = loader(rules_config, Path(root_path), quiet=True)
-    except Exception:
+    except Exception as exc:
+        _LOGGER.debug(
+            "rules_fingerprint_failed",
+            root_path=str(root_path),
+            error=str(exc),
+        )
         return ""
     return str(stats.get("rules_fingerprint") or "")

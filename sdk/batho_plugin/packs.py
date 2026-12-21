@@ -25,9 +25,11 @@ top-level data. Unknown top-level/data keys are rejected at load (T07 gate).
 
 from __future__ import annotations
 
+import hashlib
 import logging
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 import yaml
 
@@ -43,6 +45,12 @@ _ALLOWED_TOP_KEYS = frozenset({
 })
 _DATA_KEYS = frozenset({"sets", "maps", "per_language"})
 _VALID_CLASSES = frozenset({"core", "standard", "experimental"})
+_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+_UNSET = object()
+
+
+def _load_yaml_document(text: str) -> Any:
+    return yaml.load(text, Loader=_YAML_LOADER)
 
 
 class PackValidationError(ValueError):
@@ -85,9 +93,10 @@ def _compile_data_section(raw: Any, where: str) -> PluginData:
 class YamlDataPlugin:
     """A YAML-defined :class:`DataPlugin` (core-pack data file)."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, raw: Any = _UNSET) -> None:
         self.path = path
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if raw is _UNSET:
+            raw = _load_yaml_document(path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             raise PackValidationError(f"{path}: top level must be a mapping")
         unknown = set(raw) - _ALLOWED_TOP_KEYS
@@ -139,20 +148,8 @@ class YamlDataPlugin:
         return cls(Path(path))
 
 
-def _is_rule_plugin_file(path: Path) -> bool:
-    """True when the YAML is an executable rule plugin, not a fixture/data pack.
-
-    Rule plugins and data packs share the core directory tree (spec §16.3).
-    A file counts as a rule plugin only when it parses to a mapping declaring
-    ``schema_version: bsg-plugin.v*`` and carries a non-empty ``rules`` list of
-    mappings. Fixture documents (``given``/``expect``) and ruleless stubs never
-    enter runtime discovery.
-    """
-    try:
-        doc = yaml.safe_load(path.read_text(encoding="utf-8", errors="ignore"))
-    except (OSError, yaml.YAMLError) as exc:
-        _LOGGER.debug("rule_plugin_probe_read_failed path=%s error=%s", str(path), str(exc))
-        return False
+def _is_rule_plugin_doc(doc: Any) -> bool:
+    """True when a parsed YAML document is an executable rule plugin."""
     if not isinstance(doc, dict):
         return False
     schema_version = doc.get("schema_version")
@@ -166,6 +163,23 @@ def _is_rule_plugin_file(path: Path) -> bool:
     )
 
 
+def _is_rule_plugin_file(path: Path) -> bool:
+    """True when the YAML is an executable rule plugin, not a fixture/data pack.
+
+    Rule plugins and data packs share the core directory tree (spec §16.3).
+    A file counts as a rule plugin only when it parses to a mapping declaring
+    ``schema_version: bsg-plugin.v*`` and carries a non-empty ``rules`` list of
+    mappings. Fixture documents (``given``/``expect``) and ruleless stubs never
+    enter runtime discovery.
+    """
+    try:
+        doc = _load_yaml_document(path.read_text(encoding="utf-8", errors="ignore"))
+    except (OSError, yaml.YAMLError) as exc:
+        _LOGGER.debug("rule_plugin_probe_read_failed path=%s error=%s", str(path), str(exc))
+        return False
+    return _is_rule_plugin_doc(doc)
+
+
 def load_pack_dir(pack_dir: Path) -> list[DataPlugin]:
     """Load every data-pack ``*.yaml`` under *dir* (sorted, deterministic).
 
@@ -176,8 +190,103 @@ def load_pack_dir(pack_dir: Path) -> list[DataPlugin]:
     """
     if not pack_dir.is_dir():
         return []
-    return [
-        YamlDataPlugin(p)
-        for p in sorted(pack_dir.rglob("*.yaml"))
-        if not _is_rule_plugin_file(p)
-    ]
+    data_plugins: list[DataPlugin] = []
+    for path in sorted(pack_dir.rglob("*.yaml")):
+        try:
+            doc = _load_yaml_document(path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as exc:
+            _LOGGER.debug(
+                "pack_doc_probe_failed path=%s error=%s", str(path), str(exc)
+            )
+            # Preserve the historical failure mode (invalid data pack raises).
+            data_plugins.append(YamlDataPlugin(path))
+            continue
+        if _is_rule_plugin_doc(doc):
+            continue
+        data_plugins.append(YamlDataPlugin(path, raw=doc))
+    return data_plugins
+
+
+@dataclass(frozen=True, slots=True)
+class RulePackPlugin:
+    """Adapter exposing a YAML rule plugin to ``PluginHost.register_rule()``."""
+
+    plugin_id: str
+    version: str
+    rule_ids: tuple[str, ...]
+    path: str  # informational — source file
+    plugin_class: str = "standard"
+    source_hash: str = ""
+
+
+def _rule_pack_plugin_from_doc(
+    path: Path, doc: dict[str, Any], raw_bytes: bytes
+) -> RulePackPlugin:
+    raw_rule_ids = tuple(
+        str(rule.get("rule_id") or rule.get("name") or "")
+        for rule in (doc.get("rules") or [])
+        if isinstance(rule, dict)
+    )
+    return RulePackPlugin(
+        plugin_id=str(doc.get("plugin_id") or path.stem),
+        version=str(doc.get("version") or "0.0.0"),
+        rule_ids=tuple(rule_id for rule_id in raw_rule_ids if rule_id),
+        path=path.name,
+        plugin_class=str(doc.get("class") or "standard"),
+        source_hash=hashlib.sha256(raw_bytes).hexdigest(),
+    )
+
+
+def _rule_pack_plugin_from_file(path: Path) -> RulePackPlugin | None:
+    try:
+        raw_bytes = path.read_bytes()
+        doc = _load_yaml_document(raw_bytes.decode("utf-8", errors="ignore")) or {}
+    except Exception as exc:  # noqa: BLE001 — per-file discovery isolation
+        _LOGGER.warning(
+            "rule_pack_plugin_skipped_unreadable path=%s error=%s",
+            str(path),
+            str(exc),
+        )
+        return None
+    if not isinstance(doc, dict):
+        _LOGGER.warning(
+            "rule_pack_plugin_skipped_non_mapping path=%s", str(path)
+        )
+        return None
+    return _rule_pack_plugin_from_doc(path, doc, raw_bytes)
+
+
+def build_rule_pack_plugins(paths: Iterable[Path]) -> list[RulePackPlugin]:
+    """Build rule-pack adapters for *paths* in deterministic order."""
+    plugins: list[RulePackPlugin] = []
+    for path in sorted(set(paths), key=lambda item: item.as_posix()):
+        plugin = _rule_pack_plugin_from_file(path)
+        if plugin is not None:
+            plugins.append(plugin)
+    return plugins
+
+
+def load_rule_pack_plugins(pack_dir: Path) -> list[RulePackPlugin]:
+    """Load every rule-plugin YAML under *pack_dir* as a fingerprint-visible
+    adapter (parallel to :func:`load_pack_dir` for data packs)."""
+    if not pack_dir.is_dir():
+        return []
+    paths: list[Path] = []
+    for ext in ("*.yaml", "*.yml"):
+        paths.extend(pack_dir.rglob(ext))
+    plugins: list[RulePackPlugin] = []
+    for path in sorted(set(paths), key=lambda item: item.as_posix()):
+        try:
+            raw_bytes = path.read_bytes()
+            doc = _load_yaml_document(raw_bytes.decode("utf-8", errors="ignore"))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+            _LOGGER.debug(
+                "rule_pack_plugin_probe_failed path=%s error=%s",
+                str(path),
+                str(exc),
+            )
+            continue
+        if not _is_rule_plugin_doc(doc):
+            continue
+        plugins.append(_rule_pack_plugin_from_doc(path, doc, raw_bytes))
+    return plugins

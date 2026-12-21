@@ -26,7 +26,7 @@ from batho_plugin.hooks import (
     PropertyClassifyHook,
     StampLanguageHook,
 )
-from batho_plugin.packs import load_pack_dir
+from batho_plugin.packs import load_pack_dir, load_rule_pack_plugins
 
 PACK_ID = "batho_plugin.core"
 PACK_VERSION = "0.1.0"
@@ -44,4 +44,5 @@ def get_plugins() -> list[Any]:
         StampLanguageHook(),
     ]
     plugins.extend(load_pack_dir(pack_dir))
+    plugins.extend(load_rule_pack_plugins(pack_dir))
     return plugins

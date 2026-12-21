@@ -9,11 +9,45 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from batho_plugin.rule_regex import _is_safe_regex
+
+
+class _FrozenMapping(Mapping[str, Any]):
+    """Read-only mapping wrapper that stays picklable across worker spawn.
+
+    ``types.MappingProxyType`` is not picklable, and rule definitions are
+    shipped to extraction workers via initargs — a proxy would break spawn
+    pools. This wrapper exposes only the read-only Mapping API.
+    """
+
+    __slots__ = ("_data",)
+
+    def __init__(self, data: Mapping[str, Any] | None = None) -> None:
+        self._data: dict[str, Any] = dict(data or {})
+
+    def __getitem__(self, key: str) -> Any:
+        return self._data[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __repr__(self) -> str:
+        return repr(self._data)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, Mapping):
+            return self._data == dict(other)
+        return NotImplemented
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (self.__class__, (dict(self._data),))
 
 
 _SCHEMA_VERSION = "bsg-plugin.v2"
@@ -126,14 +160,18 @@ class ASTEdgeMatcher:
     target_metadata_equals: tuple[tuple[str, Any], ...] = ()
     min_count: int = 1
 
-    _target_entity_types_set: set[str] = field(init=False, repr=False, compare=False, default_factory=set)
-    _target_usn_tags_any_set: set[str] = field(init=False, repr=False, compare=False, default_factory=set)
+    _target_entity_types_set: frozenset[str] = field(init=False, repr=False, compare=False, default_factory=frozenset)
+    _target_usn_tags_any_set: frozenset[str] = field(init=False, repr=False, compare=False, default_factory=frozenset)
     _target_name_patterns_lower: tuple[str, ...] = field(init=False, repr=False, compare=False, default_factory=tuple)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "_target_entity_types_set", set(self.target_entity_types))
         object.__setattr__(
-            self, "_target_usn_tags_any_set", {str(t).strip().lower() for t in self.target_usn_tags_any}
+            self, "_target_entity_types_set", frozenset(self.target_entity_types)
+        )
+        object.__setattr__(
+            self,
+            "_target_usn_tags_any_set",
+            frozenset(str(t).strip().lower() for t in self.target_usn_tags_any),
         )
         object.__setattr__(self, "_target_name_patterns_lower", tuple(p.lower() for p in self.target_name_patterns))
 
@@ -205,8 +243,8 @@ class RuleMatch:
     byte_range_end: int | None = None
     content_hash_pattern: str | None = None
 
-    _entity_types_set: set[str] = field(init=False, repr=False, compare=False, default_factory=set)
-    _usn_tags_any_set: set[str] = field(init=False, repr=False, compare=False, default_factory=set)
+    _entity_types_set: frozenset[str] = field(init=False, repr=False, compare=False, default_factory=frozenset)
+    _usn_tags_any_set: frozenset[str] = field(init=False, repr=False, compare=False, default_factory=frozenset)
     _name_patterns_lower: tuple[str, ...] = field(init=False, repr=False, compare=False, default_factory=tuple)
     _file_patterns_lower: tuple[str, ...] = field(init=False, repr=False, compare=False, default_factory=tuple)
     # FIX 15: pre-lower content_patterns once at construction time instead of
@@ -216,9 +254,13 @@ class RuleMatch:
     _compiled_hash_pattern: "re.Pattern[str] | None" = field(init=False, repr=False, compare=False, default=None)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "_entity_types_set", set(self.entity_types))
         object.__setattr__(
-            self, "_usn_tags_any_set", {str(t).strip().lower() for t in self.usn_tags_any}
+            self, "_entity_types_set", frozenset(self.entity_types)
+        )
+        object.__setattr__(
+            self,
+            "_usn_tags_any_set",
+            frozenset(str(t).strip().lower() for t in self.usn_tags_any),
         )
         object.__setattr__(self, "_name_patterns_lower", tuple(p.lower() for p in self.name_patterns))
         object.__setattr__(self, "_file_patterns_lower", tuple(p.lower() for p in self.file_patterns))
@@ -241,7 +283,7 @@ class RuleMatch:
 
 @dataclass(frozen=True)
 class RuleActions:
-    metadata: dict[str, Any] = field(default_factory=dict)
+    metadata: Mapping[str, Any] = field(default_factory=dict)
     add_usn_tags: tuple[str, ...] = ()
     derive_scope_tier: bool = False
     derive_service_tag: bool = False
@@ -249,18 +291,40 @@ class RuleActions:
     truncate_docstring: bool = False
     max_docstring_length: int = 150
     # Detection actions
-    detect_language: dict[str, Any] = field(default_factory=dict)
-    detect_framework: dict[str, Any] = field(default_factory=dict)
-    detect_package_manager: dict[str, Any] = field(default_factory=dict)
-    detect_infra: dict[str, Any] = field(default_factory=dict)
-    assign_category: dict[str, Any] = field(default_factory=dict)
+    detect_language: Mapping[str, Any] = field(default_factory=dict)
+    detect_framework: Mapping[str, Any] = field(default_factory=dict)
+    detect_package_manager: Mapping[str, Any] = field(default_factory=dict)
+    detect_infra: Mapping[str, Any] = field(default_factory=dict)
+    assign_category: Mapping[str, Any] = field(default_factory=dict)
     # Conditional action gate: suppresses actions when clause does not match.
     when: WhenClause = field(default_factory=WhenClause)
     # Bidirectional actions (v2)
     verify_coverage: bool = False
     verify_integrity: bool = False
-    add_reconstruction_metadata: dict[str, Any] = field(default_factory=dict)
+    add_reconstruction_metadata: Mapping[str, Any] = field(default_factory=dict)
     flag_for_reconstruction: bool = False
+
+    def __post_init__(self) -> None:
+        for field_name in (
+            "metadata",
+            "detect_language",
+            "detect_framework",
+            "detect_package_manager",
+            "detect_infra",
+            "assign_category",
+            "add_reconstruction_metadata",
+        ):
+            value = getattr(self, field_name)
+            if value is None:
+                frozen: Mapping[str, Any] = _FrozenMapping()
+            elif isinstance(value, Mapping):
+                frozen = _FrozenMapping(value)
+            else:
+                raise ValueError(
+                    f"RuleActions.{field_name} must be a mapping, "
+                    f"got {type(value).__name__}"
+                )
+            object.__setattr__(self, field_name, frozen)
 
 
 @dataclass(frozen=True)

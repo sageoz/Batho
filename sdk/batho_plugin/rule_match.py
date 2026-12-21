@@ -97,12 +97,6 @@ def _pattern_matches_lower(text_lower: str, patterns_lower: tuple[str, ...]) -> 
     return False
 
 
-def _pattern_matches(text: str, patterns: tuple[str, ...]) -> bool:
-    if not patterns:
-        return True
-    return _pattern_matches_lower(text.lower(), tuple(p.lower() for p in patterns))
-
-
 def _matches_content_patterns(
     file_path: str,
     patterns: tuple[str, ...],

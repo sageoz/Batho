@@ -125,7 +125,6 @@ from batho_plugin.rule_match import (
     _matches_regex_patterns,
     _matches_rule,
     _matches_when_clause,
-    _pattern_matches,
     _pattern_matches_lower,
     _target_matches_filters,
     _to_relative_posix,
@@ -161,10 +160,8 @@ from batho_plugin.rule_regex import (
     _split_alternatives,
 )
 from batho_plugin.rule_schema import (
-    _PLUGIN_SCHEMA_CACHE,
     _PLUGIN_VALIDATORS,
     _PLUGIN_VALIDATOR_LOCK,
-    _detect_plugin_schema_version,
     _engine_compression_dir,
     _find_line_hint,
     _get_plugin_validator,

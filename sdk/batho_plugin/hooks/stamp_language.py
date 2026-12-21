@@ -28,6 +28,45 @@ from batho_plugin.context import PluginContext
 # enter its namespace (test_no_engine_import_in_contract_modules enforces).
 _LOGGER = logging.getLogger(__name__)
 
+# Metadata keys that mark a contextual stub entity. Shared engine convention:
+# codegraph writes ``stub_resolution_state`` and the extractor writes
+# ``reference_type`` on stub metadata.
+_STUB_HINT_KEYS = frozenset({"stub_resolution_state", "reference_type"})
+
+
+def _stamp_entities_with_counts(
+    entities: list,
+    language: str | None,
+    ecosystem: str | None = None,
+    on_stamped: Any = None,
+) -> tuple[int, dict[str, int]]:
+    """Stamp metadata in one ``meta.update`` per entity; report key counts."""
+    if language is None:
+        return 0, {}
+    stamped = 0
+    key_counts: dict[str, int] = {}
+    for entity in entities:
+        meta = getattr(entity, "metadata", None)
+        if not isinstance(meta, dict):
+            continue
+        is_stub = any(key in meta for key in _STUB_HINT_KEYS)
+        updates: dict[str, str] = {}
+        if not is_stub:
+            updates["language"] = language
+            if ecosystem is not None:
+                updates["bsg.language"] = ecosystem
+        elif ecosystem is not None:
+            updates["bsg.language"] = ecosystem
+        if not updates:
+            continue
+        meta.update(updates)
+        stamped += 1
+        for key in updates:
+            key_counts[key] = key_counts.get(key, 0) + 1
+        if on_stamped is not None:
+            on_stamped(entity)
+    return stamped, key_counts
+
 
 def stamp_entities(
     entities: list,
@@ -44,33 +83,17 @@ def stamp_entities(
     stamped for the plugin-owned key while the engine-owned ``language`` key
     stays AST-only (engine parity — stubs are never language-stamped).
 
-    Returns the number of entities stamped. Works on pre-construction
-    metadata dicts and on frozen pydantic models whose ``metadata`` is a
-    plain dict (contents mutate; the model binding does not).
+    Returns the number of entities stamped (an entity is counted once even
+    when both keys are written). Works on pre-construction metadata dicts and
+    on frozen pydantic models whose ``metadata`` is a plain dict (contents
+    mutate; the model binding does not).
 
     ``on_stamped`` is an optional per-entity callback (entity → None) used by
     the host-facing hook to record ``bsg.hooks`` provenance marks.
     """
-    if language is None:
-        return 0
-    stamped = 0
-    for entity in entities:
-        meta = getattr(entity, "metadata", None)
-        if not isinstance(meta, dict):
-            continue
-        is_stub = "stub_resolution_state" in meta or "reference_type" in meta
-        if not is_stub:
-            meta["language"] = language
-            stamped += 1
-        elif ecosystem is not None:
-            meta["bsg.language"] = ecosystem
-            stamped += 1
-        else:
-            continue
-        if ecosystem is not None and not is_stub:
-            meta["bsg.language"] = ecosystem
-        if on_stamped is not None:
-            on_stamped(entity)
+    stamped, _ = _stamp_entities_with_counts(
+        entities, language, ecosystem=ecosystem, on_stamped=on_stamped
+    )
     return stamped
 
 
@@ -104,10 +127,16 @@ class StampLanguageHook:
             return None
 
     def on_post_entities(self, ctx: PluginContext) -> StageResult:
-        stamped = stamp_entities(
+        stamped, key_counts = _stamp_entities_with_counts(
             ctx.entities,
             ctx.language,
             ecosystem=self._ecosystem(ctx.language),
             on_stamped=lambda e: ctx.record_hook_mark(self.plugin_id, e),
         )
-        return StageResult(changed=stamped > 0, detail={"stamped": stamped})
+        return StageResult(
+            changed=stamped > 0,
+            detail={
+                "stamped": stamped,
+                "stamped_keys": dict(sorted(key_counts.items())),
+            },
+        )

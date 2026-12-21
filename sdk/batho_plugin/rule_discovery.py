@@ -11,7 +11,8 @@ import heapq
 import warnings
 from collections import defaultdict
 from pathlib import Path
-from typing import Any
+from types import MappingProxyType
+from typing import Any, Mapping
 
 import yaml
 
@@ -22,7 +23,7 @@ from batho_plugin.rule_seam import facade_callable
 _LOGGER = get_logger(__name__, component="bsg_rules")
 
 
-_PLUGIN_ALIASES: dict[str, str] = {
+_PLUGIN_ALIASES: Mapping[str, str] = MappingProxyType({
     "bsg_core": "graph_foundation",
     "bsg_graph_foundation": "graph_foundation",
     "bsg_file_categorization": "classification",
@@ -59,12 +60,12 @@ _PLUGIN_ALIASES: dict[str, str] = {
     "bsg_resource_leak_preventer": "resource_leak_preventer",
     "bsg_schema_migration_enforcer": "schema_migration_enforcer",
     "bsg_silent_failure_catcher": "silent_failure_catcher",
-}
+})
 
 
-_EDGE_ALIASES: dict[str, str] = {
+_EDGE_ALIASES: Mapping[str, str] = MappingProxyType({
     "INHERITS_FROM": "INHERITS",
-}
+})
 
 
 _DEPRECATED_ALIAS_WARNED: set[str] = set()
@@ -72,7 +73,7 @@ _DEPRECATED_ALIAS_WARNED: set[str] = set()
 
 def _alias_or_warn(
     value: str,
-    aliases: dict[str, str],
+    aliases: Mapping[str, str],
     *,
     kind: str,
 ) -> str:
@@ -259,7 +260,10 @@ def _plugin_file_state(path: Path) -> str:
     rather than being silently skipped)."""
     try:
         doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except Exception:
+    except Exception as exc:
+        _LOGGER.debug(
+            "plugin_file_state_unreadable", path=str(path), error=str(exc)
+        )
         return "active"
     if isinstance(doc, dict) and doc.get("state"):
         return str(doc["state"])
@@ -325,7 +329,12 @@ def _agent_plugins_dir_for(root_path: Path) -> Path:
         from batho.modules.agent_layer import plugins_dir as _plugins_dir
 
         return _plugins_dir(root_path).resolve()
-    except Exception:
+    except Exception as exc:
+        _LOGGER.debug(
+            "agent_plugins_dir_fallback",
+            root_path=str(root_path),
+            error=str(exc),
+        )
         return (root_path / ".batho" / "agent" / "plugins").resolve()
 
 
@@ -469,7 +478,12 @@ def _rule_ids_by_plugin_file(paths: list[Path]) -> dict[str, Path]:
     for path in sorted(paths, key=lambda item: item.as_posix()):
         try:
             doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except Exception:
+        except Exception as exc:
+            _LOGGER.debug(
+                "plugin_rule_id_scan_unreadable",
+                path=str(path),
+                error=str(exc),
+            )
             continue
         if not isinstance(doc, dict):
             continue

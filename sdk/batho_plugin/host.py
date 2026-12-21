@@ -25,8 +25,10 @@ from __future__ import annotations
 
 import importlib
 import logging
+import os
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping
 
@@ -44,6 +46,34 @@ class PluginLoadError(RuntimeError):
     """Raised when the plugin set cannot be loaded or validated."""
 
 
+def _normalize_requires(plugin_id: str, requires: Any) -> tuple[str, ...]:
+    """Validate and normalize a dependency declaration tuple."""
+    if requires is None:
+        return ()
+    if isinstance(requires, str):
+        requires = (requires,)
+    try:
+        entries = list(requires)
+    except TypeError as exc:
+        raise PluginLoadError(
+            f"plugin {plugin_id!r}.requires must be a sequence of strings"
+        ) from exc
+    normalized: list[str] = []
+    for dep in entries:
+        if not isinstance(dep, str) or not dep.strip():
+            raise PluginLoadError(
+                f"plugin {plugin_id!r}.requires entries must be non-empty strings"
+            )
+        normalized.append(dep.strip())
+    return tuple(normalized)
+
+
+def _plugin_requires(plugin: Any) -> tuple[str, ...]:
+    """Normalized ``requires`` tuple from a plugin object."""
+    plugin_id = str(getattr(plugin, "plugin_id", "<unknown>"))
+    return _normalize_requires(plugin_id, getattr(plugin, "requires", ()) or ())
+
+
 @dataclass(frozen=True, slots=True)
 class DataRegistration:
     """A compiled data plugin registration."""
@@ -52,6 +82,7 @@ class DataRegistration:
     version: str
     data: PluginData
     plugin_class: str = "standard"
+    requires: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +92,7 @@ class HookRegistration:
     plugin: HookPlugin
     priority: int
     plugin_class: str = "standard"
+    requires: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +103,8 @@ class RuleRegistration:
     version: str
     rule_ids: tuple[str, ...]
     plugin_class: str = "standard"
+    requires: tuple[str, ...] = ()
+    source_hash: str = ""
 
 
 class PluginHost:
@@ -80,6 +114,8 @@ class PluginHost:
         self._data: dict[str, DataRegistration] = {}
         self._hooks: dict[str, HookRegistration] = {}
         self._rules: dict[str, RuleRegistration] = {}
+        self._loaded_packs: set[str] = set()
+        self._plugin_ids_cache: tuple[str, ...] | None = None
         self.telemetry = PluginTelemetry()
         # C4 compile-once caches: merged get_set/get_map results are stable
         # for a fixed registration set, so they are computed once per
@@ -113,8 +149,10 @@ class PluginHost:
                 getattr(plugin, "pack_class", None)
                 or getattr(plugin, "plugin_class", "standard")
             ),
+            requires=_plugin_requires(plugin),
         )
         # New data changes every merged get_set/get_map result.
+        self._plugin_ids_cache = None
         self._set_cache.clear()
         self._map_cache.clear()
 
@@ -139,7 +177,9 @@ class PluginHost:
             plugin=plugin,
             priority=int(priority),
             plugin_class=str(getattr(plugin, "plugin_class", "standard")),
+            requires=_plugin_requires(plugin),
         )
+        self._plugin_ids_cache = None
         # Recompute the canonical dispatch order (priority desc, id asc) at
         # the only point the registry changes — dispatch() never sorts.
         self._ordered_hooks = tuple(
@@ -161,26 +201,66 @@ class PluginHost:
         version: str,
         rule_ids: tuple[str, ...],
         plugin_class: str = "standard",
+        *,
+        requires: tuple[str, ...] = (),
+        source_hash: str = "",
     ) -> None:
-        """Register a YAML rule pack by plugin_id and its rule ids."""
-        if not plugin_id or not isinstance(plugin_id, str):
-            raise PluginLoadError("rule plugin_id must be a non-empty string")
+        """Register a YAML rule pack by plugin_id and its rule ids.
+
+        Applies the same boundary validation as data/hook registration:
+        non-empty string plugin_id and version, a string sequence for
+        ``rule_ids`` (empty entries filtered), and string requires entries.
+        """
+        self._validate_identity(plugin_id, version, plugin_repr=repr(plugin_id))
         if plugin_id in self._rules:
             raise PluginLoadError(f"duplicate plugin_id: {plugin_id!r}")
+        normalized_rule_ids = self._normalize_rule_ids(plugin_id, rule_ids)
+        if not isinstance(source_hash, str):
+            raise PluginLoadError(
+                f"rule plugin {plugin_id!r}.source_hash must be a string"
+            )
         self._rules[plugin_id] = RuleRegistration(
             plugin_id=plugin_id,
             version=version,
-            rule_ids=tuple(rule_ids),
+            rule_ids=normalized_rule_ids,
             plugin_class=str(plugin_class or "standard"),
+            requires=_normalize_requires(plugin_id, requires),
+            source_hash=source_hash,
         )
+        self._plugin_ids_cache = None
 
-    def _check_identity(self, plugin: Any) -> None:
+    @staticmethod
+    def _validate_identity(plugin_id: Any, version: Any, *, plugin_repr: str) -> None:
+        if not isinstance(plugin_id, str) or not plugin_id.strip():
+            raise PluginLoadError(f"plugin {plugin_repr} needs a string plugin_id")
+        if not isinstance(version, str) or not version.strip():
+            raise PluginLoadError(f"plugin {plugin_id!r} needs a string version")
+
+    @staticmethod
+    def _normalize_rule_ids(plugin_id: str, rule_ids: Any) -> tuple[str, ...]:
+        if isinstance(rule_ids, (str, bytes)) or not isinstance(
+            rule_ids, (tuple, list)
+        ):
+            raise PluginLoadError(
+                f"rule plugin {plugin_id!r}.rule_ids must be a tuple or list of strings"
+            )
+        normalized: list[str] = []
+        for raw_rule_id in rule_ids:
+            if not isinstance(raw_rule_id, str):
+                raise PluginLoadError(
+                    f"rule plugin {plugin_id!r}.rule_ids entries must be strings, "
+                    f"got {type(raw_rule_id).__name__}"
+                )
+            rule_id = raw_rule_id.strip()
+            if rule_id:
+                normalized.append(rule_id)
+        return tuple(normalized)
+
+    @classmethod
+    def _check_identity(cls, plugin: Any) -> None:
         pid = getattr(plugin, "plugin_id", None)
         ver = getattr(plugin, "version", None)
-        if not pid or not isinstance(pid, str):
-            raise PluginLoadError(f"plugin {plugin!r} needs a string plugin_id")
-        if not ver or not isinstance(ver, str):
-            raise PluginLoadError(f"plugin {pid!r} needs a string version")
+        cls._validate_identity(pid, ver, plugin_repr=repr(plugin))
 
     # -- load (discovery + validation + cycle detection) -------------------
 
@@ -273,17 +353,17 @@ class PluginHost:
         except Exception as exc:  # noqa: BLE001 — load isolation
             return [f"{module_name}: get_plugins() raised ({exc})"]
 
-        if select:
-            allowed = set(select)
-            plugins = [
-                p
-                for p in plugins
-                if getattr(p, "plugin_id", None) in allowed
-                or getattr(p, "path", "").rsplit(".", 1)[0] in allowed
-            ]
+        # The pack module loaded successfully; dependency validation treats
+        # its module name as a satisfied pack-level requires target.
+        self._loaded_packs.add(module_name)
+        allowed = set(select) if select else None
 
         for plugin in plugins:
             try:
+                if allowed is not None and not self._plugin_matches_select(
+                    plugin, allowed
+                ):
+                    continue
                 rule_ids = getattr(plugin, "rule_ids", None)
                 if isinstance(getattr(plugin, "stages", None), tuple):
                     self.register_hook(plugin)
@@ -291,10 +371,12 @@ class PluginHost:
                     self.register_rule(
                         plugin.plugin_id,
                         plugin.version,
-                        tuple(rule_ids),
+                        rule_ids,
                         plugin_class=str(
                             getattr(plugin, "plugin_class", "standard")
                         ),
+                        requires=_plugin_requires(plugin),
+                        source_hash=str(getattr(plugin, "source_hash", "") or ""),
                     )
                 elif hasattr(plugin, "compile"):
                     self.register_data(plugin)
@@ -304,10 +386,64 @@ class PluginHost:
                     )
             except PluginLoadError as exc:
                 errors.append(f"{module_name}: {exc}")
+            except Exception as exc:  # noqa: BLE001 — per-plugin load isolation
+                errors.append(
+                    f"{module_name}: invalid plugin metadata "
+                    f"({type(exc).__name__}: {exc})"
+                )
         return errors
 
+    @staticmethod
+    def _plugin_matches_select(plugin: Any, allowed: set[str]) -> bool:
+        """Select-allowlist test tolerant of duck-typed plugin attributes.
+
+        Invalid ``path`` attribute types fail closed with a typed
+        :class:`PluginLoadError` (caught per plugin by ``_load_pack``), never
+        an unhandled ``AttributeError`` that aborts host construction.
+        """
+        try:
+            plugin_id = getattr(plugin, "plugin_id", None)
+        except Exception as exc:  # noqa: BLE001 — duck-typed adapter boundary
+            raise PluginLoadError(
+                f"invalid plugin identity ({type(exc).__name__}: {exc})"
+            ) from exc
+        if isinstance(plugin_id, str) and plugin_id in allowed:
+            return True
+        try:
+            raw_path = getattr(plugin, "path", "")
+        except Exception as exc:  # noqa: BLE001 — duck-typed adapter boundary
+            raise PluginLoadError(
+                f"invalid plugin path ({type(exc).__name__}: {exc})"
+            ) from exc
+        if raw_path is None or raw_path == "":
+            return False
+        if isinstance(raw_path, os.PathLike):
+            try:
+                raw_fs_path = os.fspath(raw_path)
+            except Exception as exc:  # noqa: BLE001 — PathLike contract
+                raise PluginLoadError(
+                    f"invalid plugin path ({type(exc).__name__}: {exc})"
+                ) from exc
+            if not isinstance(raw_fs_path, str):
+                raise PluginLoadError(
+                    "plugin path must resolve to a string filesystem path, "
+                    f"got {type(raw_fs_path).__name__}"
+                )
+            return Path(raw_fs_path).stem in allowed
+        if not isinstance(raw_path, str):
+            raise PluginLoadError(
+                f"plugin path must be str or PathLike, got {type(raw_path).__name__}"
+            )
+        return raw_path.rsplit(".", 1)[0] in allowed
+
     def _validate_dependency_cycles(self) -> None:
-        """DFS cycle detection over optional ``requires`` declarations."""
+        """Validate ``requires`` declarations: pack deps, warnings, cycles.
+
+        A ``requires`` entry is satisfied when it names a registered plugin
+        id or a loaded pack module (e.g. ``batho_plugin.core``). Unresolved
+        entries log ``plugin_requires_unresolved``; plugin→plugin dependency
+        cycles raise :class:`PluginLoadError`.
+        """
         graph: dict[str, tuple[str, ...]] = {}
         for pid in self.plugin_ids:
             reg = (
@@ -315,11 +451,17 @@ class PluginHost:
                 or self._hooks.get(pid)  # type: ignore[assignment]
                 or self._rules.get(pid)  # type: ignore[assignment]
             )
-            plugin = getattr(reg, "plugin", None) or (
-                reg if isinstance(reg, RuleRegistration) else None
-            )
-            requires = getattr(plugin, "requires", ()) or ()
-            graph[pid] = tuple(str(r) for r in requires)
+            graph[pid] = tuple(getattr(reg, "requires", ()) or ())
+
+        for pid in sorted(graph):
+            for dep in graph[pid]:
+                if dep in graph or dep in self._loaded_packs:
+                    continue
+                _LOGGER.warning(
+                    "plugin_requires_unresolved plugin_id=%s requires=%s",
+                    pid,
+                    dep,
+                )
 
         state: dict[str, int] = {}  # 0=unvisited, 1=in-stack, 2=done
 
@@ -337,7 +479,7 @@ class PluginHost:
 
         for pid in sorted(graph):
             if state.get(pid, 0) == 0:
-                visit(pid, [pid])
+                visit(pid, [])
 
     # -- data lookups (O(1), engine hot paths) -----------------------------
 
@@ -472,9 +614,11 @@ class PluginHost:
     @property
     def plugin_ids(self) -> tuple[str, ...]:
         """All registered plugin ids (data + hooks + rules), sorted."""
-        return tuple(
-            sorted({*self._data.keys(), *self._hooks.keys(), *self._rules.keys()})
-        )
+        if self._plugin_ids_cache is None:
+            self._plugin_ids_cache = tuple(
+                sorted({*self._data.keys(), *self._hooks.keys(), *self._rules.keys()})
+            )
+        return self._plugin_ids_cache
 
 
 def load_host(

@@ -25,7 +25,7 @@ _RE_CAMEL_BOUNDARY = re.compile(r"([a-z0-9])([A-Z])")
 _RE_NON_ALNUM = re.compile(r"[^a-zA-Z0-9]+")
 
 
-_API_HINT_TOKENS = {
+_API_HINT_TOKENS = frozenset({
     "api",
     "route",
     "routes",
@@ -38,10 +38,10 @@ _API_HINT_TOKENS = {
     "request",
     "response",
     "graphql",
-}
+})
 
 
-_AUTH_HINT_TOKENS = {
+_AUTH_HINT_TOKENS = frozenset({
     "auth",
     "oauth",
     "jwt",
@@ -53,10 +53,10 @@ _AUTH_HINT_TOKENS = {
     "authentication",
     "middleware",
     "security",
-}
+})
 
 
-_ORM_HINT_TOKENS = {
+_ORM_HINT_TOKENS = frozenset({
     "orm",
     "model",
     "models",
@@ -66,10 +66,10 @@ _ORM_HINT_TOKENS = {
     "table",
     "column",
     "migration",
-}
+})
 
 
-_DB_HINT_TOKENS = {
+_DB_HINT_TOKENS = frozenset({
     "db",
     "database",
     "query",
@@ -85,10 +85,10 @@ _DB_HINT_TOKENS = {
     "fetch",
     "execute",
     "cursor",
-}
+})
 
 
-_ENV_HINT_TOKENS = {
+_ENV_HINT_TOKENS = frozenset({
     "env",
     "environment",
     "config",
@@ -100,10 +100,10 @@ _ENV_HINT_TOKENS = {
     "api",
     "key",
     "variable",
-}
+})
 
 
-_INFRA_PATH_HINT_TOKENS = {
+_INFRA_PATH_HINT_TOKENS = frozenset({
     "infra",
     "infrastructure",
     "terraform",
@@ -115,13 +115,13 @@ _INFRA_PATH_HINT_TOKENS = {
     "manifests",
     "docker",
     "iac",
-}
+})
 
 
-_INFRA_FILE_SUFFIXES = {".tf", ".tfvars", ".hcl"}
+_INFRA_FILE_SUFFIXES = frozenset({".tf", ".tfvars", ".hcl"})
 
 
-_LOOP_HINT_TOKENS = {
+_LOOP_HINT_TOKENS = frozenset({
     "loop",
     "iterate",
     "iterator",
@@ -129,10 +129,10 @@ _LOOP_HINT_TOKENS = {
     "foreach",
     "for",
     "while",
-}
+})
 
 
-_RESOURCE_HINT_TOKENS = {
+_RESOURCE_HINT_TOKENS = frozenset({
     "open",
     "connect",
     "connection",
@@ -144,10 +144,10 @@ _RESOURCE_HINT_TOKENS = {
     "acquire",
     "allocate",
     "create",
-}
+})
 
 
-_CLEANUP_HINT_TOKENS = {
+_CLEANUP_HINT_TOKENS = frozenset({
     "close",
     "disconnect",
     "release",
@@ -156,10 +156,10 @@ _CLEANUP_HINT_TOKENS = {
     "teardown",
     "shutdown",
     "stop",
-}
+})
 
 
-_EXCEPTION_HINT_TOKENS = {
+_EXCEPTION_HINT_TOKENS = frozenset({
     "except",
     "catch",
     "handler",
@@ -168,10 +168,10 @@ _EXCEPTION_HINT_TOKENS = {
     "fallback",
     "ignore",
     "noop",
-}
+})
 
 
-_KEY_TOKEN_STOPWORDS = {
+_KEY_TOKEN_STOPWORDS = frozenset({
     "env",
     "environment",
     "config",
@@ -185,10 +185,10 @@ _KEY_TOKEN_STOPWORDS = {
     "secret",
     "token",
     "value",
-}
+})
 
 
-_REFERENCED_IN_GENERIC_TOKENS = {
+_REFERENCED_IN_GENERIC_TOKENS = frozenset({
     "app",
     "service",
     "name",
@@ -204,7 +204,7 @@ _REFERENCED_IN_GENERIC_TOKENS = {
     "host",
     "port",
     "path",
-}
+})
 
 
 def _tokenize_identifier(value: str) -> set[str]:
@@ -225,7 +225,7 @@ def _path_token_set(rel_file_path: str) -> set[str]:
     return tokens
 
 
-def _path_has_hint_tokens(rel_file_path: str, hints: set[str]) -> bool:
+def _path_has_hint_tokens(rel_file_path: str, hints: set[str] | frozenset[str]) -> bool:
     return bool(_path_token_set(rel_file_path).intersection(hints))
 
 

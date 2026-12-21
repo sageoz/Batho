@@ -11,7 +11,7 @@ from pathlib import Path
 
 from batho_plugin import load_host
 from batho_plugin.fingerprint import fingerprint_from_host
-from batho_plugin.hooks import PruneStubHook
+from batho_plugin.hooks import should_prune
 from batho_plugin.packs import PackValidationError, YamlDataPlugin
 
 # Engine constants — parity comparison only (never imported by the SDK).
@@ -213,14 +213,16 @@ def test_pack_schema_validation(tmp_path) -> None:
 
 
 def test_core_pack_registered_in_host() -> None:
-    """load_host() registers 5 hooks + 10 data packs = 15 plugin ids."""
+    """load_host() registers 5 hooks + 10 data packs + 25 core rule packs."""
     host = load_host()
     ids = host.plugin_ids
     for hook_id in HOOK_IDS:
         assert hook_id in ids, f"missing hook {hook_id}"
     for data_id in DATA_IDS:
         assert data_id in ids, f"missing data plugin {data_id}"
-    assert len(ids) == 15
+    assert len(ids) == 40  # 5 hooks + 10 data + 25 rule packs (ARCH-SDK-015)
+    assert len(host.rule_registrations()) == 25
+    assert "bsg_graph_foundation" in ids
     for reg in host.hook_registrations():
         assert "batho_plugin.core" in getattr(reg.plugin, "requires", ())
 
@@ -234,17 +236,22 @@ def test_policies_fingerprinted() -> None:
 
 
 def test_prune_hook_uses_pack_builtins() -> None:
-    """End-to-end: the prune hook's builtins now flow from the YAML packs."""
-    hook = PruneStubHook()
+    """End-to-end: the prune decision consumes builtins from the YAML packs."""
     host = load_host()
+    builtins = host.get_set("builtins", language="python")
+    noise = host.get_set("noise_symbols", language="python")
     # 'print' is a python builtin (pack data) → pruned on USES.
-    assert hook.decide(
-        "print", "USES", "python", "batho/a.py", host=host
+    assert should_prune(
+        "print", "USES", "python", "batho/a.py", True, None,
+        builtins=builtins, noise_symbols=noise,
     ).reason == "builtin"
     # 'unwrap' is NOT a python builtin and not imported → the extractor's
     # rule 6 prunes it (engine parity); the graph-builder's prunable_methods
     # policy applies later at resolution time (T18).
-    decision = hook.decide("unwrap", "USES", "python", "batho/a.py", host=host)
+    decision = should_prune(
+        "unwrap", "USES", "python", "batho/a.py", True, None,
+        builtins=builtins, noise_symbols=noise,
+    )
     assert decision.prune is True
     assert decision.reason == "unimported_simple_name"
 

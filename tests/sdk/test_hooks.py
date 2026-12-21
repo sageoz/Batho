@@ -79,7 +79,7 @@ def test_prune_parity_against_engine() -> None:
 
 
 def test_prune_uses_host_pack_data() -> None:
-    """decide() pulls builtins/noise from the host's language packs."""
+    """should_prune() consumes builtins/noise fetched from the host packs."""
 
     class _LangPack:
         plugin_id = "lang"
@@ -95,12 +95,26 @@ def test_prune_uses_host_pack_data() -> None:
 
     host = PluginHost()
     host.register_data(_LangPack())
-    hook = PruneStubHook()
+    py_builtins = host.get_set("builtins", language="python")
+    js_builtins = host.get_set("builtins", language="javascript")
+    py_noise = host.get_set("noise_symbols", language="python")
 
-    assert hook.decide("print", "USES", "python", "batho/a.py", host=host).prune is True
-    assert hook.decide("len", "USES", "javascript", "batho/a.py", host=host).prune is True
-    assert hook.decide("custom", "USES", "python", "batho/a.py", host=host).prune is True
-    assert hook.decide("custom", "CALLS", "python", "batho/a.py", host=host).prune is False
+    assert should_prune(
+        "print", "USES", "python", "batho/a.py", True, None,
+        builtins=py_builtins, noise_symbols=py_noise,
+    ).prune is True
+    assert should_prune(
+        "len", "USES", "javascript", "batho/a.py", True, None,
+        builtins=js_builtins, noise_symbols=host.get_set("noise_symbols", language="javascript"),
+    ).prune is True
+    assert should_prune(
+        "custom", "USES", "python", "batho/a.py", True, None,
+        builtins=py_builtins, noise_symbols=py_noise,
+    ).prune is True
+    assert should_prune(
+        "custom", "CALLS", "python", "batho/a.py", True, None,
+        builtins=py_builtins, noise_symbols=py_noise,
+    ).prune is False
 
 
 # ---------------------------------------------------------------------------

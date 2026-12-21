@@ -229,6 +229,7 @@ def test_load_host_returns_loaded_host() -> None:
     the empty fallback host."""
     host = load_host()
     assert isinstance(host, PluginHost)
-    assert len(host.plugin_ids) == 15  # 5 hooks + 10 core-pack data plugins
+    # 5 hooks + 10 core-pack data plugins + 25 core-pack rule plugins
+    assert len(host.plugin_ids) == 40
     empty = load_host(no_plugins=True)
     assert empty.plugin_ids == ()
