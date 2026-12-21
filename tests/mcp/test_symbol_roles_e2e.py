@@ -281,7 +281,7 @@ def test_search_entities_symbol_roles_e2e(built_artifact: Path, tmp_path: Path):
 
         results = structured.get("results", [])
         if results:
-            returned_ids = {r.get("entity_id") for r in results}
+            returned_ids = {r.get("id", r.get("entity_id")) for r in results}
             # Every returned entity should be in the expected set
             assert returned_ids.issubset(expected_ids), (
                 f"search_entities returned entities not in Import-role edge set: "
