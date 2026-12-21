@@ -8,13 +8,157 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Literal
+from typing import Literal
 
-import structlog
-
+from batho.utils.logging import get_logger
 from batho.utils.path_sanitizer import PathSecurityError, safe_join
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__, component="dependency")
+
+_VERSION_PREFIX_PATTERN = re.compile(r"[\d.]+")
+_PYTHON_PACKAGE_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_.-]+$")
+_NPM_EXPORT_DECL_PATTERN = re.compile(
+    r"export\s+(?:default\s+)?(?:const|let|var|function|class|interface|type|enum)\s+(\w+)"
+)
+_NPM_EXPORT_LIST_PATTERN = re.compile(r"export\s*\{([^}]+)\}")
+_NPM_SYMBOL_NAME_PATTERN = re.compile(r"^[a-zA-Z_$][\w$]*$")
+_RUST_PUB_ITEM_PATTERN = re.compile(
+    r"pub\s+(?:async\s+)?(?:fn|struct|enum|trait|mod|use|const|static|type)\s+(\w+)"
+)
+_GO_EXPORTED_PATTERN = re.compile(
+    r"^(?:func|type|var|const)\s+([A-Z]\w*)", re.MULTILINE
+)
+_RUBY_MODULE_PATTERN = re.compile(r"^\s*module\s+([A-Z]\w*)", re.MULTILINE)
+_RUBY_CLASS_PATTERN = re.compile(r"^\s*class\s+([A-Z]\w*)", re.MULTILINE)
+_RUBY_DEF_PATTERN = re.compile(
+    r"^\s*def\s+(?:self\.)?([a-zA-Z_]\w*[?!=]?)", re.MULTILINE
+)
+_RUBY_PATTERNS = (
+    _RUBY_MODULE_PATTERN,
+    _RUBY_CLASS_PATTERN,
+    _RUBY_DEF_PATTERN,
+)
+_PHP_DECL_PATTERN = re.compile(
+    r"^\s*(?:abstract\s+|final\s+)?(?:class|interface|trait|enum)\s+([A-Za-z_]\w*)",
+    re.MULTILINE,
+)
+_PHP_FUNCTION_PATTERN = re.compile(r"^\s*function\s+([A-Za-z_]\w*)\s*\(", re.MULTILINE)
+_PHP_NAMESPACE_PATTERN = re.compile(r"^\s*namespace\s+([\w\\]+)\s*;", re.MULTILINE)
+_NUGET_MEMBER_PATTERN = re.compile(r'<member\s+name="T:([\w.]+)"')
+_NUGET_DEPENDENCY_PATTERN = re.compile(r'<dependency\s+id="([\w.\-]+)"')
+_DART_PATTERNS = (
+    re.compile(r"^\s*(?:abstract\s+)?class\s+(\w+)", re.MULTILINE),
+    re.compile(r"^\s*mixin\s+(\w+)", re.MULTILINE),
+    re.compile(r"^\s*extension\s+(\w+)", re.MULTILINE),
+    re.compile(r"^\s*enum\s+(\w+)", re.MULTILINE),
+    re.compile(r"^\s*typedef\s+(\w+)", re.MULTILINE),
+    re.compile(
+        r"^(?!(?:return|if|for|while|switch|catch|throw|assert|await|yield|new)\b)[A-Za-z_][\w<>?,.\s\[\]]*?\s+([a-z_]\w*)\s*[({<]",
+        re.MULTILINE,
+    ),
+)
+_DART_KEYWORDS = frozenset(
+    {
+        "if",
+        "for",
+        "while",
+        "switch",
+        "return",
+        "catch",
+        "assert",
+        "await",
+        "yield",
+        "new",
+        "throw",
+        "print",
+        "else",
+        "do",
+    }
+)
+_JULIA_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_]\w*$")
+_JULIA_EXPORT_PATTERN = re.compile(r"^\s*export\s+([^\n]+)", re.MULTILINE)
+_JULIA_STRUCT_PATTERN = re.compile(r"^\s*(?:mutable\s+)?struct\s+(\w+)", re.MULTILINE)
+_JULIA_FUNCTION_PATTERN = re.compile(r"^\s*function\s+(\w+)", re.MULTILINE)
+_JULIA_ABSTRACT_TYPE_PATTERN = re.compile(r"^\s*abstract\s+type\s+(\w+)", re.MULTILINE)
+_JULIA_MODULE_PATTERN = re.compile(r"^\s*module\s+(\w+)", re.MULTILINE)
+_R_EXPORT_PATTERN = re.compile(r"^\s*export\(([^)]*)\)", re.MULTILINE)
+_R_EXPORT_KEYWORD_PATTERNS = {
+    "exportClasses": re.compile(r"^\s*exportClasses\(([^)]*)\)", re.MULTILINE),
+    "exportMethods": re.compile(r"^\s*exportMethods\(([^)]*)\)", re.MULTILINE),
+    "S3method": re.compile(r"^\s*S3method\(([^)]*)\)", re.MULTILINE),
+}
+_R_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_.][\w.]*$")
+_R_WORD_PATTERN = re.compile(r"^\w+$")
+_R_EXPORT_PATTERN_PRESENT = re.compile(r"^\s*exportPattern\(", re.MULTILINE)
+_R_FUNCTION_DEF_PATTERN = re.compile(
+    r"^([A-Za-z_.][\w.]*)\s*<-\s*function", re.MULTILINE
+)
+_CABAL_EXPOSED_PATTERN = re.compile(r"^\s*(exposed-modules|reexported-modules):\s*(.*)")
+_SWIFT_PUBLIC_PATTERNS = (
+    re.compile(
+        r"^\s*(?:@\w+\s+)*(?:public|open)\s+(?:final\s+|static\s+)*class\s+(\w+)",
+        re.MULTILINE,
+    ),
+    re.compile(
+        r"^\s*(?:@\w+\s+)*public\s+(?:final\s+|static\s+)*struct\s+(\w+)",
+        re.MULTILINE,
+    ),
+    re.compile(r"^\s*public\s+enum\s+(\w+)", re.MULTILINE),
+    re.compile(r"^\s*public\s+protocol\s+(\w+)", re.MULTILINE),
+    re.compile(r"^\s*public\s+typealias\s+(\w+)", re.MULTILINE),
+    re.compile(r"^\s*public\s+func\s+(\w+)", re.MULTILINE),
+    re.compile(r"^\s*public\s+var\s+(\w+)", re.MULTILINE),
+    re.compile(r"^\s*public\s+extension\s+(\w+)", re.MULTILINE),
+)
+_ZIG_PUB_PATTERNS = (
+    re.compile(r"^\s*pub\s+fn\s+(\w+)", re.MULTILINE),
+    re.compile(r"^\s*pub\s+const\s+(\w+)", re.MULTILINE),
+    re.compile(r"^\s*pub\s+var\s+(\w+)", re.MULTILINE),
+)
+_ZIG_ZON_NAME_PREFIX_PATTERN = re.compile(r"\.name\s*=\s*[.\"]*")
+_WORD_CHARACTER_PATTERN = re.compile(r"\w")
+_ERLANG_MODULE_PATTERN = re.compile(r"^\s*-module\(\s*(\w+)\s*\)\s*\.", re.MULTILINE)
+_ERLANG_EXPORT_PATTERN = re.compile(r"-export\(\s*\[(.*?)\]\s*\)\s*\.", re.DOTALL)
+_ERLANG_FUNCTION_NAME_PATTERN = re.compile(r"^[a-z_]\w*$")
+_OPAM_SWITCH_PATTERN = re.compile(r"^switch:\s*(\S+)", re.MULTILINE)
+_OPAM_VAL_PATTERN = re.compile(r"^\s*val\s+([a-z_]\w*)", re.MULTILINE)
+_OPAM_TYPE_PATTERN = re.compile(
+    r"^\s*type\s+(?:'[^=]*?\s+)*\(*[^=]*?\)*\s*([a-z_]\w*)\s*(?:=|$)",
+    re.MULTILINE,
+)
+_OPAM_MODULE_PATTERN = re.compile(r"^\s*module\s+([A-Z]\w*)", re.MULTILINE)
+_OPAM_EXCEPTION_PATTERN = re.compile(r"^\s*exception\s+([A-Z]\w*)", re.MULTILINE)
+_OPAM_MLI_PATTERNS = (
+    _OPAM_VAL_PATTERN,
+    _OPAM_TYPE_PATTERN,
+    _OPAM_MODULE_PATTERN,
+    _OPAM_EXCEPTION_PATTERN,
+)
+_OPAM_LET_PATTERN = re.compile(r"^\s*let\s+([a-z_]\w*)", re.MULTILINE)
+_LUA_FUNCTION_PATTERN = re.compile(
+    r"^\s*function\s+(?:[\w.]+\.)?(\w+)\s*\(", re.MULTILINE
+)
+_LUA_ASSIGN_FUNCTION_PATTERN = re.compile(
+    r"^\s*([a-zA-Z_]\w*)\s*=\s*function", re.MULTILINE
+)
+_LUA_PATTERNS = (_LUA_FUNCTION_PATTERN, _LUA_ASSIGN_FUNCTION_PATTERN)
+_PERL_PACKAGE_PATTERN = re.compile(r"^\s*package\s+([\w:]+)\s*;", re.MULTILINE)
+_PERL_SUB_PATTERN = re.compile(r"^\s*sub\s+([A-Za-z_]\w*)", re.MULTILINE)
+
+
+def _zig_zon_name_matches(content: str, package_name: str) -> bool:
+    """True when the zon's ``.name`` equals *package_name* at a word boundary."""
+    for match in _ZIG_ZON_NAME_PREFIX_PATTERN.finditer(content):
+        rest = content[match.end() :]
+        if not rest.startswith(package_name):
+            continue
+        next_char = rest[len(package_name) : len(package_name) + 1]
+        last_char = package_name[-1:]
+        if bool(_WORD_CHARACTER_PATTERN.match(last_char)) != bool(
+            _WORD_CHARACTER_PATTERN.match(next_char)
+        ):
+            return True
+    return False
 
 
 def _is_safe_dependency_name(name: str) -> bool:
@@ -27,14 +171,14 @@ def _is_safe_dependency_name(name: str) -> bool:
 
 
 def _extract_from_files(
-    files: List[Path], patterns: List["re.Pattern[str]"], limit: int = 500
-) -> List[str]:
+    files: list[Path], patterns: list[re.Pattern[str]], limit: int = 500
+) -> list[str]:
     """Extract first capture-group matches from text files (bounded).
 
     Shared by the file-parsing introspectors (gem, pub, spm, ...): reads with
     ``errors="ignore"``, applies every pattern, stops at ``limit`` names.
     """
-    names: List[str] = []
+    names: list[str] = []
     for f in files:
         try:
             content = f.read_text(encoding="utf-8", errors="ignore")
@@ -138,7 +282,7 @@ class ThirdPartyIntrospector:
         version_spec: str | None = None,
         env_path: Path | None = None,
         project_root: Path | None = None,
-    ) -> Dict[str, List[str]]:
+    ) -> dict[str, list[str]]:
         """
         Introspect Python package using a subprocess to run a retrieval script.
         Uses module-level script template for better performance.
@@ -149,8 +293,8 @@ class ThirdPartyIntrospector:
         decides upstream).
         """
         venv_path = env_path
-        if not re.match(r"^[a-zA-Z0-9_.-]+$", package_name):
-            logger.warning(f"Invalid package name rejected: {package_name}")
+        if not _PYTHON_PACKAGE_NAME_PATTERN.match(package_name):
+            logger.warning("invalid_python_package_name", package_name=package_name)
             return {}
 
         # Resolve venv python binaries (posix + Windows layouts)
@@ -186,12 +330,19 @@ class ThirdPartyIntrospector:
                     return json.loads(res.stdout)
                 else:
                     logger.debug(
-                        f"Introspection failed for {package_name} with {python_bin}: {res.stderr[:200]}"
+                        "introspection_python_subprocess_failed",
+                        package=package_name,
+                        python_bin=python_bin,
+                        stderr=res.stderr[:200],
                     )
             except subprocess.TimeoutExpired:
-                logger.warning(f"Introspection timeout for {package_name}")
+                logger.warning("introspection_python_timeout", package=package_name)
             except Exception as e:
-                logger.debug(f"Introspection error for {package_name}: {e}")
+                logger.debug(
+                    "introspection_python_error",
+                    package=package_name,
+                    error=str(e),
+                )
 
         return {}
 
@@ -201,7 +352,7 @@ class ThirdPartyIntrospector:
         version_spec: str | None = None,
         env_path: Path | None = None,
         project_root: Path | None = None,
-    ) -> Dict[str, List[str]]:
+    ) -> dict[str, list[str]]:
         """
         Introspect npm packages by parsing package.json exports and .d.ts files.
         ``env_path`` is the project's ``node_modules`` dir (project-scoped env
@@ -224,8 +375,8 @@ class ThirdPartyIntrospector:
         if not pkg_dir.is_dir():
             return {}
 
-        result: Dict[str, List[str]] = {}
-        symbols: List[str] = []
+        result: dict[str, list[str]] = {}
+        symbols: list[str] = []
 
         # 1. Parse package.json for exports / main / types
         pkg_json_path = pkg_dir / "package.json"
@@ -259,7 +410,11 @@ class ThirdPartyIntrospector:
                 if isinstance(types, str):
                     symbols.append(types.split("/")[-1].replace(".d.ts", ""))
             except Exception as exc:
-                logger.debug(f"npm package.json parse failed for {package_name}: {exc}")
+                logger.debug(
+                    "npm_package_json_parse_failed",
+                    package=package_name,
+                    error=str(exc),
+                )
 
         # 2. Scan index.d.ts for exported names (export declarations)
         dts_files = list(pkg_dir.glob("*.d.ts")) + list(pkg_dir.glob("index.d.ts"))
@@ -272,26 +427,23 @@ class ThirdPartyIntrospector:
             try:
                 content = dts_file.read_text(encoding="utf-8", errors="ignore")
                 # Match: export { foo, bar }; export default foo; export const foo; export function foo
-                for match in re.finditer(
-                    r"export\s+(?:default\s+)?(?:const|let|var|function|class|interface|type|enum)\s+(\w+)",
-                    content,
-                ):
+                for match in _NPM_EXPORT_DECL_PATTERN.finditer(content):
                     symbols.append(match.group(1))
                 # Match: export { foo, bar, baz }
-                for match in re.finditer(r"export\s*\{([^}]+)\}", content):
+                for match in _NPM_EXPORT_LIST_PATTERN.finditer(content):
                     for name in match.group(1).split(","):
                         name = name.strip().split(" as ")[0].strip()
                         if name and not name.startswith("//"):
                             symbols.append(name)
             except Exception as exc:
-                logger.debug(f"npm .d.ts parse failed for {dts_file}: {exc}")
+                logger.debug("npm_dts_parse_failed", file=str(dts_file), error=str(exc))
 
         # Deduplicate and filter
         unique = sorted(
             {
                 s
                 for s in symbols
-                if s and not s.startswith("_") and re.match(r"^[a-zA-Z_$][\w$]*$", s)
+                if s and not s.startswith("_") and _NPM_SYMBOL_NAME_PATTERN.match(s)
             }
         )
         if unique:
@@ -304,7 +456,7 @@ class ThirdPartyIntrospector:
         version_spec: str | None = None,
         env_path: Path | None = None,
         project_root: Path | None = None,
-    ) -> Dict[str, List[str]]:
+    ) -> dict[str, list[str]]:
         """
         Introspect Rust crates by parsing source files in the cargo registry cache.
         ``env_path`` (the dep-01 matrix resolution) is consulted first.
@@ -343,7 +495,7 @@ class ThirdPartyIntrospector:
                     continue
                 if version_spec:
                     # version_spec may be like "1.0" or ">=1.0,<2.0" — try prefix
-                    ver_clean = re.match(r"[\d.]+", version_spec)
+                    ver_clean = _VERSION_PREFIX_PATTERN.match(version_spec)
                     if ver_clean:
                         try:
                             candidates.append(
@@ -374,7 +526,7 @@ class ThirdPartyIntrospector:
         if crate_dir is None:
             return {}
 
-        symbols: List[str] = []
+        symbols: list[str] = []
         src_dir = crate_dir / "src"
         if not src_dir.is_dir():
             src_dir = crate_dir
@@ -387,13 +539,10 @@ class ThirdPartyIntrospector:
             try:
                 content = rs_file.read_text(encoding="utf-8", errors="ignore")
                 # Match: pub fn foo, pub struct Foo, pub enum Foo, pub trait Foo, pub mod foo, pub use foo
-                for match in re.finditer(
-                    r"pub\s+(?:async\s+)?(?:fn|struct|enum|trait|mod|use|const|static|type)\s+(\w+)",
-                    content,
-                ):
+                for match in _RUST_PUB_ITEM_PATTERN.finditer(content):
                     symbols.append(match.group(1))
             except Exception as exc:
-                logger.debug(f"crate .rs parse failed for {rs_file}: {exc}")
+                logger.debug("crate_rs_parse_failed", file=str(rs_file), error=str(exc))
 
         unique = sorted({s for s in symbols if s and not s.startswith("_")})
         if unique:
@@ -406,7 +555,7 @@ class ThirdPartyIntrospector:
         version_spec: str | None = None,
         env_path: Path | None = None,
         project_root: Path | None = None,
-    ) -> Dict[str, List[str]]:
+    ) -> dict[str, list[str]]:
         """
         Introspect Go modules by parsing source files in the GOPATH module cache.
         ``env_path`` (the dep-01 matrix resolution) is consulted first.
@@ -442,7 +591,7 @@ class ThirdPartyIntrospector:
         if mod_dir is None:
             return {}
 
-        symbols: List[str] = []
+        symbols: list[str] = []
         # Parse .go files for exported identifiers (capitalized names)
         go_files = list(mod_dir.rglob("*.go"))[:10]  # limit to 10 files
         for go_file in go_files:
@@ -450,14 +599,12 @@ class ThirdPartyIntrospector:
                 content = go_file.read_text(encoding="utf-8", errors="ignore")
                 # In Go, exported names start with uppercase
                 # Match: func Foo, type Foo struct, type Foo interface, var Foo, const Foo
-                for match in re.finditer(
-                    r"^(?:func|type|var|const)\s+([A-Z]\w*)",
-                    content,
-                    re.MULTILINE,
-                ):
+                for match in _GO_EXPORTED_PATTERN.finditer(content):
                     symbols.append(match.group(1))
             except Exception as exc:
-                logger.debug(f"go .go parse failed for {go_file}: {exc}")
+                logger.debug(
+                    "go_source_parse_failed", file=str(go_file), error=str(exc)
+                )
 
         unique = sorted({s for s in symbols if s and s[0].isupper()})
         if unique:
@@ -470,7 +617,7 @@ class ThirdPartyIntrospector:
         version_spec: str | None = None,
         env_path: Path | None = None,
         project_root: Path | None = None,
-    ) -> Dict[str, List[str]]:
+    ) -> dict[str, list[str]]:
         """
         Introspect JVM artifacts (Java/Kotlin/Scala) by parsing source jars —
         or binary jar entry names when no ``-sources`` variant exists — from
@@ -498,7 +645,7 @@ class ThirdPartyIntrospector:
 
         want_ver: str | None = None
         if version_spec:
-            m = re.match(r"[\d.]+", version_spec)
+            m = _VERSION_PREFIX_PATTERN.match(version_spec)
             if m:
                 want_ver = m.group()
 
@@ -516,7 +663,7 @@ class ThirdPartyIntrospector:
             (Path(gradle_user) / "caches" / "modules-2" / "files-2.1", True)
         )
 
-        symbols: List[str] = []
+        symbols: list[str] = []
         for root, is_gradle in store_bases:
             if not root.is_dir():
                 continue
@@ -565,12 +712,12 @@ class ThirdPartyIntrospector:
         return {}
 
     @staticmethod
-    def _class_names_from_jar(jar_path: Path, sources: bool) -> List[str]:
+    def _class_names_from_jar(jar_path: Path, sources: bool) -> list[str]:
         """Class names from a jar: .java entries (sources) or .class entry
         basenames (binary). Bounded to 2000 entries; never extracts content."""
         import zipfile
 
-        names: List[str] = []
+        names: list[str] = []
         try:
             with zipfile.ZipFile(jar_path, "r") as zf:
                 for name in zf.namelist()[:2000]:
@@ -587,7 +734,7 @@ class ThirdPartyIntrospector:
                         if cls and cls[0].isupper():
                             names.append(cls)
         except Exception as exc:
-            logger.debug(f"jar parse failed for {jar_path}: {exc}")
+            logger.debug("jar_parse_failed", jar=str(jar_path), error=str(exc))
         return names
 
     # ------------------------------------------------------------------
@@ -603,7 +750,7 @@ class ThirdPartyIntrospector:
         version_spec: str | None = None,
         env_path: Path | None = None,
         project_root: Path | None = None,
-    ) -> Dict[str, List[str]]:
+    ) -> dict[str, list[str]]:
         """
         Introspect Ruby gems by parsing lib/**/*.rb of the installed gem.
         Gem dir resolution: ``env_path`` → GEM_HOME → BUNDLE_PATH → ``~/.gem``
@@ -643,7 +790,7 @@ class ThirdPartyIntrospector:
         # Prefer version-prefix match when a spec is given.
         gem_root = candidates[0]
         if version_spec:
-            ver = re.match(r"[\d.]+", version_spec)
+            ver = _VERSION_PREFIX_PATTERN.match(version_spec)
             if ver:
                 for c in candidates:
                     if c.name == f"{gem_name}-{ver.group()}":
@@ -662,14 +809,7 @@ class ThirdPartyIntrospector:
         ]
         files = [f for f in files if f.is_file()][:10]
 
-        symbols = _extract_from_files(
-            files,
-            [
-                re.compile(r"^\s*module\s+([A-Z]\w*)", re.MULTILINE),
-                re.compile(r"^\s*class\s+([A-Z]\w*)", re.MULTILINE),
-                re.compile(r"^\s*def\s+(?:self\.)?([a-zA-Z_]\w*[?!=]?)", re.MULTILINE),
-            ],
-        )
+        symbols = _extract_from_files(files, list(_RUBY_PATTERNS))
         unique = sorted({s for s in symbols if s and not s.startswith("_")})
         if unique:
             return {gem_name: unique}
@@ -709,7 +849,7 @@ class ThirdPartyIntrospector:
         version_spec: str | None = None,
         env_path: Path | None = None,
         project_root: Path | None = None,
-    ) -> Dict[str, List[str]]:
+    ) -> dict[str, list[str]]:
         """
         Introspect PHP/Hack packages from the project's vendor/ dir
         (project-scoped env). ``package_name`` is "vendor/pkg". Symbols are
@@ -744,7 +884,11 @@ class ThirdPartyIntrospector:
                         if isinstance(path, str) and path:
                             namespaces.append((ns.strip("\\"), path.strip("/")))
             except Exception as exc:
-                logger.debug(f"composer.json parse failed for {package_name}: {exc}")
+                logger.debug(
+                    "composer_json_parse_failed",
+                    package=package_name,
+                    error=str(exc),
+                )
 
         scan_dirs = [pkg_dir / p for _, p in namespaces] or [
             pkg_dir / "src",
@@ -762,27 +906,20 @@ class ThirdPartyIntrospector:
                 if php_files:
                     break
 
-        decl = re.compile(
-            r"^\s*(?:abstract\s+|final\s+)?(?:class|interface|trait|enum)\s+([A-Za-z_]\w*)",
-            re.MULTILINE,
-        )
-        fn = re.compile(r"^\s*function\s+([A-Za-z_]\w*)\s*\(", re.MULTILINE)
-        ns_re = re.compile(r"^\s*namespace\s+([\w\\]+)\s*;", re.MULTILINE)
-
         symbols: list[str] = []
         for f in php_files:
             try:
                 content = f.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
-            ns_match = ns_re.search(content)
+            ns_match = _PHP_NAMESPACE_PATTERN.search(content)
             ns = ns_match.group(1) if ns_match else ""
-            for m in decl.finditer(content):
+            for m in _PHP_DECL_PATTERN.finditer(content):
                 short = m.group(1)
                 symbols.append(short)
                 if ns:
                     symbols.append(f"{ns}\\{short}")
-            for m in fn.finditer(content):
+            for m in _PHP_FUNCTION_PATTERN.finditer(content):
                 symbols.append(m.group(1))
 
         unique = sorted({s for s in symbols if s and not s.startswith("_")})
@@ -796,7 +933,7 @@ class ThirdPartyIntrospector:
         version_spec: str | None = None,
         env_path: Path | None = None,
         project_root: Path | None = None,
-    ) -> Dict[str, List[str]]:
+    ) -> dict[str, list[str]]:
         """
         Introspect NuGet packages from the global packages folder
         (NUGET_PACKAGES → ~/.nuget/packages). Symbol source: XML doc files
@@ -823,7 +960,7 @@ class ThirdPartyIntrospector:
             return {}
         chosen: str | None = None
         if version_spec:
-            ver = re.match(r"[\d.]+", version_spec)
+            ver = _VERSION_PREFIX_PATTERN.match(version_spec)
             if ver:
                 for v in version_dirs:
                     if v.startswith(ver.group()):
@@ -848,7 +985,7 @@ class ThirdPartyIntrospector:
                 content = f.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
-            for m in re.finditer(r'<member\s+name="T:([\w.]+)"', content):
+            for m in _NUGET_MEMBER_PATTERN.finditer(content):
                 full = m.group(1)
                 # Strip generic arity suffixes (List`1 style docs use {T})
                 full = full.split("`")[0]
@@ -861,7 +998,7 @@ class ThirdPartyIntrospector:
                     content = f.read_text(encoding="utf-8", errors="ignore")
                 except OSError:
                     continue
-                for m in re.finditer(r'<dependency\s+id="([\w.\-]+)"', content):
+                for m in _NUGET_DEPENDENCY_PATTERN.finditer(content):
                     symbols.append(m.group(1))
 
         unique = sorted({s for s in symbols if s})
@@ -875,7 +1012,7 @@ class ThirdPartyIntrospector:
         version_spec: str | None = None,
         env_path: Path | None = None,
         project_root: Path | None = None,
-    ) -> Dict[str, List[str]]:
+    ) -> dict[str, list[str]]:
         """
         Introspect Dart packages. Primary source: the project's
         .dart_tool/package_config.json (exact rootUri per package — the same
@@ -911,7 +1048,7 @@ class ThirdPartyIntrospector:
                             lib_dir = cand
                             break
                 except Exception as exc:
-                    logger.debug(f"package_config.json parse failed: {exc}")
+                    logger.debug("pub_package_config_parse_failed", error=str(exc))
 
         if lib_dir is None:
             cache = env_path
@@ -934,38 +1071,13 @@ class ThirdPartyIntrospector:
             return {}
 
         dart_files = [f for f in sorted(lib_dir.rglob("*.dart")) if f.is_file()][:10]
-        keywords = {
-            "if",
-            "for",
-            "while",
-            "switch",
-            "return",
-            "catch",
-            "assert",
-            "await",
-            "yield",
-            "new",
-            "throw",
-            "print",
-            "else",
-            "do",
-        }
-        symbols = _extract_from_files(
-            dart_files,
-            [
-                re.compile(r"^\s*(?:abstract\s+)?class\s+(\w+)", re.MULTILINE),
-                re.compile(r"^\s*mixin\s+(\w+)", re.MULTILINE),
-                re.compile(r"^\s*extension\s+(\w+)", re.MULTILINE),
-                re.compile(r"^\s*enum\s+(\w+)", re.MULTILINE),
-                re.compile(r"^\s*typedef\s+(\w+)", re.MULTILINE),
-                re.compile(
-                    r"^(?!(?:return|if|for|while|switch|catch|throw|assert|await|yield|new)\b)[A-Za-z_][\w<>?,.\s\[\]]*?\s+([a-z_]\w*)\s*[({<]",
-                    re.MULTILINE,
-                ),
-            ],
-        )
+        symbols = _extract_from_files(dart_files, list(_DART_PATTERNS))
         unique = sorted(
-            {s for s in symbols if s and s not in keywords and not s.startswith("_")}
+            {
+                s
+                for s in symbols
+                if s and s not in _DART_KEYWORDS and not s.startswith("_")
+            }
         )
         if unique:
             return {package_name: unique}
@@ -977,7 +1089,7 @@ class ThirdPartyIntrospector:
         version_spec: str | None = None,
         env_path: Path | None = None,
         project_root: Path | None = None,
-    ) -> Dict[str, List[str]]:
+    ) -> dict[str, list[str]]:
         """
         Introspect Julia packages from the depot (JULIA_DEPOT_PATH → ~/.julia).
         ``export`` lists in src/<Name>.jl are the explicit public API and take
@@ -1029,20 +1141,18 @@ class ThirdPartyIntrospector:
                 content = f.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
-            for m in re.finditer(r"^\s*export\s+([^\n]+)", content, re.MULTILINE):
+            for m in _JULIA_EXPORT_PATTERN.finditer(content):
                 for part in m.group(1).split(","):
                     name = part.strip()
-                    if name and re.match(r"^[A-Za-z_]\w*$", name):
+                    if name and _JULIA_IDENTIFIER_PATTERN.match(name):
                         exports.append(name)
-            for m in re.finditer(
-                r"^\s*(?:mutable\s+)?struct\s+(\w+)", content, re.MULTILINE
-            ):
+            for m in _JULIA_STRUCT_PATTERN.finditer(content):
                 defs.append(m.group(1))
-            for m in re.finditer(r"^\s*function\s+(\w+)", content, re.MULTILINE):
+            for m in _JULIA_FUNCTION_PATTERN.finditer(content):
                 defs.append(m.group(1))
-            for m in re.finditer(r"^\s*abstract\s+type\s+(\w+)", content, re.MULTILINE):
+            for m in _JULIA_ABSTRACT_TYPE_PATTERN.finditer(content):
                 defs.append(m.group(1))
-            for m in re.finditer(r"^\s*module\s+(\w+)", content, re.MULTILINE):
+            for m in _JULIA_MODULE_PATTERN.finditer(content):
                 defs.append(m.group(1))
 
         chosen = sorted(set(exports)) or sorted(
@@ -1058,7 +1168,7 @@ class ThirdPartyIntrospector:
         version_spec: str | None = None,
         env_path: Path | None = None,
         project_root: Path | None = None,
-    ) -> Dict[str, List[str]]:
+    ) -> dict[str, list[str]]:
         """
         Introspect R packages. Library resolution: project renv/library
         (via ``project_root``) → ``env_path`` → R_LIBS_USER env → platform
@@ -1105,19 +1215,19 @@ class ThirdPartyIntrospector:
             return {}
 
         symbols: list[str] = []
-        for m in re.finditer(r"^\s*export\(([^)]*)\)", content, re.MULTILINE):
+        for m in _R_EXPORT_PATTERN.finditer(content):
             for part in m.group(1).split(","):
                 name = part.strip().strip("\"'")
-                if name and re.match(r"^[A-Za-z_.][\w.]*$", name):
+                if name and _R_IDENTIFIER_PATTERN.match(name):
                     symbols.append(name)
         for kw in ("exportClasses", "exportMethods", "S3method"):
-            for m in re.finditer(rf"^\s*{kw}\(([^)]*)\)", content, re.MULTILINE):
+            for m in _R_EXPORT_KEYWORD_PATTERNS[kw].finditer(content):
                 for part in m.group(1).split(","):
                     name = part.strip().strip("\"'")
-                    if name and re.match(r"^\w+$", name):
+                    if name and _R_WORD_PATTERN.match(name):
                         symbols.append(name)
 
-        if not symbols and re.search(r"^\s*exportPattern\(", content, re.MULTILINE):
+        if not symbols and _R_EXPORT_PATTERN_PRESENT.search(content):
             # Pattern export: enumerate top-level objects from R/ sources.
             r_dir = pkg_dir / "R"
             files = []
@@ -1127,12 +1237,7 @@ class ThirdPartyIntrospector:
                     for f in sorted(r_dir.glob("*.R")) + sorted(r_dir.glob("*.r"))
                     if f.is_file()
                 ][:15]
-            symbols = _extract_from_files(
-                files,
-                [
-                    re.compile(r"^([A-Za-z_.][\w.]*)\s*<-\s*function", re.MULTILINE),
-                ],
-            )
+            symbols = _extract_from_files(files, [_R_FUNCTION_DEF_PATTERN])
 
         unique = sorted(set(s for s in symbols if s))
         if unique:
@@ -1145,7 +1250,7 @@ class ThirdPartyIntrospector:
         version_spec: str | None = None,
         env_path: Path | None = None,
         project_root: Path | None = None,
-    ) -> Dict[str, List[str]]:
+    ) -> dict[str, list[str]]:
         """
         Introspect Haskell packages from the cabal store. ``exposed-modules``
         in the .cabal file is the exact public API (module names double as
@@ -1161,7 +1266,7 @@ class ThirdPartyIntrospector:
         if hackage.is_dir():
             versions = sorted(d.name for d in hackage.iterdir() if d.is_dir())
             if version_spec:
-                ver = re.match(r"[\d.]+", version_spec)
+                ver = _VERSION_PREFIX_PATTERN.match(version_spec)
                 if ver:
                     versions = [
                         v for v in versions if v.startswith(ver.group())
@@ -1176,9 +1281,7 @@ class ThirdPartyIntrospector:
                     continue
                 in_section = False
                 for line in content.splitlines():
-                    m = re.match(
-                        r"^\s*(exposed-modules|reexported-modules):\s*(.*)", line
-                    )
+                    m = _CABAL_EXPOSED_PATTERN.match(line)
                     if m:
                         in_section = True
                         for tok in m.group(2).split():
@@ -1224,7 +1327,7 @@ class ThirdPartyIntrospector:
         version_spec: str | None = None,
         env_path: Path | None = None,
         project_root: Path | None = None,
-    ) -> Dict[str, List[str]]:
+    ) -> dict[str, list[str]]:
         """
         Introspect Swift package checkouts under .build/checkouts (SPM is
         project-scoped — ``env_path`` is the checkouts dir). Only ``public``
@@ -1241,25 +1344,7 @@ class ThirdPartyIntrospector:
         if not sources.is_dir():
             return {}
         swift_files = [f for f in sorted(sources.rglob("*.swift")) if f.is_file()][:12]
-        symbols = _extract_from_files(
-            swift_files,
-            [
-                re.compile(
-                    r"^\s*(?:@\w+\s+)*(?:public|open)\s+(?:final\s+|static\s+)*class\s+(\w+)",
-                    re.MULTILINE,
-                ),
-                re.compile(
-                    r"^\s*(?:@\w+\s+)*public\s+(?:final\s+|static\s+)*struct\s+(\w+)",
-                    re.MULTILINE,
-                ),
-                re.compile(r"^\s*public\s+enum\s+(\w+)", re.MULTILINE),
-                re.compile(r"^\s*public\s+protocol\s+(\w+)", re.MULTILINE),
-                re.compile(r"^\s*public\s+typealias\s+(\w+)", re.MULTILINE),
-                re.compile(r"^\s*public\s+func\s+(\w+)", re.MULTILINE),
-                re.compile(r"^\s*public\s+var\s+(\w+)", re.MULTILINE),
-                re.compile(r"^\s*public\s+extension\s+(\w+)", re.MULTILINE),
-            ],
-        )
+        symbols = _extract_from_files(swift_files, list(_SWIFT_PUBLIC_PATTERNS))
         unique = sorted({s for s in symbols if s and not s.startswith("_")})
         if unique:
             return {package_name: unique}
@@ -1271,7 +1356,7 @@ class ThirdPartyIntrospector:
         version_spec: str | None = None,
         env_path: Path | None = None,
         project_root: Path | None = None,
-    ) -> Dict[str, List[str]]:
+    ) -> dict[str, list[str]]:
         """
         Introspect Zig module deps: vendored ``.zigmod/deps/`` (via
         ``project_root``) first, then the zig global package cache (hash dirs
@@ -1305,24 +1390,14 @@ class ThirdPartyIntrospector:
                         content = zon.read_text(encoding="utf-8", errors="ignore")
                     except OSError:
                         continue
-                    if re.search(
-                        r"\.name\s*=\s*[.\"]*" + re.escape(package_name) + r"\b",
-                        content,
-                    ):
+                    if _zig_zon_name_matches(content, package_name):
                         source_dir = d
                         break
         if source_dir is None:
             return {}
 
         zig_files = [f for f in sorted(source_dir.rglob("*.zig")) if f.is_file()][:8]
-        symbols = _extract_from_files(
-            zig_files,
-            [
-                re.compile(r"^\s*pub\s+fn\s+(\w+)", re.MULTILINE),
-                re.compile(r"^\s*pub\s+const\s+(\w+)", re.MULTILINE),
-                re.compile(r"^\s*pub\s+var\s+(\w+)", re.MULTILINE),
-            ],
-        )
+        symbols = _extract_from_files(zig_files, list(_ZIG_PUB_PATTERNS))
         unique = sorted({s for s in symbols if s and s != "main"})
         if unique:
             return {package_name: unique}
@@ -1334,7 +1409,7 @@ class ThirdPartyIntrospector:
         version_spec: str | None = None,
         env_path: Path | None = None,
         project_root: Path | None = None,
-    ) -> Dict[str, List[str]]:
+    ) -> dict[str, list[str]]:
         """
         Introspect Erlang deps from _build/default/lib/<dep>/src/*.erl
         (project-scoped — ``env_path`` is the lib dir). ``-export([...]).``
@@ -1358,16 +1433,12 @@ class ThirdPartyIntrospector:
                 content = f.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
-            for m in re.finditer(
-                r"^\s*-module\(\s*(\w+)\s*\)\s*\.", content, re.MULTILINE
-            ):
+            for m in _ERLANG_MODULE_PATTERN.finditer(content):
                 symbols.append(m.group(1))
-            for m in re.finditer(
-                r"-export\(\s*\[(.*?)\]\s*\)\s*\.", content, re.DOTALL
-            ):
+            for m in _ERLANG_EXPORT_PATTERN.finditer(content):
                 for entry in m.group(1).split(","):
                     name = entry.strip().split("/")[0].strip()
-                    if name and re.match(r"^[a-z_]\w*$", name):
+                    if name and _ERLANG_FUNCTION_NAME_PATTERN.match(name):
                         symbols.append(name)
 
         unique = sorted(set(s for s in symbols if s))
@@ -1381,7 +1452,7 @@ class ThirdPartyIntrospector:
         version_spec: str | None = None,
         env_path: Path | None = None,
         project_root: Path | None = None,
-    ) -> Dict[str, List[str]]:
+    ) -> dict[str, list[str]]:
         """
         Introspect OCaml packages from the opam root (OPAMROOT → ~/.opam;
         switch from OPAMSWITCH → <root>/config → "default"). .mli interface
@@ -1404,10 +1475,8 @@ class ThirdPartyIntrospector:
             config = root / "config"
             if config.is_file():
                 try:
-                    m = re.search(
-                        r"^switch:\s*(\S+)",
-                        config.read_text(encoding="utf-8", errors="ignore"),
-                        re.MULTILINE,
+                    m = _OPAM_SWITCH_PATTERN.search(
+                        config.read_text(encoding="utf-8", errors="ignore")
                     )
                     if m:
                         switch = m.group(1)
@@ -1421,28 +1490,10 @@ class ThirdPartyIntrospector:
             return {}
 
         mli_files = [f for f in sorted(lib.rglob("*.mli")) if f.is_file()][:8]
-        symbols = _extract_from_files(
-            mli_files,
-            [
-                re.compile(r"^\s*val\s+([a-z_]\w*)", re.MULTILINE),
-                # type t | type 'a t | type ('a, 'b) t — capture the type name
-                # (last lowercase identifier of the declaration head).
-                re.compile(
-                    r"^\s*type\s+(?:'[^=]*?\s+)*\(*[^=]*?\)*\s*([a-z_]\w*)\s*(?:=|$)",
-                    re.MULTILINE,
-                ),
-                re.compile(r"^\s*module\s+([A-Z]\w*)", re.MULTILINE),
-                re.compile(r"^\s*exception\s+([A-Z]\w*)", re.MULTILINE),
-            ],
-        )
+        symbols = _extract_from_files(mli_files, list(_OPAM_MLI_PATTERNS))
         if not symbols:
             ml_files = [f for f in sorted(lib.rglob("*.ml")) if f.is_file()][:8]
-            symbols = _extract_from_files(
-                ml_files,
-                [
-                    re.compile(r"^\s*let\s+([a-z_]\w*)", re.MULTILINE),
-                ],
-            )
+            symbols = _extract_from_files(ml_files, [_OPAM_LET_PATTERN])
         unique = sorted({s for s in symbols if s and not s.startswith("_")})
         if unique:
             return {package_name: unique}
@@ -1454,7 +1505,7 @@ class ThirdPartyIntrospector:
         version_spec: str | None = None,
         env_path: Path | None = None,
         project_root: Path | None = None,
-    ) -> Dict[str, List[str]]:
+    ) -> dict[str, list[str]]:
         """
         Introspect Lua rocks from the luarocks tree (LUAROCKS → ~/.luarocks).
         Module tables (``function M.f`` style) are the dominant export
@@ -1492,13 +1543,7 @@ class ThirdPartyIntrospector:
                 candidates.extend(sorted(rock_dir.rglob("*.lua")))
 
         files = [f for f in candidates if f.is_file()][:8]
-        symbols = _extract_from_files(
-            files,
-            [
-                re.compile(r"^\s*function\s+(?:[\w.]+\.)?(\w+)\s*\(", re.MULTILINE),
-                re.compile(r"^\s*([a-zA-Z_]\w*)\s*=\s*function", re.MULTILINE),
-            ],
-        )
+        symbols = _extract_from_files(files, list(_LUA_PATTERNS))
         unique = sorted({s for s in symbols if s and not s.startswith("_")})
         if unique:
             return {rock_name: unique}
@@ -1510,7 +1555,7 @@ class ThirdPartyIntrospector:
         version_spec: str | None = None,
         env_path: Path | None = None,
         project_root: Path | None = None,
-    ) -> Dict[str, List[str]]:
+    ) -> dict[str, list[str]]:
         """
         Introspect Perl modules from local::lib-style trees (PERL5LIB →
         ~/perl5/lib/perl5). System ``@INC`` is never probed (skip policy).
@@ -1549,9 +1594,9 @@ class ThirdPartyIntrospector:
         except OSError:
             return {}
         symbols: list[str] = []
-        for m in re.finditer(r"^\s*package\s+([\w:]+)\s*;", content, re.MULTILINE):
+        for m in _PERL_PACKAGE_PATTERN.finditer(content):
             symbols.append(m.group(1))
-        for m in re.finditer(r"^\s*sub\s+([A-Za-z_]\w*)", content, re.MULTILINE):
+        for m in _PERL_SUB_PATTERN.finditer(content):
             symbols.append(m.group(1))
         unique = sorted({s for s in symbols if s and not s.startswith("_")})
         if unique:

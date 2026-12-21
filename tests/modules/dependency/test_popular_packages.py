@@ -11,12 +11,6 @@ from batho.modules.dependency.popular_packages import PopularPackagesDB
 class TestPopularPackagesDB:
     """Tests for PopularPackagesDB class."""
 
-    def setup_method(self):
-        """Reset singleton before each test."""
-        PopularPackagesDB._instance = None
-        PopularPackagesDB._data = {}
-        PopularPackagesDB._package_sets = {}
-
     @pytest.fixture
     def sample_db_content(self):
         return {
@@ -48,22 +42,13 @@ class TestPopularPackagesDB:
             yield Path(f.name)
         Path(f.name).unlink(missing_ok=True)
 
-    def test_singleton_pattern(self, temp_db_file):
-        """Verify that PopularPackagesDB follows the singleton pattern.
-
-        Scenario:
-            Multiple instantiations of PopularPackagesDB are requested.
-
-        Execution Flow:
-            1. Construct two PopularPackagesDB instances pointing to the same file path.
-            2. Assert that both instances refer to the exact same object in memory.
-
-        Expectations:
-            - db1 and db2 are the identical object instance.
-        """
+    def test_distinct_instances_do_not_share_state(self, temp_db_file):
+        """Each construction owns its data; there is no process-wide singleton."""
         db1 = PopularPackagesDB(temp_db_file)
         db2 = PopularPackagesDB(temp_db_file)
-        assert db1 is db2
+        assert db1 is not db2
+        assert db1.db_path == temp_db_file
+        assert db2.db_path == temp_db_file
 
     def test_load_yaml_data(self, temp_db_file):
         """Verify PopularPackagesDB correctly loads yaml configuration file data.
@@ -80,8 +65,9 @@ class TestPopularPackagesDB:
             - "python" configuration is nested under "languages".
         """
         db = PopularPackagesDB(temp_db_file)
-        assert "languages" in db._data
-        assert "python" in db._data["languages"]
+        assert db.should_introspect("python", "requests", full_scan=False)
+        assert db.should_introspect("javascript", "express", full_scan=False)
+        assert not db.should_introspect("python", "django", full_scan=False)
 
     def test_should_introspect_full_scan(self, temp_db_file):
         """Verify introspection is allowed for any package when full_scan is enabled.
@@ -166,24 +152,14 @@ class TestPopularPackagesDB:
             - Lookups are set-based ensuring efficient constant time search.
         """
         db = PopularPackagesDB(temp_db_file)
-        
-        # Build package sets should exist
-        assert "python" in db._package_sets
-        assert "javascript" in db._package_sets
-        
-        # Sets should contain the package names
-        assert "requests" in db._package_sets["python"]
-        assert "numpy" in db._package_sets["python"]
-        assert "express" in db._package_sets["javascript"]
+        for package in ("requests", "numpy", "pandas"):
+            assert db.should_introspect("python", package, full_scan=False)
+        for package in ("express", "lodash"):
+            assert db.should_introspect("javascript", package, full_scan=False)
+        assert not db.should_introspect("python", "flask", full_scan=False)
 
 class TestPopularPackagesDBEdgeCases:
     """Tests for edge cases."""
-
-    def setup_method(self):
-        """Reset singleton before each test."""
-        PopularPackagesDB._instance = None
-        PopularPackagesDB._data = {}
-        PopularPackagesDB._package_sets = {}
 
     def test_missing_db_file(self):
         """Verify database initialization gracefully handles a missing YAML file.
@@ -203,7 +179,8 @@ class TestPopularPackagesDBEdgeCases:
         with tempfile.TemporaryDirectory() as tmp:
             nonexistent = Path(tmp) / "nonexistent.yaml"
             db = PopularPackagesDB(nonexistent)
-            assert db._data == {}
+            assert db.db_path == nonexistent
+            assert not db.should_introspect("python", "requests", full_scan=False)
 
     def test_empty_packages_list(self):
         """Verify database behavior when the package list in YAML is empty.
@@ -224,7 +201,6 @@ class TestPopularPackagesDBEdgeCases:
             db_path = Path(f.name)
         
         try:
-            PopularPackagesDB._instance = None  # Reset singleton
             db = PopularPackagesDB(db_path)
             assert not db.should_introspect("python", "any-package", full_scan=False)
         finally:

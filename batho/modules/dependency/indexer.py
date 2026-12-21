@@ -7,12 +7,11 @@ import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
-
-import structlog
+from typing import Any
 
 from batho.core.schemas import PackageManager
 from batho.modules.extraction.scope_manager import ScopeManager
+from batho.utils.logging import get_logger
 
 from .introspector import ThirdPartyIntrospector
 from .manifest_parser import DependencySpec, ManifestParser
@@ -20,7 +19,7 @@ from .popular_packages import PopularPackagesDB
 from .resolution_cache import ResolutionCache
 from .stdlib_tables import StdlibSymbolTable
 
-logger = structlog.get_logger(__name__)
+logger = get_logger(__name__, component="dependency")
 
 # Language-specific stdlib symbol ID templates.
 # Maps language -> (registry, runtime, version, suffix) used to build
@@ -242,7 +241,7 @@ class DependencyIndexer:
         self,
         root: Path,
         scope_manager: ScopeManager,
-        cfg: Dict[str, Any],
+        cfg: dict[str, Any],
         cache_dir: str | None = None,
         *,
         workspace_config: dict[str, Any] | None = None,
@@ -254,8 +253,8 @@ class DependencyIndexer:
         self.stats = DependencyIndexStats()
         # Parsed manifest dep specs from run() — lets the workspace_manifests
         # emit reuse them instead of re-walking and re-parsing the tree.
-        self.manifest_deps: List[DependencySpec] | None = None
-        self._key_owners: Dict[str, tuple[str, bool]] = {}
+        self.manifest_deps: list[DependencySpec] | None = None
+        self._key_owners: dict[str, tuple[str, bool]] = {}
 
         # Initialize components
         self.parser = ManifestParser(workspace_config=workspace_config)
@@ -299,7 +298,7 @@ class DependencyIndexer:
 
         return self.stats
 
-    def _file_language_census(self) -> Set[str]:
+    def _file_language_census(self) -> set[str]:
         """Source-file language census for stdlib scoping (spec T4).
 
         Manifest-derived detection misses languages the repo uses without a
@@ -310,7 +309,7 @@ class DependencyIndexer:
         from batho.modules.extraction.submodules.parser_factory import registry
         from batho.utils.ignore import load_ignore_spec, walk_ignored_filtered
 
-        langs: Set[str] = set()
+        langs: set[str] = set()
         try:
             spec = load_ignore_spec(self.root)
             for _dirpath, _dirnames, filenames in walk_ignored_filtered(
@@ -334,8 +333,8 @@ class DependencyIndexer:
 
     def _index_stdlib(
         self,
-        manifests: List[DependencySpec] | None = None,
-        file_languages: Set[str] | None = None,
+        manifests: list[DependencySpec] | None = None,
+        file_languages: set[str] | None = None,
     ):
         """Index standard library modules for enabled languages.
 
@@ -368,8 +367,8 @@ class DependencyIndexer:
 
         # Batch add symbols to minimize lock contention
         # Tuples: (flat_name, namespaced_name, symbol_id, symbol_type)
-        symbols_to_add: List[tuple[str, str, str, str]] = []
-        registered_modules: Set[str] = set()
+        symbols_to_add: list[tuple[str, str, str, str]] = []
+        registered_modules: set[str] = set()
 
         for lang in enabled_langs:
             modules = self.stdlib.get_all_modules(lang)
@@ -411,7 +410,7 @@ class DependencyIndexer:
         # (rust/ruby paths) also register under the dotted alias.
         self._register_external_symbols(symbols_to_add, stdlib=True)
 
-    def _index_dependencies_parallel(self, manifests: List[DependencySpec]) -> None:
+    def _index_dependencies_parallel(self, manifests: list[DependencySpec]) -> None:
         """Index dependencies in parallel using thread pool.
 
         Gate chain (pinned order — every unique dep reaches exactly one
@@ -448,8 +447,8 @@ class DependencyIndexer:
         # declaring manifest dirs are kept in dep_scopes so cache/env checks
         # consult every scope — a dep that only exists in a sibling scope's
         # env must not collapse to a first-scope env-miss (issue e56b9d02a371).
-        unique_deps: Dict[str, DependencySpec] = {}
-        dep_scopes: Dict[str, List[DependencySpec]] = {}
+        unique_deps: dict[str, DependencySpec] = {}
+        dep_scopes: dict[str, list[DependencySpec]] = {}
         for dep in manifests:
             key = f"{dep.manager.value}:{dep.name}:{dep.version_spec}"
             dep_scopes.setdefault(key, []).append(dep)
@@ -462,12 +461,12 @@ class DependencyIndexer:
 
         # (dep, env, env_dep) — env_dep is the declaring scope whose env
         # satisfied the dep, so the cache write lands under that scope's key.
-        deps_to_introspect: List[tuple[DependencySpec, Path | None, DependencySpec]] = (
+        deps_to_introspect: list[tuple[DependencySpec, Path | None, DependencySpec]] = (
             []
         )
         full_scan = introspection_cfg.get("full_scan", False)
-        env_cache: Dict[tuple, Optional[Path]] = {}
-        warned_managers: Set[str] = set()
+        env_cache: dict[tuple, Path | None] = {}
+        warned_managers: set[str] = set()
 
         for key in sorted(unique_deps):
             dep = unique_deps[key]
@@ -565,7 +564,7 @@ class DependencyIndexer:
         # Introspect in parallel (I/O bound - safe to use threads)
         max_workers = min(4, len(deps_to_introspect))
 
-        outcomes: Dict[int, tuple[Dict[str, List[str]] | None, Exception | None]] = {}
+        outcomes: dict[int, tuple[dict[str, list[str]] | None, Exception | None]] = {}
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             future_to_index = {
                 executor.submit(self._introspect_dep, dep, env): idx
@@ -647,13 +646,13 @@ class DependencyIndexer:
             )
 
     def _validate_manager_overrides(
-        self, introspection_cfg: Dict[str, Any]
-    ) -> Dict[str, bool]:
+        self, introspection_cfg: dict[str, Any]
+    ) -> dict[str, bool]:
         """Normalize per-manager enable overrides (core-01); unknown keys
         warn once and are ignored."""
         overrides = introspection_cfg.get("managers") or {}
         valid = {m.value for m in PackageManager}
-        normalized: Dict[str, bool] = {}
+        normalized: dict[str, bool] = {}
         for key, val in overrides.items():
             if key not in valid:
                 logger.warning("introspection_unknown_manager", manager=key)
@@ -693,7 +692,7 @@ class DependencyIndexer:
         return None
 
     def _env_for_dep(
-        self, dep: DependencySpec, env_cache: Dict[tuple, Optional[Path]]
+        self, dep: DependencySpec, env_cache: dict[tuple, Path | None]
     ) -> Path | None:
         """Resolve the toolchain env for a dep via ``_ENV_MATRIX`` (D1).
 
@@ -724,7 +723,7 @@ class DependencyIndexer:
 
     def _introspect_dep(
         self, dep: DependencySpec, env_path: Path | None
-    ) -> Dict[str, List[str]]:
+    ) -> dict[str, list[str]]:
         """Introspect a single dependency via its language route (dep-17).
 
         Routes through ``_LANGUAGE_INTROSPECTORS`` with the uniform
@@ -763,7 +762,7 @@ class DependencyIndexer:
 
     def _register_external_symbols(
         self,
-        symbols_to_add: List[tuple[str, str, str, str]],
+        symbols_to_add: list[tuple[str, str, str, str]],
         *,
         stdlib: bool = False,
     ) -> None:
@@ -827,7 +826,7 @@ class DependencyIndexer:
                 )
 
     def _add_symbols_to_scope(
-        self, dep: DependencySpec, symbols_map: Dict[str, List[str]]
+        self, dep: DependencySpec, symbols_map: dict[str, list[str]]
     ):
         """Add symbols from a package to the scope manager (batched for performance).
 
@@ -835,10 +834,10 @@ class DependencyIndexer:
         and a ``{language}:{name}`` namespaced key that language-hinted
         resolution prefers (T5).
         """
-        symbols_to_add: List[tuple[str, str, str, str]] = (
+        symbols_to_add: list[tuple[str, str, str, str]] = (
             []
         )  # (flat, namespaced, id, type)
-        registered_modules: Set[str] = set()
+        registered_modules: set[str] = set()
         suffix = "()." if dep.language == "python" else "#"
 
         for mod_path in sorted(symbols_map):
@@ -875,7 +874,7 @@ class DependencyIndexer:
 def build_dependency_index(
     root: Path,
     scope_manager: ScopeManager,
-    cfg: Dict[str, Any],
+    cfg: dict[str, Any],
     cache_dir: str | None = None,
 ) -> DependencyIndexStats:
     """Convenience function — the primary integration point for build/patch."""
@@ -884,11 +883,11 @@ def build_dependency_index(
 
 def build_workspace_manifest_rows(
     root: Path,
-    deps: List[DependencySpec] | None = None,
+    deps: list[DependencySpec] | None = None,
     *,
     cache: Any | None = None,
     config: dict[str, Any] | None = None,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Build rows for the ``workspace_manifests`` artifact table.
 
     Emits one ``workspace`` row per manifest that yields package metadata
@@ -917,7 +916,7 @@ def build_workspace_manifest_rows(
         except ValueError:
             return str(path)
 
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
 
     primary_taken = False
     manifests = ManifestParser.detect_workspace_manifests(

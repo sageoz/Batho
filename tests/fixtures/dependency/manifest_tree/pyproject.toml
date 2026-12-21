@@ -1,0 +1,7 @@
+[project]
+name = "polyglot-root"
+version = "1.2.3"
+dependencies = ["pydantic>=2.0"]
+
+[project.optional-dependencies]
+test = ["pytest>=8.0"]

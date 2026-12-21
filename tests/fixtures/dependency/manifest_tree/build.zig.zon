@@ -1,0 +1,9 @@
+.{
+    .name = .polyglot,
+    .version = "1.0.0",
+    .dependencies = .{
+        .foo = .{
+            .url = "https://example.com/foo-0.2.0.tar.gz",
+        },
+    },
+}

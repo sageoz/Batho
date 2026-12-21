@@ -187,7 +187,7 @@ class TestManifestParserRequirementsTxt:
         parser = ManifestParser()
         req_file = temp_dir / "requirements.txt"
         req_file.write_text("")
-        deps = parser._parse_requirements_txt(req_file)
+        deps = parser.parse_manifests(temp_dir, config={})
         assert deps == []
 
     def test_parse_simple_requirements(self, temp_dir):
@@ -209,7 +209,7 @@ class TestManifestParserRequirementsTxt:
         parser = ManifestParser()
         req_file = temp_dir / "requirements.txt"
         req_file.write_text("requests>=2.31.0\nnumpy==1.24.0\n")
-        deps = parser._parse_requirements_txt(req_file)
+        deps = parser.parse_manifests(temp_dir, config={})
         assert len(deps) == 2
         assert deps[0].name == "requests"
         assert deps[0].version_spec == ">=2.31.0"
@@ -232,7 +232,7 @@ class TestManifestParserRequirementsTxt:
         parser = ManifestParser()
         req_file = temp_dir / "requirements.txt"
         req_file.write_text("# This is a comment\nrequests>=2.31.0\n")
-        deps = parser._parse_requirements_txt(req_file)
+        deps = parser.parse_manifests(temp_dir, config={})
         assert len(deps) == 1
         assert deps[0].name == "requests"
 
@@ -253,7 +253,7 @@ class TestManifestParserRequirementsTxt:
         parser = ManifestParser()
         req_file = temp_dir / "requirements.txt"
         req_file.write_text("-e .\nrequests>=2.31.0\n")
-        deps = parser._parse_requirements_txt(req_file)
+        deps = parser.parse_manifests(temp_dir, config={})
         assert len(deps) == 1
         assert deps[0].name == "requests"
 
@@ -294,7 +294,7 @@ class TestManifestParserPackageJson:
                 "jest": "^29.0.0"
             }
         }))
-        deps = parser._parse_package_json(pkg_file)
+        deps = parser.parse_manifests(temp_dir, config={})
         assert len(deps) == 3
         
         dep_names = {d.name for d in deps}
@@ -319,7 +319,7 @@ class TestManifestParserPackageJson:
         parser = ManifestParser()
         pkg_file = temp_dir / "package.json"
         pkg_file.write_text("not valid json")
-        deps = parser._parse_package_json(pkg_file)
+        deps = parser.parse_manifests(temp_dir, config={})
         assert deps == []
 
 

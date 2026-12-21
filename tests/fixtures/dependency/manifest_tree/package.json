@@ -1,0 +1,6 @@
+{
+  "name": "polyglot-root",
+  "version": "1.0.0",
+  "dependencies": {"express": "^4.18.0"},
+  "devDependencies": {"jest": "^29.0.0"}
+}

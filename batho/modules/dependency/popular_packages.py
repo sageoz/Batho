@@ -19,19 +19,9 @@ class PopularPackagesDB:
     Uses set-based lookup for O(1) performance and caches package name sets.
     """
 
-    _instance: PopularPackagesDB | None = None
-    _data: dict[str, Any] = {}
-    _package_sets: dict[str, set[str]] = {}
-
-    def __new__(cls, db_path: Path | None = None):
-        if cls._instance is None:
-            cls._instance = super().__new__(cls)
-            cls._instance._initialized = False
-        return cls._instance
-
     def __init__(self, db_path: Path | None = None):
-        if self._initialized:
-            return
+        self._data: dict[str, Any] = {}
+        self._package_sets: dict[str, set[str]] = {}
 
         if db_path is None:
             db_env = os.environ.get("BATHO_POPULAR_PACKAGES_PATH")
@@ -44,7 +34,6 @@ class PopularPackagesDB:
         self.db_path = db_path
         self._load()
         self._build_package_sets()
-        self._initialized = True
 
     def _load(self) -> None:
         if self.db_path and self.db_path.exists():

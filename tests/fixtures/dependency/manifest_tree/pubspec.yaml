@@ -1,0 +1,6 @@
+name: polyglot_root
+version: 1.0.0
+dependencies:
+  http: ^1.1.0
+dev_dependencies:
+  test: ^1.24.0

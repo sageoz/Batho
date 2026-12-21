@@ -228,8 +228,8 @@ class TestDependencyKindTagging:
             optionalDependencies={"fsevents": "*"},
         ))
         deps = {d.name: d.kind
-                for d in ManifestParser()._parse_package_json(
-                    tmp_path / "package.json")}
+                for d in ManifestParser(workspace_config={}).parse_manifests(
+                    tmp_path, config={})}
         assert deps == {"react": "runtime", "vitest": "dev",
                         "fsevents": "optional"}
 
@@ -248,8 +248,8 @@ docs = ["sphinx"]
 dev = ["ruff"]
 """.lstrip())
         deps = {d.name: d.kind
-                for d in ManifestParser()._parse_pyproject_toml(
-                    tmp_path / "pyproject.toml")}
+                for d in ManifestParser(workspace_config={}).parse_manifests(
+                    tmp_path, config={})}
         assert deps == {"pydantic": "runtime", "pytest": "test",
                         "sphinx": "optional", "ruff": "dev"}
 
@@ -269,8 +269,8 @@ black = "^24"
 pytest = "^8"
 """.lstrip())
         deps = {d.name: d.kind
-                for d in ManifestParser()._parse_pyproject_toml(
-                    tmp_path / "pyproject.toml")}
+                for d in ManifestParser(workspace_config={}).parse_manifests(
+                    tmp_path, config={})}
         assert deps == {"requests": "runtime", "black": "dev",
                         "pytest": "test"}
 
@@ -278,8 +278,10 @@ pytest = "^8"
         for filename, expected in (("requirements.txt", "runtime"),
                                    ("requirements-dev.txt", "dev"),
                                    ("requirements-test.txt", "test")):
-            p = _write(tmp_path / filename, "requests>=2\n")
-            (dep,) = ManifestParser()._parse_requirements_txt(p)
+            sub = tmp_path / filename
+            _write(sub / filename, "requests>=2\n")
+            (dep,) = ManifestParser(workspace_config={}).parse_manifests(
+                sub, config={})
             assert dep.kind == expected
 
     def test_cargo_dev_deps(self, tmp_path):
@@ -295,8 +297,8 @@ serde = "1"
 criterion = "0.5"
 """.lstrip())
         deps = {d.name: d.kind
-                for d in ManifestParser()._parse_cargo_toml(
-                    tmp_path / "Cargo.toml")}
+                for d in ManifestParser(workspace_config={}).parse_manifests(
+                    tmp_path, config={})}
         assert deps == {"serde": "runtime", "criterion": "dev"}
 
     def test_pom_test_scope(self, tmp_path):
@@ -311,15 +313,16 @@ criterion = "0.5"
 </project>
 """.lstrip())
         deps = {d.name: d.kind
-                for d in ManifestParser()._parse_pom_xml(tmp_path / "pom.xml")}
+                for d in ManifestParser(workspace_config={}).parse_manifests(
+                    tmp_path, config={})}
         assert deps == {"g:a": "runtime", "junit:junit": "test"}
 
     def test_gradle_test_deps(self, tmp_path):
         _write(tmp_path / "build.gradle",
                "implementation 'g:a:1'\ntestImplementation 'j:junit:4'\n")
         deps = {d.name: d.kind
-                for d in ManifestParser()._parse_build_gradle(
-                    tmp_path / "build.gradle")}
+                for d in ManifestParser(workspace_config={}).parse_manifests(
+                    tmp_path, config={})}
         assert deps == {"g:a": "runtime", "j:junit": "test"}
 
 
@@ -513,62 +516,45 @@ class TestLanguageNamespacedResolution:
 class TestConfigOverrides:
     """T6: project.package override + workspace.manifest_dirs allow/deny."""
 
-    def test_project_package_override_wins(self, tmp_path, monkeypatch):
+    def test_project_package_override_wins(self, tmp_path):
         _write(tmp_path / "package.json", _package_json("nested", "9.9"))
-        from batho.modules.dependency import manifest_parser as mp
-        monkeypatch.setattr(
-            mp.ManifestParser, "_workspace_config",
-            classmethod(lambda cls: {"package": {
-                "manager": "pip", "name": "overridden", "version": "3.0.0"}}),
-        )
-        meta = ManifestParser.detect_project_metadata(tmp_path)
+        config = {"project": {"package": {
+            "manager": "pip", "name": "overridden", "version": "3.0.0"}}}
+        meta = ManifestParser.detect_project_metadata(tmp_path, config=config)
         assert (meta.manager, meta.name, meta.version) == (
             PackageManager.PIP, "overridden", "3.0.0")
 
-    def test_override_replaces_root_dir_in_map(self, tmp_path, monkeypatch):
+    def test_override_replaces_root_dir_in_map(self, tmp_path):
         from batho.modules.dependency import manifest_parser as mp
         _write(tmp_path / "pyproject.toml", _pyproject("auto"))
         _write(tmp_path / "sub" / "package.json", _package_json("sub"))
-        monkeypatch.setattr(
-            mp.ManifestParser, "_workspace_config",
-            classmethod(lambda cls: {"package": {
-                "manager": "cargo", "name": "forced", "version": "2.0"}}),
-        )
-        packages = mp.ManifestParser.detect_workspace_packages(tmp_path)
+        config = {"project": {"package": {
+            "manager": "cargo", "name": "forced", "version": "2.0"}}}
+        packages = mp.ManifestParser.detect_workspace_packages(tmp_path, config=config)
         assert packages["."][0].name == "forced"
         assert packages["."][0].manager.value == "cargo"
         assert packages["sub"][0].name == "sub"
 
-    def test_no_config_means_auto_detection(self, tmp_path, monkeypatch):
+    def test_no_config_means_auto_detection(self, tmp_path):
         from batho.modules.dependency import manifest_parser as mp
         _write(tmp_path / "pyproject.toml", _pyproject("auto"))
-        monkeypatch.setattr(
-            mp.ManifestParser, "_workspace_config",
-            classmethod(lambda cls: {}),
-        )
-        meta = mp.ManifestParser.detect_project_metadata(tmp_path)
+        meta = mp.ManifestParser.detect_project_metadata(tmp_path, config={})
         assert meta.name == "auto"
 
-    def test_manifest_dirs_deny_excludes_tree(self, tmp_path, monkeypatch):
+    def test_manifest_dirs_deny_excludes_tree(self, tmp_path):
         from batho.modules.dependency import manifest_parser as mp
         _write(tmp_path / "pyproject.toml", _pyproject("root"))
         _write(tmp_path / "docs-site" / "package.json", _package_json("docs"))
-        monkeypatch.setattr(
-            mp.ManifestParser, "_workspace_config",
-            classmethod(lambda cls: {"manifest_dirs": {"deny": ["docs-site"]}}),
-        )
-        found = mp.ManifestParser.find_manifests(tmp_path, "package.json")
+        config = {"workspace": {"manifest_dirs": {"deny": ["docs-site"]}}}
+        found = mp.ManifestParser.find_manifests(tmp_path, "package.json", config=config)
         assert found == []
         # root manifest unaffected by the deny rule
-        assert mp.ManifestParser.detect_project_metadata(tmp_path).name == "root"
+        assert mp.ManifestParser.detect_project_metadata(tmp_path, config=config).name == "root"
 
-    def test_manifest_dirs_allowlist(self, tmp_path, monkeypatch):
+    def test_manifest_dirs_allowlist(self, tmp_path):
         from batho.modules.dependency import manifest_parser as mp
         _write(tmp_path / "other" / "package.json", _package_json("other"))
         _write(tmp_path / "keep" / "package.json", _package_json("kept"))
-        monkeypatch.setattr(
-            mp.ManifestParser, "_workspace_config",
-            classmethod(lambda cls: {"manifest_dirs": ["sub"]}),
-        )
+        config = {"workspace": {"manifest_dirs": ["sub"]}}
         # allowlist excludes both root and docs-site manifests
-        assert mp.ManifestParser.find_manifests(tmp_path, "package.json") == []
+        assert mp.ManifestParser.find_manifests(tmp_path, "package.json", config=config) == []
