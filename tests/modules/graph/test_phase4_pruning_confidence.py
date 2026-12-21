@@ -923,10 +923,11 @@ class TestAmbiguousConfidence:
         # by checking the code path directly.
         import inspect
         from batho.mcp import tools as tools_module
+        from batho.mcp.tools_impl import overview_tools
 
-        # Find the graph_overview function source and verify it includes
-        # ambiguous_edge_count in the stats dict
-        source = inspect.getsource(tools_module)
+        # Legacy tools facade delegates to cohesive tools_impl modules; scan
+        # both for the graph_overview stats contract.
+        source = inspect.getsource(tools_module) + inspect.getsource(overview_tools)
         assert "ambiguous_edge_count" in source, (
             "graph_overview should include ambiguous_edge_count in stats"
         )

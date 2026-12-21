@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from batho.core.config import get_active_root
+from batho.core.config import ConfigRootNotSetError, get_active_root
 from batho.modules.extraction.package_roots import derived_module_variants
 from batho.utils.logging import get_logger
 
@@ -136,7 +136,10 @@ class ScopeManager:
     cross-file symbol resolution via a global symbol table.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, root: Path | str | None = None) -> None:
+        self._root: Path | None = (
+            Path(root).resolve() if root is not None else None
+        )
         self._local_data = threading.local()
 
         # Partitioned locks and data stores
@@ -341,7 +344,12 @@ class ScopeManager:
         included, matching the FQN variants registered by
         :meth:`define_global_symbol_qualified`.
         """
-        root = get_active_root()
+        root: Path | None = self._root
+        if root is None:
+            try:
+                root = get_active_root()
+            except ConfigRootNotSetError:
+                root = None
         module_parts: list[str] = []
         fp = Path(filepath)
         if root:
@@ -452,6 +460,9 @@ class ScopeManager:
             for module_dot, module_slash in pairs:
                 keys.append(f"{module_dot}.{name}")
                 keys.append(f"{module_slash}/{name}")
+                if clean_name != name:
+                    keys.append(f"{module_dot}.{clean_name}")
+                    keys.append(f"{module_slash}/{clean_name}")
             for key in keys:
                 partition = self._get_partition_key(key)
                 part_updates = updates.setdefault(partition, {})

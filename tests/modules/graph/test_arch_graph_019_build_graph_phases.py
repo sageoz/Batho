@@ -55,7 +55,7 @@ def test_arch_graph_019_rules_disabled_telemetry_is_false(tmp_path: Path) -> Non
     cfg.setdefault("rules", {})["enabled"] = False
     indexer = cg.CodeGraphIndexer(cache_path=str(tmp_path / "cache"), root=str(root))
     try:
-        with patch.object(cg, "get_config_cached", return_value=cfg):
+        with patch.object(cg, "resolve_runtime_config", return_value=cfg):
             indexer.build_graph(root=str(root), max_workers=1, ast_cache_enabled=False)
         assert indexer.build_stats["rules_enabled"] is False
         assert indexer.build_stats["rules"]["enabled"] is False

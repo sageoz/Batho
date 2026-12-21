@@ -37,7 +37,7 @@ def test_arch_graph_016_disabled_symbol_resolution_skips_stub_pass(
     cfg = copy.deepcopy(get_config_cached())
     cfg.setdefault("bsg", {}).setdefault("symbol_resolution", {})["enabled"] = False
     with patch.object(cg.CodeGraphIndexer, "resolve_contextual_stubs", _spy), patch.object(
-        cg, "get_config_cached", return_value=cfg
+        cg, "resolve_runtime_config", return_value=cfg
     ):
         indexer = cg.CodeGraphIndexer(cache_path=str(root), root=str(root))
         graph = indexer.build_graph(root=str(root), max_workers=1, write_callback=None)

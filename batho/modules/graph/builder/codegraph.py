@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
-from batho.core.config import get_active_root, get_config_cached
+from batho.core.config import get_active_root
 from batho.core.schemas import Entity, EntityType
 from batho.modules.extraction.extractor import ASTExtractor
 from batho.modules.extraction.package_roots import (
@@ -28,7 +28,11 @@ from batho.utils.logging import get_logger
 from batho.utils.memory_monitor import memory_monitor
 
 from batho.modules.graph.builder import reexports
-from batho.modules.graph.builder.build_context import BuildRequest, BuildRuntime
+from batho.modules.graph.builder.build_context import (
+    BuildRequest,
+    BuildRuntime,
+    resolve_runtime_config,
+)
 from batho.modules.graph.builder.build_finalize import BuildFinalizeMixin
 from batho.modules.graph.builder.build_phases import BuildPhasesMixin
 from batho.modules.graph.builder.indexing import IndexingMixin
@@ -222,7 +226,7 @@ class CodeGraphIndexer(
         if self._bsg_rules_loaded is None:
             self._bsg_rules_fingerprint = ""
             rules: list = []
-            cfg = get_config_cached()
+            cfg = resolve_runtime_config(self._root)
             from batho_plugin.rule_engine import effective_rules_config
             rules_cfg = effective_rules_config(cfg)
             self._bsg_fail_on_rule_error = bool(
@@ -256,7 +260,7 @@ class CodeGraphIndexer(
         must derive their AST cache variant from this same merged config so
         cache entries are visible across paths and never served stale.
         """
-        cfg = get_config_cached()
+        cfg = resolve_runtime_config(self._root)
         parsing_cfg = dict(cfg.get("bsg", {}).get("parsing", {}))
         extraction_cfg = cfg.get("extraction", {})
         if "extract_parameters" in extraction_cfg:
@@ -581,7 +585,7 @@ class CodeGraphIndexer(
             plugin_host=plugin_host,
         )
         runtime = BuildRuntime(
-            get_config=get_config_cached,
+            get_config=resolve_runtime_config,
             walk_ignored=walk_ignored_filtered,
             reset_package_roots=reset_package_root_caches,
             extract=extract_and_emit_parallel,
@@ -619,7 +623,7 @@ class CodeGraphIndexer(
                     runtime, settings, candidates
                 )
                 scope_manager = self._build_scope_manager(
-                    results, request.external_scope_manager
+                    results, request.external_scope_manager, settings.root_path
                 )
                 mat = self._build_materialize(graph, results, settings)
                 outcome = self._build_resolve_and_derive(

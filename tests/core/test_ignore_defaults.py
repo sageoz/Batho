@@ -130,34 +130,34 @@ class TestPatchDiscoveryHonorsIgnoreSpec:
     """Patch change detection must see the same files the build indexes (P1 fix)."""
 
     def test_collect_candidates_exclude_defaults(self, tmp_path):
-        from batho.modules.graph.incremental import _collect_candidate_files
+        from batho.modules.graph.incremental import collect_candidate_files
 
         (tmp_path / "pnpm-lock.yaml").write_text("lockfile", encoding="utf-8")
         (tmp_path / "main.py").write_text("x = 1", encoding="utf-8")
 
         spec = load_ignore_spec(tmp_path)
-        candidates = {p.name for p in _collect_candidate_files(tmp_path, ignore_spec=spec)}
+        candidates = {p.name for p in collect_candidate_files(tmp_path, ignore_spec=spec)}
         assert "main.py" in candidates
         assert "pnpm-lock.yaml" not in candidates
 
     def test_collect_candidates_include_when_defaults_off(self, tmp_path):
-        from batho.modules.graph.incremental import _collect_candidate_files
+        from batho.modules.graph.incremental import collect_candidate_files
 
         (tmp_path / "pnpm-lock.yaml").write_text("lockfile", encoding="utf-8")
         (tmp_path / "main.py").write_text("x = 1", encoding="utf-8")
 
         spec = load_ignore_spec(tmp_path, use_defaults=False)
-        candidates = {p.name for p in _collect_candidate_files(tmp_path, ignore_spec=spec)}
+        candidates = {p.name for p in collect_candidate_files(tmp_path, ignore_spec=spec)}
         assert "pnpm-lock.yaml" in candidates
         assert "main.py" in candidates
 
     def test_collect_candidates_default_spec_still_ignores_defaults(self, tmp_path):
-        from batho.modules.graph.incremental import _collect_candidate_files
+        from batho.modules.graph.incremental import collect_candidate_files
 
         (tmp_path / "pnpm-lock.yaml").write_text("lockfile", encoding="utf-8")
         (tmp_path / "main.py").write_text("x = 1", encoding="utf-8")
 
-        candidates = {p.name for p in _collect_candidate_files(tmp_path)}
+        candidates = {p.name for p in collect_candidate_files(tmp_path)}
         assert "pnpm-lock.yaml" not in candidates
         assert "main.py" in candidates
 
@@ -195,7 +195,7 @@ class TestSkipBreakdown:
 
         cfg = copy.deepcopy(get_config_with_root(tmp_path))
         cfg.setdefault("indexer", {})["ignore_defaults"] = False
-        monkeypatch.setattr(codegraph_mod, "get_config_cached", lambda: cfg)
+        monkeypatch.setattr(codegraph_mod, "resolve_runtime_config", lambda root: cfg)
 
         set_active_root(tmp_path)
         try:

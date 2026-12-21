@@ -9,8 +9,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from batho.core.config import get_config_cached
 from batho.core.schemas import Entity, Relationship
+from batho.modules.graph.builder.build_context import resolve_runtime_config
 from batho.modules.storage.cache.unified_cache import build_ast_cache_variant
 from batho.utils.file_io import read_file_bytes
 from batho.utils.hash import compute_bytes_hash
@@ -93,7 +93,9 @@ class IndexingMixin:
         configured_max_file_size_kb = (
             max_file_size_kb
             if max_file_size_kb is not None
-            else get_config_cached()["indexer"]["max_file_size_kb"]
+            else resolve_runtime_config(getattr(self, "_root", None))["indexer"][
+                "max_file_size_kb"
+            ]
         )
 
         content = read_file_bytes(filepath, max_size_kb=configured_max_file_size_kb, detect_binary=True)
@@ -140,7 +142,9 @@ class IndexingMixin:
                 )
 
         # Cache the extracted entities if cache is enabled
-        bsg_cache_cfg = get_config_cached().get("bsg", {}).get("cache", {})
+        bsg_cache_cfg = resolve_runtime_config(getattr(self, "_root", None)).get(
+            "bsg", {}
+        ).get("cache", {})
         if bsg_cache_cfg.get("enabled"):
             try:
                 stat_info = Path(filepath).stat()

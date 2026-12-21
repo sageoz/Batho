@@ -160,8 +160,3 @@ def collect_candidate_files(root: Path, ignore_spec: Any = None) -> list[Path]:
         except (OSError, PermissionError):
             continue
     return candidates
-
-
-# Transitional private alias for storage/legacy callers not yet migrated to
-# the public contract (storage/arrow_bundle/incremental.py and tests/core).
-_collect_candidate_files = collect_candidate_files

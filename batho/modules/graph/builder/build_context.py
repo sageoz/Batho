@@ -12,6 +12,19 @@ from pathlib import Path
 from typing import Any, Callable
 
 
+def resolve_runtime_config(root: Path | None) -> dict[str, Any]:
+    """Resolve effective config from an explicit root (no ambient default).
+
+    ``None`` is reserved for legacy direct-callers that already bound the
+    active root explicitly; normal build/indexer paths always pass the root.
+    """
+    from batho.core.config import get_config_cached, get_config_for_root
+
+    if root is None:
+        return get_config_cached()
+    return get_config_for_root(root)
+
+
 @dataclass(frozen=True, slots=True)
 class BuildRuntime:
     """Process dependencies injected from the orchestrating module.
@@ -20,7 +33,7 @@ class BuildRuntime:
     (config loader, directory walker, package-root reset, extraction entry).
     """
 
-    get_config: Callable[[], dict[str, Any]]
+    get_config: Callable[[Path | None], dict[str, Any]]
     walk_ignored: Callable[..., Any]
     reset_package_roots: Callable[[], None]
     extract: Callable[..., Any]

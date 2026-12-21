@@ -12,8 +12,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from batho.core.config import get_config_cached
 from batho.core.schemas import Entity, EntityType, Relationship, RelationshipType
+from batho.modules.graph.builder.build_context import resolve_runtime_config
 
 from batho.modules.graph.builder.resolution.common import (
     DOC_LINK_MAX_BYTES,
@@ -109,7 +109,7 @@ class PostProcessMixin:
     def _collect_consistency_issues(
         self, graph: "GraphBackend"
     ) -> tuple[list[str], dict[str, int], bool, bool]:
-        cfg = get_config_cached()
+        cfg = resolve_runtime_config(getattr(self, "_root", None))
         graph_cfg = cfg.get("graph", {}) if isinstance(cfg, dict) else {}
         cycle_cfg = graph_cfg.get("cycle_detection", {}) if isinstance(graph_cfg, dict) else {}
         cycle_enabled = bool(cycle_cfg.get("enabled", True))
@@ -177,7 +177,7 @@ class PostProcessMixin:
         if entity is None:
             return False
 
-        cfg = get_config_cached()
+        cfg = resolve_runtime_config(getattr(self, "_root", None))
         graph_cfg = cfg.get("graph", {}) if isinstance(cfg, dict) else {}
         orphan_cfg = graph_cfg.get("orphan_pruning", {}) if isinstance(graph_cfg, dict) else {}
         keep_entry = (
@@ -207,7 +207,7 @@ class PostProcessMixin:
         keep_exports: bool | None = None,
         keep_entry_points: bool | None = None,
     ) -> int:
-        cfg = get_config_cached()
+        cfg = resolve_runtime_config(getattr(self, "_root", None))
         graph_cfg = cfg.get("graph", {}) if isinstance(cfg, dict) else {}
         orphan_cfg = graph_cfg.get("orphan_pruning", {}) if isinstance(graph_cfg, dict) else {}
         if not bool(orphan_cfg.get("enabled", True)):

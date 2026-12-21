@@ -153,7 +153,7 @@ class BuildPhasesMixin:
         self._plugin_cache_fingerprint = ""
         if self._plugin_host is not None:
             try:
-                plugins_cfg = runtime.get_config().get("plugins", {}) or {}
+                plugins_cfg = runtime.get_config(root_path).get("plugins", {}) or {}
                 if plugins_cfg.get("fingerprint_in_cache", True):
                     from batho_plugin.fingerprint import fingerprint_from_host
 
@@ -185,7 +185,7 @@ class BuildPhasesMixin:
             ):
                 raise ValueError("extensions must be a list of strings or None")
 
-        cfg = runtime.get_config()
+        cfg = runtime.get_config(root_path)
         memory_cfg = cfg.get("memory", {})
         return root_path, cfg, memory_cfg
 
@@ -657,10 +657,13 @@ class BuildPhasesMixin:
         return results, extract_errors, merged_audit
 
     def _build_scope_manager(
-        self, results: list[tuple], external_scope_manager: Any
+        self,
+        results: list[tuple],
+        external_scope_manager: Any,
+        root_path: Path,
     ) -> ScopeManager:
         """Populate the ScopeManager from worker global manifests."""
-        scope_manager = ScopeManager()
+        scope_manager = ScopeManager(root=root_path)
         scope_entries: list[tuple[str, str, str, str]] = []
         for result in results:
             # 8-tuple: (filepath, content_hash, hollow_bytes, rel_bytes,

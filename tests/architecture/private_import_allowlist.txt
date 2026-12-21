@@ -9,7 +9,6 @@ batho/mcp/merged/refine_validate.py | batho.modules.graph.community | _CLUSTERIN
 batho/modules/enrich/fixture_gate.py | batho_plugin.rule_engine | _detect_rule_conflicts | ARCH-SDK-008, ARCH-XCUT-002
 batho/modules/extraction/pipeline.py | batho.modules.storage.arrow_bundle.helpers | _minify_graph_payload | ARCH-XCUT-002
 batho/modules/integrity/checkers/graph_checker.py | batho.core.config.loader | _get_config_cached_for_root | ARCH-XCUT-002
-batho/modules/storage/arrow_bundle/incremental.py | batho.modules.graph.incremental | _collect_candidate_files | ARCH-XCUT-002
 batho/orchestrator/plugin_service.py | batho_plugin.rule_engine | _agent_plugins_dir_for, _discover_packaged_plugins, _effective_custom_rules_dir, _plugin_alias, _plugin_file_state, _resolve_custom_rules_path | ARCH-ENRICH-001, ARCH-MCP-015, ARCH-SDK-008
 sdk/batho_plugin/external/__init__.py | batho_plugin.packs | _is_rule_plugin_file | ARCH-SDK-008
 batho/mcp/_support/context.py | batho.utils.path_sanitizer | _canonicalize_untrusted_path | ARCH-MCP-MERGED-038, ARCH-XCUT-002

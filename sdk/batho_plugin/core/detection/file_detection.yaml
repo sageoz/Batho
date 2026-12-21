@@ -46,13 +46,8 @@ data:
       ".hrl": erlang
       ".ml": ocaml
       ".mli": ocaml
-      ".fml": ocaml
-      ".fsi": ocaml
       ".lua": lua
       ".r": r
-      ".R": r
-      ".rdata": r
-      ".rds": r
       ".pl": perl
       ".pm": perl
       ".v": verilog

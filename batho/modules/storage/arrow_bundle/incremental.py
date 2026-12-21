@@ -49,14 +49,14 @@ class IncrementalEngine:
         build would index (config-driven ignore settings); when omitted, a
         default spec (built-in defaults + .gitignore) is used.
         """
-        from batho.modules.graph.incremental import _collect_candidate_files
+        from batho.modules.graph.incremental import collect_candidate_files
 
         known_tracking = self.db.get_all_file_tracking()
         max_bytes = (max_file_size_kb * 1024) if max_file_size_kb else None
         changes: list[FileChange] = []
         current_files: set[str] = set()
 
-        for abs_path in _collect_candidate_files(root, ignore_spec=ignore_spec):
+        for abs_path in collect_candidate_files(root, ignore_spec=ignore_spec):
             try:
                 rel = abs_path.relative_to(root).as_posix()
             except ValueError:
