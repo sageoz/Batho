@@ -230,7 +230,7 @@ def register_search_tools(app: FastMCP, rt: ToolRuntime) -> None:
                         filtered.column("target_id").combine_chunks(),
                     ])
                     ids = pc.unique(all_ids)
-                    if ids.length > 0:
+                    if len(ids) > 0:
                         table = table.filter(pc.is_in(table.column("entity_id"), value_set=ids))
                     else:
                         table = table.slice(0, 0)
