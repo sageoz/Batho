@@ -19,7 +19,7 @@ from batho.modules.graph.builder.resolution.common import (
     DOC_LINK_MAX_BYTES,
     DOC_LINK_MAX_TARGETS,
 )
-from batho.modules.graph.builder.updater import IncrementalGraphUpdater
+from batho.modules.graph.builder.updater import validate_graph_consistency
 
 if TYPE_CHECKING:
     from batho.modules.graph.builder.protocol import GraphBackend
@@ -118,8 +118,7 @@ class PostProcessMixin:
         issues: list[str] = []
         cycle_counts = {"imports": 0, "inherits": 0}
 
-        updater = IncrementalGraphUpdater()
-        broken_relationships = not updater.validate_graph_consistency(graph)
+        broken_relationships = not validate_graph_consistency(graph)
         if broken_relationships:
             issues.append("Broken relationships detected in graph")
 

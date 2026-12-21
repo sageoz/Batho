@@ -46,7 +46,7 @@ class InMemoryGraph:
         # RLock (reentrant) so public methods that already acquire _lock
         # (add_entity, add_relationship, ...) can be invoked safely from
         # within an outer `with self._lock:` critical section in callers
-        # such as GraphUpdater.remove_entities_for_file /
+        # such as IncrementalGraphUpdater.remove_entities_for_file /
         # add_entities_for_file. This keeps each multi-entity mutation
         # atomic without deadlocking.
         self._lock = threading.RLock()

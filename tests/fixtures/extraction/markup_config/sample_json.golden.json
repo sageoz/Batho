@@ -1,0 +1,267 @@
+{
+  "entities": [
+    {
+      "ast_node_type": null,
+      "children_order": [
+        "ent|SECTION|sample.json|0|98|1|1|root"
+      ],
+      "enclosing_end_byte": null,
+      "enclosing_start_byte": null,
+      "end_byte": 98,
+      "end_line": 7,
+      "file": "sample.json",
+      "id": "ent|DOCUMENT|sample.json|0|98|1|7|document",
+      "id_override": null,
+      "is_documentation": false,
+      "metadata": {
+        "language": "json",
+        "section_count": 3,
+        "setting_count": 3
+      },
+      "name": "document",
+      "parent_id": null,
+      "signature": null,
+      "start_byte": 0,
+      "start_line": 1,
+      "type": "DOCUMENT"
+    },
+    {
+      "ast_node_type": null,
+      "children_order": [
+        "ent|SETTING|sample.json|0|98|1|1|root.name"
+      ],
+      "enclosing_end_byte": null,
+      "enclosing_start_byte": null,
+      "end_byte": 98,
+      "end_line": 1,
+      "file": "sample.json",
+      "id": "ent|SECTION|sample.json|0|98|1|1|root",
+      "id_override": null,
+      "is_documentation": false,
+      "metadata": {
+        "key_count": 4,
+        "language": "json",
+        "value_type": "object"
+      },
+      "name": "root",
+      "parent_id": "ent|DOCUMENT|sample.json|0|98|1|7|document",
+      "signature": null,
+      "start_byte": 0,
+      "start_line": 1,
+      "type": "SECTION"
+    },
+    {
+      "ast_node_type": null,
+      "children_order": [
+        "ent|SETTING|sample.json|0|98|1|1|root.version"
+      ],
+      "enclosing_end_byte": null,
+      "enclosing_start_byte": null,
+      "end_byte": 98,
+      "end_line": 1,
+      "file": "sample.json",
+      "id": "ent|SETTING|sample.json|0|98|1|1|root.name",
+      "id_override": null,
+      "is_documentation": false,
+      "metadata": {
+        "language": "json",
+        "value": "demo"
+      },
+      "name": "root.name",
+      "parent_id": "ent|SECTION|sample.json|0|98|1|1|root",
+      "signature": null,
+      "start_byte": 0,
+      "start_line": 1,
+      "type": "SETTING"
+    },
+    {
+      "ast_node_type": null,
+      "children_order": [
+        "ent|SECTION|sample.json|0|98|1|1|root.nested"
+      ],
+      "enclosing_end_byte": null,
+      "enclosing_start_byte": null,
+      "end_byte": 98,
+      "end_line": 1,
+      "file": "sample.json",
+      "id": "ent|SETTING|sample.json|0|98|1|1|root.version",
+      "id_override": null,
+      "is_documentation": false,
+      "metadata": {
+        "language": "json",
+        "value": 1
+      },
+      "name": "root.version",
+      "parent_id": "ent|SETTING|sample.json|0|98|1|1|root.name",
+      "signature": null,
+      "start_byte": 0,
+      "start_line": 1,
+      "type": "SETTING"
+    },
+    {
+      "ast_node_type": null,
+      "children_order": [
+        "ent|SETTING|sample.json|0|98|1|1|root.nested.enabled"
+      ],
+      "enclosing_end_byte": null,
+      "enclosing_start_byte": null,
+      "end_byte": 98,
+      "end_line": 1,
+      "file": "sample.json",
+      "id": "ent|SECTION|sample.json|0|98|1|1|root.nested",
+      "id_override": null,
+      "is_documentation": false,
+      "metadata": {
+        "key_count": 1,
+        "language": "json",
+        "value_type": "object"
+      },
+      "name": "root.nested",
+      "parent_id": "ent|SETTING|sample.json|0|98|1|1|root.version",
+      "signature": null,
+      "start_byte": 0,
+      "start_line": 1,
+      "type": "SECTION"
+    },
+    {
+      "ast_node_type": null,
+      "children_order": [
+        "ent|SECTION|sample.json|0|98|1|1|root.items"
+      ],
+      "enclosing_end_byte": null,
+      "enclosing_start_byte": null,
+      "end_byte": 98,
+      "end_line": 1,
+      "file": "sample.json",
+      "id": "ent|SETTING|sample.json|0|98|1|1|root.nested.enabled",
+      "id_override": null,
+      "is_documentation": false,
+      "metadata": {
+        "language": "json",
+        "value": true
+      },
+      "name": "root.nested.enabled",
+      "parent_id": "ent|SECTION|sample.json|0|98|1|1|root.nested",
+      "signature": null,
+      "start_byte": 0,
+      "start_line": 1,
+      "type": "SETTING"
+    },
+    {
+      "ast_node_type": null,
+      "children_order": [],
+      "enclosing_end_byte": null,
+      "enclosing_start_byte": null,
+      "end_byte": 98,
+      "end_line": 1,
+      "file": "sample.json",
+      "id": "ent|SECTION|sample.json|0|98|1|1|root.items",
+      "id_override": null,
+      "is_documentation": false,
+      "metadata": {
+        "array_contents": "[\"alpha\", \"beta\"]",
+        "item_count": 2,
+        "language": "json",
+        "value_type": "array"
+      },
+      "name": "root.items",
+      "parent_id": "ent|SETTING|sample.json|0|98|1|1|root.nested.enabled",
+      "signature": null,
+      "start_byte": 0,
+      "start_line": 1,
+      "type": "SECTION"
+    }
+  ],
+  "relationships": [
+    {
+      "confidence": 1.0,
+      "definition_end_byte": 98,
+      "definition_start_byte": 0,
+      "id": "rel|ent%7CDOCUMENT%7Csample.json%7C0%7C98%7C1%7C7%7Cdocument|CONTAINS|ent%7CSECTION%7Csample.json%7C0%7C98%7C1%7C1%7Croot|||0|98|1|0",
+      "metadata": {
+        "line_number": 1
+      },
+      "reference_end_byte": null,
+      "reference_start_byte": null,
+      "roles": 0,
+      "source_id": "ent|DOCUMENT|sample.json|0|98|1|7|document",
+      "target_id": "ent|SECTION|sample.json|0|98|1|1|root",
+      "type": "CONTAINS"
+    },
+    {
+      "confidence": 1.0,
+      "definition_end_byte": 98,
+      "definition_start_byte": 0,
+      "id": "rel|ent%7CSECTION%7Csample.json%7C0%7C98%7C1%7C1%7Croot|CONTAINS|ent%7CSETTING%7Csample.json%7C0%7C98%7C1%7C1%7Croot.name|||0|98|1|0",
+      "metadata": {
+        "line_number": 1
+      },
+      "reference_end_byte": null,
+      "reference_start_byte": null,
+      "roles": 0,
+      "source_id": "ent|SECTION|sample.json|0|98|1|1|root",
+      "target_id": "ent|SETTING|sample.json|0|98|1|1|root.name",
+      "type": "CONTAINS"
+    },
+    {
+      "confidence": 1.0,
+      "definition_end_byte": 98,
+      "definition_start_byte": 0,
+      "id": "rel|ent%7CSECTION%7Csample.json%7C0%7C98%7C1%7C1%7Croot|CONTAINS|ent%7CSETTING%7Csample.json%7C0%7C98%7C1%7C1%7Croot.version|||0|98|1|0",
+      "metadata": {
+        "line_number": 1
+      },
+      "reference_end_byte": null,
+      "reference_start_byte": null,
+      "roles": 0,
+      "source_id": "ent|SECTION|sample.json|0|98|1|1|root",
+      "target_id": "ent|SETTING|sample.json|0|98|1|1|root.version",
+      "type": "CONTAINS"
+    },
+    {
+      "confidence": 1.0,
+      "definition_end_byte": 98,
+      "definition_start_byte": 0,
+      "id": "rel|ent%7CSECTION%7Csample.json%7C0%7C98%7C1%7C1%7Croot|CONTAINS|ent%7CSECTION%7Csample.json%7C0%7C98%7C1%7C1%7Croot.nested|||0|98|1|0",
+      "metadata": {
+        "line_number": 1
+      },
+      "reference_end_byte": null,
+      "reference_start_byte": null,
+      "roles": 0,
+      "source_id": "ent|SECTION|sample.json|0|98|1|1|root",
+      "target_id": "ent|SECTION|sample.json|0|98|1|1|root.nested",
+      "type": "CONTAINS"
+    },
+    {
+      "confidence": 1.0,
+      "definition_end_byte": 98,
+      "definition_start_byte": 0,
+      "id": "rel|ent%7CSECTION%7Csample.json%7C0%7C98%7C1%7C1%7Croot.nested|CONTAINS|ent%7CSETTING%7Csample.json%7C0%7C98%7C1%7C1%7Croot.nested.enabled|||0|98|1|0",
+      "metadata": {
+        "line_number": 1
+      },
+      "reference_end_byte": null,
+      "reference_start_byte": null,
+      "roles": 0,
+      "source_id": "ent|SECTION|sample.json|0|98|1|1|root.nested",
+      "target_id": "ent|SETTING|sample.json|0|98|1|1|root.nested.enabled",
+      "type": "CONTAINS"
+    },
+    {
+      "confidence": 1.0,
+      "definition_end_byte": 98,
+      "definition_start_byte": 0,
+      "id": "rel|ent%7CSECTION%7Csample.json%7C0%7C98%7C1%7C1%7Croot|CONTAINS|ent%7CSECTION%7Csample.json%7C0%7C98%7C1%7C1%7Croot.items|||0|98|1|0",
+      "metadata": {
+        "line_number": 1
+      },
+      "reference_end_byte": null,
+      "reference_start_byte": null,
+      "roles": 0,
+      "source_id": "ent|SECTION|sample.json|0|98|1|1|root",
+      "target_id": "ent|SECTION|sample.json|0|98|1|1|root.items",
+      "type": "CONTAINS"
+    }
+  ]
+}

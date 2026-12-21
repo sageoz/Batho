@@ -31,7 +31,9 @@ _HEADER_PATTERN = re.compile(r"^(#{1,6})\s+(.+)$", re.MULTILINE)
 _CODE_BLOCK_PATTERN = re.compile(r"```(\w*)\n(.*?)```", re.DOTALL)
 _LIST_PATTERN = re.compile(r"^(\s*[-*+]\s+|\s*\d+\.\s+)(.+)$", re.MULTILINE)
 _TABLE_PATTERN = re.compile(
-    r"^\|(.+)\|\n\|[-:\s|]+\|\n((?:\|.+\|\n?)+)",
+    r"^\|(?P<header>[^\n|]+(?:\|[^\n|]+)*)\|[ \t]*\n"
+    r"^\|[-:\s|]+\|[ \t]*\n"
+    r"(?P<rows>(?:^\|[^\n]*\|[ \t]*\n?)+)",
     re.MULTILINE,
 )
 _LINK_PATTERN = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
@@ -296,8 +298,10 @@ class MarkdownExtractor(MarkupConfigExtractor):
                         )
                     )
 
-            # Extract links: [text](url)
+            # Extract links: [text](url) — skip images validated separately below
             for match in _LINK_PATTERN.finditer(content):
+                if match.start() > 0 and content[match.start() - 1] == "!":
+                    continue
                 text = match.group(1)
                 url = match.group(2)
                 line_no = get_line_from_offset(match.start())
@@ -368,7 +372,11 @@ class MarkdownExtractor(MarkupConfigExtractor):
                         )
                     )
 
-        except UnicodeDecodeError:
-            pass
+        except UnicodeDecodeError as e:
+            self.logger.debug(
+                "markdown_references_decode_error",
+                filepath=filepath,
+                error=str(e),
+            )
 
         return relationships

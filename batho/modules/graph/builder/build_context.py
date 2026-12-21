@@ -58,6 +58,7 @@ class BuildRequest:
     external_scope_manager: Any = None
     graph_backend: str | None = None
     skip_orphan_pruning: bool = False
+    # Experimental: in-memory backend only; Arrow builds force eager resolution.
     lazy_stub_resolution: bool = False
     progress_callback: Callable[[int], None] | None = None
     progress_discovered_callback: Callable[[int], None] | None = None

@@ -210,6 +210,23 @@ _NATIVE_LANGUAGES: frozenset[str] = frozenset(
 
 # Cache for language availability checks
 _language_available_cache: dict[str, bool] = {}
+_language_unavailable_logged: set[str] = set()
+
+
+def reset_language_availability_cache() -> None:
+    """Clear cached availability verdicts (tests and long-lived workers)."""
+    _language_available_cache.clear()
+    _language_unavailable_logged.clear()
+
+
+def is_language_extractable(language: str) -> bool:
+    """True when a registered extractor class exists for *language*."""
+    lang = language.lower()
+    if lang in _NATIVE_LANGUAGES:
+        return True
+    if not _LANG_TO_CLASS:
+        _build_class_map()
+    return lang in _LANG_TO_CLASS
 
 
 def is_language_available(language: str) -> bool:
@@ -232,7 +249,8 @@ def is_language_available(language: str) -> bool:
         _language_available_cache[language] = True
         return True
 
-    # Check cache first
+    # Check cache first (both positive and negative verdicts are cached so
+    # unextractable names never repeat the exception/warning per file).
     if language in _language_available_cache:
         return _language_available_cache[language]
 
@@ -240,20 +258,26 @@ def is_language_available(language: str) -> bool:
     ts_identifier = _TREE_SITTER_LANGUAGES.get(language, language)
 
     try:
-        # Try to get the language parser.
-        # Cache only successful checks so transient failures (e.g., temporary
-        # monkeypatches in tests) do not permanently poison future lookups.
         get_language(ts_identifier)
         _language_available_cache[language] = True
         _logger.debug("language_available", lang=language, ts_identifier=ts_identifier)
         return True
     except Exception as e:
-        _logger.warning(
-            "language_not_available",
-            lang=language,
-            ts_identifier=ts_identifier,
-            error=str(e),
-        )
+        _language_available_cache[language] = False
+        if language not in _language_unavailable_logged:
+            _language_unavailable_logged.add(language)
+            _logger.warning(
+                "language_not_available",
+                lang=language,
+                ts_identifier=ts_identifier,
+                error=str(e),
+            )
+        else:
+            _logger.debug(
+                "language_not_available_cached",
+                lang=language,
+                ts_identifier=ts_identifier,
+            )
         return False
 
 
@@ -347,6 +371,15 @@ def _get_extractor_instance(language: str) -> ASTExtractor | None:
         A singleton extractor instance, or ``None`` if the language is not
         supported or the parser is not available.
     """
+    # Unextractable names have no class; reject them before probing the
+    # tree-sitter pack so they cannot log availability warnings per file.
+    if not is_language_extractable(language):
+        _logger.debug(
+            "get_extractor_no_class",
+            lang=language,
+        )
+        return None
+
     # Check if language parser is available (graceful degradation)
     if not is_language_available(language):
         _logger.debug(

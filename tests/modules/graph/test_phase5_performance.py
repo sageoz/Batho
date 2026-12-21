@@ -704,7 +704,7 @@ def main():
             # Now resolve on-demand using a fresh scope manager with
             # project symbols re-registered
             sm = ScopeManager()
-            indexer._register_project_symbols(graph, sm)
+            indexer._register_project_symbols(graph, sm, root=root.resolve())
 
             resolved_count = 0
             pruned_count = 0

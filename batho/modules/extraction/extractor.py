@@ -800,6 +800,74 @@ def _expand_import_targets(raw: str) -> list[str]:
     return candidates
 
 
+def _module_source_identity(
+    filepath: str,
+    package: PackageMetadata | None,
+) -> tuple[str, str, bool]:
+    """Deterministic module identity for file-scoped import sources.
+
+    Returns ``(module_entity_id, module_path, needs_extractor_entity)``. The
+    id mirrors ``_register_module_entities`` (same prefix + INIT_STEMS
+    stripping) so a downstream build attaches module-level import edges to
+    the synthesized MODULE entity; when the module id cannot be minted
+    downstream (root-level ``index.*``/``__init__.*`` falling back to the raw
+    stem), the extractor mints the id as a MODULE entity so the source is
+    always real.
+    """
+    from batho.core.config import ConfigRootNotSetError, get_active_root
+    from batho.modules.extraction.package_roots import (
+        INIT_STEMS,
+        MODULE_ENTITY_EXTS,
+    )
+
+    path_obj = Path(filepath)
+    try:
+        rel = path_obj.relative_to(get_active_root())
+    except (ValueError, ConfigRootNotSetError, OSError):
+        rel = path_obj
+    suffix = rel.suffix.lower()
+    raw_parts = [p for p in rel.with_suffix("").as_posix().split("/") if p]
+    parts = list(raw_parts)
+    if parts and parts[-1].endswith(".d") and suffix in (".ts", ".mts", ".cts"):
+        parts[-1] = parts[-1][:-2]
+    init_exts = INIT_STEMS.get(parts[-1] if parts else "")
+    if init_exts and suffix in init_exts:
+        parts = parts[:-1]
+    prefix = (
+        f"batho {package.manager.value} {package.name} {package.version} "
+        if package is not None
+        else "batho local project 0.0.0 "
+    )
+    if suffix in MODULE_ENTITY_EXTS and parts:
+        dotted = ".".join(parts)
+        return f"{prefix}{'/'.join(parts)}/", dotted, False
+    if raw_parts:
+        dotted = ".".join(raw_parts)
+        return f"{prefix}{'/'.join(raw_parts)}/", dotted, True
+    stem = rel.stem or rel.name or "module"
+    return f"{prefix}{stem}/", stem, True
+
+
+def _expand_import_target_groups(
+    raw: str,
+) -> list[tuple[str, tuple[str, ...]]]:
+    """Group expanded import targets into canonical target + fallback variants.
+
+    Brace-group expansions produce distinct canonical targets (one edge each);
+    leaf fallbacks for a single path become metadata variants letting the
+    resolver try alternates instead of materializing parallel stubs.
+    """
+    targets = _expand_import_targets(raw)
+    if not targets:
+        return []
+    normalized = _normalize_import_target(raw)
+    if "{" in normalized and "}" in normalized:
+        return [(target, ()) for target in targets]
+    primary = targets[0]
+    variants = tuple(target for target in targets[1:] if target != primary)
+    return [(primary, variants)]
+
+
 # ---------------------------------------------------------------------------
 # ASTExtractor — base class for tree-sitter extractors
 # ---------------------------------------------------------------------------
@@ -1587,6 +1655,7 @@ class ASTExtractor(abc.ABC):
         def _make_contextual_stub(
             ref_text: str, line: int, rel_type: RelationshipType, caller_scope: str,
             receiver_aliases: dict | None = None,
+            import_variants: tuple[str, ...] = (),
         ) -> Entity:
             # The ref key is dot-normalized (_stub_ref_key) so the "::" scope
             # separator stays unambiguous for Rust/Ruby scoped ref text;
@@ -1616,6 +1685,8 @@ class ASTExtractor(abc.ABC):
                 # The resolver consults it to type receivers (`pa = pyarrow`
                 # → pa.array) instead of leaving the stub pending.
                 meta["receiver_aliases"] = receiver_aliases
+            if import_variants:
+                meta["import_target_variants"] = list(import_variants)
             return Entity(
                 # T13: stubs are EXTERNAL_SYMBOL entities (UNRESOLVED is
                 # deprecated); the "unresolved:" ID prefix keeps
@@ -2235,34 +2306,59 @@ class ASTExtractor(abc.ABC):
                 elif rel_type == RelationshipType.IMPORTS:
                     source_ent = _find_enclosing(node.start_byte)
                     if source_ent is None:
-                        # T11/T12 (b8c0d2e4): For top-level dynamic imports and
-                        # re-exports, prefer a MODULE/NAMESPACE entity as the
-                        # source; fall back to the first entity only if none exists.
-                        if cap_name.startswith("ref.dynamic_import") or cap_name.startswith("ref.re_export"):
-                            source_ent = next(
-                                (e for e in sorted_ents if e.type in (EntityType.MODULE, EntityType.NAMESPACE)),
-                                sorted_ents[0] if sorted_ents else None,
+                        module_id, module_path, needs_entity = _module_source_identity(
+                            filepath, package
+                        )
+                        source_id = module_id
+                        if (
+                            (needs_entity or not entities)
+                            and module_id not in unresolved_emitted
+                        ):
+                            unresolved_emitted.add(module_id)
+                            name_parts = module_path.split(".") if module_path else [module_id]
+                            unresolved_entities.append(
+                                Entity(
+                                    type=EntityType.MODULE,
+                                    name=name_parts[-1] or module_id,
+                                    file=filepath,
+                                    start_line=1,
+                                    end_line=1,
+                                    signature=module_path,
+                                    metadata={
+                                        "synthesized": True,
+                                        "module_path": module_path,
+                                    },
+                                    id_override=module_id,
+                                )
                             )
-                            if source_ent is None:
-                                continue
-                        else:
-                            continue
-                    source_id = source_ent.id
-                    targets = _expand_import_targets(ref_text)
-                    if not targets:
+                    else:
+                        source_id = source_ent.id
+
+                    target_groups = _expand_import_target_groups(ref_text)
+                    if not target_groups:
                         continue
 
                     # T11/T12: Add import_path to metadata for dynamic imports and re-exports
                     if cap_name.startswith("ref.dynamic_import") or cap_name.startswith("ref.re_export"):
                         rel_meta["import_path"] = _normalize_import_target(ref_text)
 
-                    for target_ref in targets:
+                    for target_ref, variant_targets in target_groups:
                         target_id = None
                         target_ent = by_name.get(target_ref)
                         if target_ent is not None:
                             target_id = target_ent.id
+                        else:
+                            for variant in variant_targets:
+                                target_ent = by_name.get(variant)
+                                if target_ent is not None:
+                                    target_id = target_ent.id
+                                    target_ref = variant
+                                    break
 
                         target_ent = by_id.get(target_id) if target_id else None
+                        target_meta = dict(rel_meta)
+                        if variant_targets:
+                            target_meta["import_target_variants"] = list(variant_targets)
 
                         if target_id is not None and source_id != target_id:
                             _add(
@@ -2270,7 +2366,7 @@ class ASTExtractor(abc.ABC):
                                 target_id,
                                 rel_type,
                                 line_no,
-                                rel_meta,
+                                target_meta,
                                 reference_start_byte=node.start_byte,
                                 reference_end_byte=node.end_byte,
                                 definition_start_byte=target_ent.start_byte,
@@ -2280,7 +2376,14 @@ class ASTExtractor(abc.ABC):
                             )
                         elif target_id is None:
                             if not _prune_unresolved(target_ref, rel_type, file_imports, self._language_name, filepath, prune_enabled, imported_names):
-                                unres = _make_contextual_stub(target_ref, line_no, rel_type, caller_scope=source_id, receiver_aliases=file_aliases)
+                                unres = _make_contextual_stub(
+                                    target_ref,
+                                    line_no,
+                                    rel_type,
+                                    caller_scope=source_id,
+                                    receiver_aliases=file_aliases,
+                                    import_variants=variant_targets,
+                                )
                                 if unres.id not in unresolved_emitted:
                                     unresolved_emitted.add(unres.id)
                                     unresolved_entities.append(unres)
@@ -2289,7 +2392,7 @@ class ASTExtractor(abc.ABC):
                                     unres.id,
                                     rel_type,
                                     line_no,
-                                    rel_meta,
+                                    target_meta,
                                     reference_start_byte=node.start_byte,
                                     reference_end_byte=node.end_byte,
                                     roles=role,
@@ -3302,11 +3405,17 @@ class MarkupConfigExtractor(ASTExtractor):
         include_gaps: bool = False,
         package: PackageMetadata | None = None,
     ) -> tuple[list[Entity], list[Relationship]]:
-        """Parse a markup or configuration file."""
+        """Parse a markup or configuration file.
+
+        Structured formats (JSON/TOML/YAML) emit placeholder whole-file byte
+        spans; the shared slice decode + content hash is memoized per
+        (start_byte, end_byte) pair instead of recomputed for every entity.
+        """
         t0 = time.perf_counter()
 
         try:
             entities = self._extract_elements(content, filepath)
+            slice_cache: dict[tuple[int, int], tuple[str, bytes, str]] = {}
 
             # Enrich extracted elements with raw content, content hash, and raw bytes.
             # Use model_copy to avoid manual field-by-field reconstruction.
@@ -3318,12 +3427,19 @@ class MarkupConfigExtractor(ASTExtractor):
                 if raw_content is None or not content_hash:
                     start_byte = min(max(0, entity.start_byte), len(content))
                     end_byte = min(max(start_byte, entity.end_byte), len(content))
-                    raw_bytes_slice = content[start_byte:end_byte]
-
-                    decoded_content, stored_raw_bytes = self._safe_decode(
-                        raw_bytes_slice, filepath, context=f"markup entity {entity.name}"
-                    )
-                    c_hash = compute_bytes_hash(raw_bytes_slice)
+                    span_key = (start_byte, end_byte)
+                    cached_span = slice_cache.get(span_key)
+                    if cached_span is None:
+                        raw_bytes_slice = content[start_byte:end_byte]
+                        decoded_content, stored_raw_bytes = self._safe_decode(
+                            raw_bytes_slice,
+                            filepath,
+                            context=f"markup entity {entity.name}",
+                        )
+                        c_hash = compute_bytes_hash(raw_bytes_slice)
+                        cached_span = (decoded_content, stored_raw_bytes, c_hash)
+                        slice_cache[span_key] = cached_span
+                    decoded_content, stored_raw_bytes, c_hash = cached_span
 
                     if raw_content is None:
                         raw_content = decoded_content

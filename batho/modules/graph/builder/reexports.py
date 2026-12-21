@@ -54,32 +54,15 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from batho.modules.extraction.package_roots import derived_module_variants
+from batho.modules.extraction.package_roots import (
+    INIT_STEMS,
+    MODULE_ENTITY_EXTS,
+    derived_module_variants,
+)
 
 # ---------------------------------------------------------------------------
 # File-classification tables
 # ---------------------------------------------------------------------------
-
-#: (stem, extension) pairs that denote their containing package/crate rather
-#: than a module of their own.
-INIT_STEMS: dict[str, frozenset[str]] = {
-    "__init__": frozenset({".py", ".pyi"}),
-    "index": frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}),
-    "mod": frozenset({".rs"}),
-    "lib": frozenset({".rs"}),
-    "main": frozenset({".rs"}),
-}
-
-#: Code-file extensions that get a synthesized MODULE entity (docs/config
-#: formats are excluded — a markdown file is not an importable module).
-MODULE_ENTITY_EXTS = frozenset({
-    ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
-    ".go", ".rs", ".java", ".kt", ".kts", ".scala",
-    ".rb", ".php", ".cs", ".swift", ".dart", ".lua",
-    ".c", ".h", ".cc", ".cpp", ".hpp", ".zig",
-    ".jl", ".ex", ".exs", ".erl", ".hs", ".clj", ".cljs",
-    ".fs", ".fsx", ".r", ".m", ".mm",
-})
 
 JS_EXTS = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"})
 PY_EXTS = frozenset({".py", ".pyi"})

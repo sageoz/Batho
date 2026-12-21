@@ -48,6 +48,19 @@ class WorkerResult(NamedTuple):
     hits: dict[str, Any]
 
 
+class WorkerFailure(NamedTuple):
+    """Typed non-extraction outcome for a candidate file.
+
+    ``status`` is one of ``"opaque"`` (no extractor), ``"read_failed"``
+    (unreadable or binary), or ``"parse_failed"`` (worker exception). Only
+    read/parse failures count toward the extraction error total.
+    """
+
+    filepath: str
+    status: str
+    error: str = ""
+
+
 _WORKER_LOGGING_INITIALIZED = False
 _WORKER_CACHE: BathoCache | None = None
 _WORKER_CACHE_KEY: tuple[str, str | None] | None = None
@@ -546,11 +559,11 @@ def _close_worker_cache() -> None:
             logger.warning("worker_cache_close_failed", error=str(exc))
 
 
-def _process_file_worker_wrapper(args: tuple) -> tuple[str, WorkerResult | None]:
+def _process_file_worker_wrapper(args: tuple) -> tuple[str, WorkerResult | WorkerFailure]:
     """Wrapper function to unpack arguments for pool map worker.
 
     Returns ``(filepath, result)`` so the parent can attribute progress to a
-    specific candidate even when the worker result is ``None``.
+    specific candidate even when the worker returns a typed failure outcome.
     """
     return (args[1], process_file_single_pass_worker(*args))
 
@@ -712,10 +725,11 @@ def process_file_single_pass_worker(
     rules_config: dict[str, Any] | None = None,
     root_path: str | None = None,
     ast_cache_dir: str | None = None,
-) -> WorkerResult | None:
+) -> WorkerResult | WorkerFailure:
     """
     Worker function for parallel single-pass extraction.
-    Returns a :class:`WorkerResult` or ``None`` on failure/opaque file.
+    Returns a :class:`WorkerResult` on success or a typed
+    :class:`WorkerFailure` (``opaque`` / ``read_failed`` / ``parse_failed``).
     - hollow_bytes: lightweight topology for graph (no raw_content/raw_bytes)
     - agent_blob: precompiled agent view for persistence
     - storage_blob: precompiled storage view for persistence
@@ -737,7 +751,7 @@ def process_file_single_pass_worker(
 
         content = read_file_bytes(filepath, max_size_kb=max_file_size_kb, detect_binary=True)
         if content is None:
-            return None
+            return WorkerFailure(filepath, "read_failed", "read_file_bytes returned None")
             
         content_hash = compute_bytes_hash(content)
 
@@ -825,10 +839,10 @@ def process_file_single_pass_worker(
                     file_size=len(content),
                 )
                 cache.set_file_snapshot(_snap)
-            return None  # opaque file — no extractor
+            return WorkerFailure(filepath, "opaque", "no_extractor")
 
         if not isinstance(file_extractor, ASTExtractor):
-            return None
+            return WorkerFailure(filepath, "opaque", "extractor_not_ast")
 
         pkg = PackageMetadata.from_dict(package) if package else None
         entities, relationships = file_extractor.parse_file(
@@ -948,7 +962,7 @@ def process_file_single_pass_worker(
             filepath=filepath,
             error=str(exc),
         )
-        return None
+        return WorkerFailure(filepath, "parse_failed", str(exc))
 
 
 
@@ -1249,7 +1263,7 @@ def extract_and_emit_parallel(
                 ast_cache_dir=ast_cache_dir,
             )
             raw_results.append(res)
-            if res is not None and result_callback is not None:
+            if result_callback is not None and isinstance(res, WorkerResult):
                 result_callback(res)
                 # Heavy blobs are now streamed via callback; trim to save memory
                 raw_results[-1] = _trim_result_blobs(res)
@@ -1332,7 +1346,7 @@ def extract_and_emit_parallel(
         positions_by_path: dict[str, deque[int]] = defaultdict(deque)
         for idx, item in enumerate(work_items):
             positions_by_path[item[1]].append(idx)
-        pending_results: dict[int, WorkerResult | None] = {}
+        pending_results: dict[int, WorkerResult | WorkerFailure | None] = {}
         completed_indices: set[int] = set()
         next_emit_index = 0
 
@@ -1342,7 +1356,7 @@ def extract_and_emit_parallel(
                 res = pending_results.pop(next_emit_index)
                 item_filepath = work_items[next_emit_index][1]
                 raw_results.append(res)
-                if result_callback is not None and res is not None:
+                if result_callback is not None and isinstance(res, WorkerResult):
                     _callback_done.add(item_filepath)
                     result_callback(res)
                     raw_results[-1] = _trim_result_blobs(res)
@@ -1383,7 +1397,7 @@ def extract_and_emit_parallel(
                         "unexpected_pool_result_filepath", filepath=filepath
                     )
                     raw_results.append(res)
-                    if result_callback is not None and res is not None:
+                    if result_callback is not None and isinstance(res, WorkerResult):
                         _callback_done.add(filepath)
                         result_callback(res)
                         raw_results[-1] = _trim_result_blobs(res)
@@ -1443,7 +1457,7 @@ def extract_and_emit_parallel(
                     res = pending_results.pop(result_index)
                     item_filepath = item[1]
                     raw_results.append(res)
-                    if result_callback is not None and res is not None:
+                    if result_callback is not None and isinstance(res, WorkerResult):
                         if item_filepath not in _callback_done:
                             _callback_done.add(item_filepath)
                             result_callback(res)
@@ -1453,7 +1467,7 @@ def extract_and_emit_parallel(
                     continue
                 res = process_file_single_pass_worker(*item)
                 raw_results.append(res)
-                if res is not None and result_callback is not None:
+                if result_callback is not None and isinstance(res, WorkerResult):
                     if item[1] not in _callback_done:
                         _callback_done.add(item[1])
                         result_callback(res)
@@ -1467,34 +1481,50 @@ def extract_and_emit_parallel(
         "plugins": defaultdict(lambda: {"plugin_id": "", "name": "", "interceptions": 0})
     }
 
+    outcome_counts = {
+        "ok": 0,
+        "opaque": 0,
+        "read_failed": 0,
+        "parse_failed": 0,
+    }
     for r in raw_results:
         if r is None:
+            outcome_counts["parse_failed"] += 1
             error_count += 1
-        else:
-            if not isinstance(r, WorkerResult):
-                r = WorkerResult(*r)
-            # Merge file security audit fragment
-            if r.audit:
-                for plugin_id, data in r.audit.get("plugins", {}).items():
-                    merged_audit["plugins"][plugin_id]["plugin_id"] = plugin_id
-                    merged_audit["plugins"][plugin_id]["name"] = data.get("name", "")
-                    merged_audit["plugins"][plugin_id]["interceptions"] += data.get("interceptions", 0)
-            local_hits = r.hits or {"rules_applied": 0, "entities_tagged": 0}
-            valid_results.append((
-                r.filepath,
-                r.content_hash,
-                r.hollow_bytes,
-                r.rel_bytes,
-                r.agent_blob,
-                r.storage_blob,
-                r.global_manifest,
-                local_hits,
-            ))
+            continue
+        if isinstance(r, WorkerFailure):
+            outcome_counts[r.status] = outcome_counts.get(r.status, 0) + 1
+            if r.status in ("read_failed", "parse_failed"):
+                error_count += 1
+            continue
+        outcome_counts["ok"] += 1
+        if not isinstance(r, WorkerResult):
+            r = WorkerResult(*r)
+        # Merge file security audit fragment
+        if r.audit:
+            for plugin_id, data in r.audit.get("plugins", {}).items():
+                merged_audit["plugins"][plugin_id]["plugin_id"] = plugin_id
+                merged_audit["plugins"][plugin_id]["name"] = data.get("name", "")
+                merged_audit["plugins"][plugin_id]["interceptions"] += data.get("interceptions", 0)
+        local_hits = r.hits or {"rules_applied": 0, "entities_tagged": 0}
+        valid_results.append((
+            r.filepath,
+            r.content_hash,
+            r.hollow_bytes,
+            r.rel_bytes,
+            r.agent_blob,
+            r.storage_blob,
+            r.global_manifest,
+            local_hits,
+        ))
 
     valid_results.sort(
         key=lambda item: (_canonical_relative_path(item[0], root_path), item[0])
     )
     merged_audit["plugins"] = dict(merged_audit["plugins"])
+    merged_audit["outcome_counts"] = outcome_counts
+    merged_audit["opaque_count"] = outcome_counts["opaque"]
+    merged_audit["skipped_count"] = outcome_counts["opaque"]
     return valid_results, error_count, merged_audit
 
 

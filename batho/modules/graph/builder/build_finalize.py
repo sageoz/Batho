@@ -72,6 +72,30 @@ class BuildFinalizeMixin:
         except Exception as exc:
             self.logger.warning(event, error=str(exc))
 
+    def _effective_lazy_stub_resolution(
+        self,
+        graph: "GraphBackend",
+        requested: bool,
+    ) -> bool:
+        """Lazy stub resolution is experimental and in-memory only.
+
+        The compacted Arrow backend is read-only, so on-demand resolution
+        cannot mutate it after a build. Arrow builds therefore resolve stubs
+        eagerly and report the effective flag as False.
+        """
+        if not requested:
+            return False
+        from batho.modules.graph.builder.arrow_graph import ArrowGraph
+
+        if isinstance(graph, ArrowGraph):
+            self.logger.warning(
+                "lazy_stub_resolution_unsupported_backend",
+                backend="arrow",
+                fallback="eager",
+            )
+            return False
+        return True
+
     def _build_resolve_and_derive(
         self,
         graph: "GraphBackend",
@@ -81,7 +105,10 @@ class BuildFinalizeMixin:
         """Register project symbols, resolve stubs, materialize externals, derive edges."""
         request = settings.request
         root_path = settings.root_path
-        lazy_stub_resolution = request.lazy_stub_resolution
+        lazy_stub_resolution = self._effective_lazy_stub_resolution(
+            graph, request.lazy_stub_resolution
+        )
+        self._effective_lazy_stub_resolution_flag = lazy_stub_resolution
         symbol_resolution_enabled = settings.symbol_resolution_enabled
 
         # Register all project-internal definitions as global symbols so
@@ -296,7 +323,9 @@ class BuildFinalizeMixin:
         """Prune, validate, compact, record build_stats, and persist snapshots."""
         request = settings.request
         root = request.root
-        lazy_stub_resolution = request.lazy_stub_resolution
+        lazy_stub_resolution = getattr(
+            self, "_effective_lazy_stub_resolution_flag", False
+        )
 
         if request.skip_orphan_pruning:
             orphan_pruned_count = 0

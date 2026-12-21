@@ -36,7 +36,7 @@ _TAG_PATTERN = re.compile(
 )
 _ATTR_PATTERN = re.compile(
     r"([a-zA-Z][a-zA-Z0-9\-:]*)"  # Attribute name
-    r'=(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))',  # Value
+    r'(?:=(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+)))?',  # Optional value (boolean attrs)
 )
 _TITLE_PATTERN = re.compile(r"<title>([^<]*)</title>", re.IGNORECASE)
 _LINK_PATTERN = re.compile(
@@ -68,19 +68,7 @@ class HTMLExtractor(MarkupConfigExtractor):
             byte_offsets = build_char_to_byte_offsets(content)
             get_line_from_offset = make_line_resolver(content)
 
-            # Parse HTML tags using regex (lightweight approach)
-            # Matches: <tag attr="value" ...>
-            tag_pattern = re.compile(
-                r"<([a-zA-Z][a-zA-Z0-9]*)"  # Tag name
-                r"([^>]*)"  # Attributes
-                r"(/?)>",  # Self-closing
-                re.IGNORECASE,
-            )
-
             lines = content.split("\n")
-
-            # Track entity IDs for relationship building
-            self._entity_ids: dict[str, Entity] = {}
 
             for match in _TAG_PATTERN.finditer(content):
                 tag_name = match.group(1).lower()
@@ -99,7 +87,6 @@ class HTMLExtractor(MarkupConfigExtractor):
                 if attrs_str:
                     for attr_match in _ATTR_PATTERN.finditer(attrs_str):
                         attr_name = attr_match.group(1).lower()
-                        # Get the value (can be in quotes or unquoted)
                         attr_value = (
                             attr_match.group(2)
                             or attr_match.group(3)
@@ -125,7 +112,6 @@ class HTMLExtractor(MarkupConfigExtractor):
                     },
                 )
                 entities.append(element)
-                self._entity_ids[f"{tag_name}:{start_byte}"] = element
 
                 # DO NOT create separate ATTRIBUTE entities - stored in metadata
 
@@ -236,7 +222,11 @@ class HTMLExtractor(MarkupConfigExtractor):
                         )
                     )
 
-        except UnicodeDecodeError:
-            pass
+        except UnicodeDecodeError as e:
+            self.logger.debug(
+                "html_references_decode_error",
+                filepath=filepath,
+                error=str(e),
+            )
 
         return relationships

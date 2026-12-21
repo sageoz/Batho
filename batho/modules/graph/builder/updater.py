@@ -1,9 +1,11 @@
-"""batho/modules/graph/builder/updater.py — incremental in-memory graph updater.
+"""batho/modules/graph/builder/updater.py — legacy direct-call in-memory graph mutation utility.
 
-Transactional per-file mutation helper for :class:`InMemoryGraph`. The
-production patch path rebuilds a batch graph through ``CodeGraphIndexer``;
-this class remains the single-owner mutation utility for direct callers
-and validation.
+The single supported production incremental path is batch rebuild via
+:class:`~batho.modules.graph.builder.codegraph.CodeGraphIndexer`; the patch
+orchestrator never invokes this module. :class:`IncrementalGraphUpdater`'s
+mutation methods are retained as a deprecated compatibility/test utility for
+direct callers and validation, and :func:`validate_graph_consistency` is the
+canonical consistency checker used by graph post-processing.
 """
 
 from __future__ import annotations
@@ -25,12 +27,70 @@ if TYPE_CHECKING:
 LOGGER = get_logger(__name__, component="graph.incremental_updater")
 
 
-class IncrementalGraphUpdater:
-    """
-    Handles incremental updates to the InMemoryGraph for modified files.
+def validate_graph_consistency(graph: "GraphBackend") -> bool:
+    """Check for broken relationships after updates.
 
-    Provides methods to update entities for changed files without full rebuild.
-    Maintains graph consistency and handles edge cases like missing files and parse errors.
+    Verifies that all relationship source and target IDs exist in the entities
+    (with the documented legacy prefixes/external-reference exceptions).
+    Returns True if the graph is consistent, False otherwise.
+    """
+    entity_ids = set(graph.entities.keys())
+    broken_relationships = []
+
+    def is_valid_target(target_id: str) -> bool:
+        if target_id in entity_ids:
+            return True
+        target_entity = graph.entities.get(target_id)
+        if target_entity is not None and target_entity.type in (
+            EntityType.UNRESOLVED,
+            EntityType.EXTERNAL_SYMBOL,
+        ):
+            return True
+        valid_prefixes = (
+            "external:",
+            "file:",
+            "anchor:",
+            "import:",
+            "resource:",
+            "variable:",
+            "image:",
+        )
+        return any(target_id.startswith(prefix) for prefix in valid_prefixes)
+
+    def is_valid_source(source_id: str) -> bool:
+        if source_id in entity_ids:
+            return True
+        return "/" in source_id or "\\" in source_id
+
+    for rel in graph.relationships:
+        if not is_valid_source(rel.source_id) or not is_valid_target(rel.target_id):
+            broken_relationships.append(rel)
+
+    if broken_relationships:
+        LOGGER.warning(
+            "graph_inconsistency_detected",
+            broken_relationship_count=len(broken_relationships),
+            total_relationships=len(graph.relationships),
+        )
+        return False
+
+    unresolved_entity_count = sum(
+        1 for e in graph.entities.values() if e.is_contextual_stub
+    )
+    if unresolved_entity_count > 0:
+        LOGGER.debug("unresolved_entities_found", count=unresolved_entity_count)
+
+    return True
+
+
+class IncrementalGraphUpdater:
+    """Deprecated direct-call mutation utility for ``InMemoryGraph``.
+
+    Production patching rebuilds the graph in a batch through
+    ``CodeGraphIndexer``; these per-file mutation methods exist only for
+    direct callers and tests and are not part of the patch pipeline. Parsing
+    happens before each mutation phase (each phase individually atomic under
+    ``graph._lock``).
     """
 
     def __init__(self) -> None:
@@ -254,68 +314,5 @@ class IncrementalGraphUpdater:
             )
 
     def validate_graph_consistency(self, graph: "GraphBackend") -> bool:
-        """
-        Check for broken relationships after updates.
-
-        Verifies that all relationship source and target IDs exist in the entities.
-        Also checks for orphaned relationships and invalid entity references.
-
-        Args:
-            graph: The InMemoryGraph to validate
-
-        Returns:
-            True if graph is consistent, False otherwise
-        """
-        entity_ids = set(graph.entities.keys())
-        broken_relationships = []
-
-        def is_valid_target(target_id: str) -> bool:
-            """Check if target is a valid entity reference or intentional external reference."""
-            if target_id in entity_ids:
-                return True
-            # Allow UNRESOLVED and EXTERNAL_SYMBOL entity IDs
-            target_entity = graph.entities.get(target_id)
-            if target_entity is not None and target_entity.type in (EntityType.UNRESOLVED, EntityType.EXTERNAL_SYMBOL):
-                return True
-            # Allow special non-entity reference namespaces. ``batho``
-            # project/external ids are NOT blanket-accepted: every persisted
-            # ``batho`` endpoint must be materialized in the graph
-            # (ARCH-GRAPH-001).
-            valid_prefixes = ("external:", "file:", "anchor:", "import:", "resource:", "variable:", "image:")
-            if any(target_id.startswith(prefix) for prefix in valid_prefixes):
-                return True
-            return False
-
-        def is_valid_source(source_id: str) -> bool:
-            """Check if source is a valid entity reference or file path (legacy behavior)."""
-            if source_id in entity_ids:
-                return True
-            # Allow file paths as source (legacy behavior - some relationships use file path as source)
-            if "/" in source_id or "\\" in source_id:
-                return True
-            return False
-
-        for rel in graph.relationships:
-            if not is_valid_source(rel.source_id) or not is_valid_target(rel.target_id):
-                broken_relationships.append(rel)
-
-        if broken_relationships:
-            self.logger.warning(
-                "graph_inconsistency_detected",
-                broken_relationship_count=len(broken_relationships),
-                total_relationships=len(graph.relationships),
-            )
-            return False
-
-        # Check for unresolved entities in the graph
-        # T13: count contextual stubs regardless of their entity type
-        # (EXTERNAL_SYMBOL for new builds, UNRESOLVED for legacy artifacts).
-        unresolved_entity_count = sum(
-            1 for e in graph.entities.values() if e.is_contextual_stub
-        )
-        if unresolved_entity_count > 0:
-            self.logger.debug("unresolved_entities_found", count=unresolved_entity_count)
-
-        return True
-
-
+        """Compatibility wrapper around :func:`validate_graph_consistency`."""
+        return validate_graph_consistency(graph)

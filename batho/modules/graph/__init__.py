@@ -4,6 +4,7 @@ from .builder.codegraph import (
     IncrementalGraphUpdater as IncrementalGraphUpdater,
     CodeGraphIndexer as CodeGraphIndexer,
 )
+from .builder.updater import validate_graph_consistency as validate_graph_consistency
 from .builder.arrow_graph import ArrowGraph as ArrowGraph
 from .builder.factory import (
     create_graph as create_graph,
@@ -30,6 +31,7 @@ __all__ = [
     "create_graph",
     "resolve_graph_backend",
     "IncrementalGraphUpdater",
+    "validate_graph_consistency",
     "CodeGraphIndexer",
     "FileReconstructor",
     "NodeDiff",

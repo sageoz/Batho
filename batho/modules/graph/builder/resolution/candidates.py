@@ -339,6 +339,34 @@ class StubCandidateResolutionMixin:
                 [(info, "ambiguous") for info in ordered],
             )
         if primary_info is None:
+            variant_targets = stub.metadata.get("import_target_variants") or ()
+            if isinstance(variant_targets, (list, tuple)):
+                for variant in variant_targets:
+                    if (
+                        not isinstance(variant, str)
+                        or not variant
+                        or variant == target_name
+                    ):
+                        continue
+                    variant_meta = dict(stub.metadata)
+                    variant_meta["target_name"] = variant
+                    variant_meta.pop("import_target_variants", None)
+                    variant_stub = stub._evolve(metadata=variant_meta)
+                    v_info, v_strategy, v_all = self._resolve_stub_with_candidates(
+                        variant_stub,
+                        graph,
+                        scope_manager,
+                        _siblings_by_scope,
+                        _file_param_type_cache,
+                        _assigned_by_scope_var,
+                    )
+                    if v_info is not None and v_strategy != "ambiguous":
+                        _try(v_info, v_strategy)
+                        for cand_info, cand_strategy in v_all:
+                            _try(cand_info, cand_strategy)
+                    if primary_info is not None:
+                        break
+        if primary_info is None:
             return None, "unresolved", all_candidates
         if (
             getattr(primary_info, "is_heuristic", False)

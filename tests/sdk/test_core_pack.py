@@ -151,14 +151,22 @@ def test_language_scoped_compilation() -> None:
 
 
 def test_detection_pack_mirrors_engine_maps() -> None:
-    """T12 gate: file_detection pack == engine _EXT_TO_LANG and the
-    confidence-1.0 subset of _SPECIAL_FILENAME_MAP — drift between pack and
-    engine is a silent detection-parity break."""
+    """T12 gate: pack ext map == engine _EXT_TO_LANG; for special filenames
+    only pack entries that resolve to an extractable language (and are not
+    non-source version files) mirror the engine confidence-1.0 subset.
+
+    Unspecified-name packs may carry extra unextractable entries (docker /
+    make / dotenv / gitignore); the engine-based detector rejects them so they
+    produce no extractor and no per-file availability warning.
+    """
     from batho.modules.extraction.submodules.parser_factory.detector import (
+        _NON_SOURCE_SPECIAL_FILENAMES,
         _SPECIAL_FILENAME_MAP,
+        detect_by_special_filename,
     )
     from batho.modules.extraction.submodules.parser_factory.registry import (
         _EXT_TO_LANG,
+        is_language_extractable,
     )
 
     host = load_host()
@@ -169,7 +177,16 @@ def test_detection_pack_mirrors_engine_maps() -> None:
         for name, (lang, conf) in _SPECIAL_FILENAME_MAP.items()
         if conf == 1.0
     }
-    assert pack_specials == engine_specials
+    effective_pack_specials = {
+        name: lang
+        for name, lang in pack_specials.items()
+        if is_language_extractable(lang)
+        and name not in _NON_SOURCE_SPECIAL_FILENAMES
+    }
+    assert effective_pack_specials == engine_specials
+    dropped = set(pack_specials) - set(effective_pack_specials)
+    for name in sorted(dropped):
+        assert detect_by_special_filename(Path(name), b"") is None
     # Sub-1.0-confidence names are deliberately NOT packed — the hook always
     # decides at 1.0 and would raise confidence beyond the engine's verdict.
     assert {n for n, (_, c) in _SPECIAL_FILENAME_MAP.items() if c < 1.0}.isdisjoint(

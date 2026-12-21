@@ -57,12 +57,21 @@ class BatchResolutionMixin:
           ``stub_resolution_state: "pruned"`` instead of left as pending gaps.
 
         Phase 5 additions:
-        - Lazy mode: when ``lazy=True``, stubs are not resolved upfront.
-          They remain in ``"pending"`` state and can be resolved on-demand
-          via :meth:`resolve_stub_on_demand`. This implements the
-          rust-analyzer/Pyright on-demand evaluation pattern, avoiding
-          the cost of resolving stubs that no query will ever reference.
+        - Lazy mode (experimental, in-memory graphs only): when
+          ``lazy=True``, stubs are not resolved upfront and can be resolved
+          on-demand via :meth:`resolve_stub_on_demand`. Arrow builds force
+          eager resolution because a compacted ArrowGraph is read-only; a
+          compacted graph never raises here — resolution is skipped with a
+          warning.
         """
+        is_arrow_backend = hasattr(graph, "_compacted")
+        if lazy and is_arrow_backend:
+            self.logger.warning(
+                "lazy_stub_resolution_unsupported_backend",
+                backend="arrow",
+                fallback="eager",
+            )
+            lazy = False
         self.logger.info("resolving_contextual_stubs", lazy=lazy)
         # T13: stubs are EXTERNAL_SYMBOL entities; legacy in-memory graphs may
         # still carry UNRESOLVED stubs, so collect from both buckets. The
@@ -76,6 +85,18 @@ class BatchResolutionMixin:
         ]
         stubs.sort(key=lambda ent: ent.id)
         self.logger.info("stubs_found_in_graph", count=len(stubs))
+        if getattr(graph, "_compacted", False):
+            pending = sum(
+                1 for s in stubs
+                if s.metadata.get("stub_resolution_state")
+                not in ("resolved", "pruned")
+            )
+            self.logger.warning(
+                "stub_resolution_skipped_compacted_graph",
+                stubs_found=len(stubs),
+                unresolved=pending,
+            )
+            return 0, pending
 
         # Phase 5: Lazy mode — skip upfront resolution entirely.
         # Stubs will be resolved on-demand by resolve_stub_on_demand().
@@ -331,7 +352,8 @@ class BatchResolutionMixin:
 
         Returns:
             The resolved target entity ID, or None if the stub could not be
-            resolved or is not a contextual stub.
+            resolved, is not a contextual stub, or the graph is read-only
+            (compacted ArrowGraph: logged and skipped without mutation).
         """
         stub = graph.get_entity(stub_id)
         if not stub or not stub.is_contextual_stub:
@@ -343,6 +365,13 @@ class BatchResolutionMixin:
 
         # Already pruned — nothing to do
         if stub.metadata.get("stub_resolution_state") == "pruned":
+            return None
+
+        if getattr(graph, "_compacted", False):
+            self.logger.warning(
+                "stub_resolution_skipped_compacted_graph",
+                stub_id=stub_id,
+            )
             return None
 
         # Lazy-path parity: Source-4b/5 and the sibling-module join need the

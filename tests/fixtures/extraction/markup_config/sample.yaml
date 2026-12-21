@@ -1,0 +1,6 @@
+name: demo
+nested:
+  enabled: true
+items:
+  - alpha
+  - beta

@@ -73,6 +73,23 @@ _MANIFEST_SKIP_DIRS = frozenset(
 _marker_cache: dict[str, bool] = {}
 _manifest_cache: dict[str, tuple[list[tuple[str, ...]], list[tuple[str, str]]]] = {}
 
+INIT_STEMS: dict[str, frozenset[str]] = {
+    "__init__": frozenset({".py", ".pyi"}),
+    "index": frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}),
+    "mod": frozenset({".rs"}),
+    "lib": frozenset({".rs"}),
+    "main": frozenset({".rs"}),
+}
+
+MODULE_ENTITY_EXTS: frozenset[str] = frozenset({
+    ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
+    ".go", ".rs", ".java", ".kt", ".kts", ".scala",
+    ".rb", ".php", ".cs", ".swift", ".dart", ".lua",
+    ".c", ".h", ".cc", ".cpp", ".hpp", ".zig",
+    ".jl", ".ex", ".exs", ".erl", ".hs", ".clj", ".cljs",
+    ".fs", ".fsx", ".r", ".m", ".mm",
+})
+
 
 def reset_caches() -> None:
     """Drop memoized evidence (called at build/patch start — new files can
@@ -206,7 +223,10 @@ def _go_roots(manifest: Path, root: Path) -> tuple[list[tuple[str, ...]], list[t
         for line in manifest.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if line.startswith("module "):
-                mod = line.split(None, 1)[1].strip()
+                parts = line.split(None, 1)
+                if len(parts) < 2:
+                    continue
+                mod = parts[1].strip()
                 try:
                     rel = manifest.parent.relative_to(root)
                 except ValueError:
@@ -214,7 +234,7 @@ def _go_roots(manifest: Path, root: Path) -> tuple[list[tuple[str, ...]], list[t
                 # `module github.com/x/y` declares that files under this dir
                 # are importable as github.com/x/y/... — a dotted alias pair.
                 return [], [(mod.replace("/", "."), ".".join(rel.parts))]
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, IndexError) as exc:
         LOGGER.debug("go_mod_roots_parse_failed", path=str(manifest), error=str(exc))
     return [], []
 

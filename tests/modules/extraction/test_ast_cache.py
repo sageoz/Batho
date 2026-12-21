@@ -147,16 +147,20 @@ def test_ast_cache_stale_purging(tmp_path: Path):
         size=105
     )
 
-    # Verify that file1 is deleted and file2 exists
+    # New writes replace the single path-scoped entry (bounded per path)
     key2 = ast_cache._compute_key(file_path, "content_hash_2", "v1")
+    assert key1 == key2
     file2 = ast_cache.ast_dir / f"{key2}.msgpack"
-    
-    assert not file1.exists()
     assert file2.exists()
+    assert len(list(ast_cache.ast_dir.glob("*.msgpack"))) == 1
+
+    # Stale content hash misses; current hash hits
+    assert ast_cache.get_ast(file_path, "content_hash_1", "v1") is None
+    hit = ast_cache.get_ast(file_path, "content_hash_2", "v1")
+    assert hit is not None and len(hit[0]) == 1
 
     manifest = ast_cache._load_manifest_for_gc()
-    assert key1 not in manifest[file_path]
-    assert key2 in manifest[file_path]
+    assert manifest[file_path] == [key2]
 
 
 def test_ast_cache_manifest_locking(tmp_path: Path):

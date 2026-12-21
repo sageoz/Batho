@@ -58,9 +58,7 @@ class HCLExtractor(MarkupConfigExtractor):
             get_line_from_offset = make_line_resolver(content)
 
             lines = content.split("\n")
-
-            # Track entities for relationship building
-            self._block_entities: dict[str, Entity] = {}
+            block_count = 0
 
             # Track brace positions for proper parsing
             brace_positions = []
@@ -129,7 +127,7 @@ class HCLExtractor(MarkupConfigExtractor):
                     },
                 )
                 entities.append(block_entity)
-                self._block_entities[f"{block_name}:{start_byte}"] = block_entity
+                block_count += 1
 
                 # Extract attributes within the block
                 self._extract_attributes(
@@ -166,7 +164,7 @@ class HCLExtractor(MarkupConfigExtractor):
                     end_byte=len(source),
                     metadata={
                         "language": "hcl",
-                        "block_count": len(self._block_entities),
+                        "block_count": block_count,
                     },
                 )
                 entities.insert(0, doc_entity)
@@ -373,7 +371,11 @@ class HCLExtractor(MarkupConfigExtractor):
                         )
                     )
 
-        except UnicodeDecodeError:
-            pass
+        except UnicodeDecodeError as e:
+            self.logger.debug(
+                "hcl_references_decode_error",
+                filepath=filepath,
+                error=str(e),
+            )
 
         return relationships

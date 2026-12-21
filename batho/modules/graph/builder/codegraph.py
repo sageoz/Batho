@@ -542,12 +542,13 @@ class CodeGraphIndexer(
                        of files are parsed and entities may appear disconnected
                        only because their cross-file relationships are not yet
                        materialized in the batch graph.
-            lazy_stub_resolution: When True, skip upfront stub resolution.
-                       Stubs remain in "pending" state and can be resolved
-                       on-demand via resolve_stub_on_demand(). This implements
-                       the rust-analyzer/Pyright on-demand pattern for large
-                       repos where indexing speed matters more than upfront
-                       completeness. Default: False (eager resolution).
+            lazy_stub_resolution: Experimental in-memory-only switch. When
+                       True on the in-memory backend, skip upfront stub
+                       resolution; stubs remain pending and can be resolved
+                       on-demand via resolve_stub_on_demand(). Arrow builds
+                       force eager resolution (compacted Arrow is read-only)
+                       and log lazy_stub_resolution_unsupported_backend.
+                       Default: False (eager resolution).
             progress_callback: Optional parent-process sink invoked once per
                        completed file result during extraction (for progress bars).
                        Never invoked from worker processes.
