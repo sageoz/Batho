@@ -12,6 +12,7 @@
           "file": "models.py",
           "relations": {
             "CALLS": 1,
+            "IMPORTS": 2,
             "READS": 1
           }
         },
@@ -19,6 +20,7 @@
           "file": "utils.py",
           "relations": {
             "CALLS": 1,
+            "IMPORTS": 2,
             "READS": 1
           }
         }
@@ -26,6 +28,42 @@
     },
     "graph": {
       "edges": [
+        {
+          "confidence": 0.0,
+          "id": "",
+          "metadata": {
+            "capture": "ref.import.module",
+            "capture_variant": "module",
+            "line_number": 1,
+            "resolution": "unresolved",
+            "stub_id": "unresolved:batho local project 0.0.0 main/@1::utils"
+          },
+          "relation_type": "IMPORTS",
+          "resolution": "direct",
+          "roles": 2,
+          "source": "batho local project 0.0.0 main/",
+          "source_file": "main.py",
+          "target": "batho local project 0.0.0 utils/",
+          "target_file": "utils.py"
+        },
+        {
+          "confidence": 0.0,
+          "id": "",
+          "metadata": {
+            "capture": "ref.import.module",
+            "capture_variant": "module",
+            "line_number": 2,
+            "resolution": "unresolved",
+            "stub_id": "unresolved:batho local project 0.0.0 main/@2::models"
+          },
+          "relation_type": "IMPORTS",
+          "resolution": "direct",
+          "roles": 2,
+          "source": "batho local project 0.0.0 main/",
+          "source_file": "main.py",
+          "target": "batho local project 0.0.0 models/",
+          "target_file": "models.py"
+        },
         {
           "confidence": 0.949999988079071,
           "id": "",
@@ -58,6 +96,40 @@
           "source_file": "main.py",
           "target": "batho local project 0.0.0 utils/helper_[ef2e96]().",
           "target_file": "utils.py"
+        },
+        {
+          "confidence": 0.949999988079071,
+          "id": "",
+          "metadata": {
+            "capture": "ref.import.symbol",
+            "capture_variant": "symbol",
+            "line_number": 1,
+            "resolution_strategy": "exact_match"
+          },
+          "relation_type": "IMPORTS",
+          "resolution": "direct",
+          "roles": 2,
+          "source": "batho local project 0.0.0 main/",
+          "source_file": "main.py",
+          "target": "batho local project 0.0.0 utils/helper_[ef2e96]().",
+          "target_file": "utils.py"
+        },
+        {
+          "confidence": 0.949999988079071,
+          "id": "",
+          "metadata": {
+            "capture": "ref.import.symbol",
+            "capture_variant": "symbol",
+            "line_number": 2,
+            "resolution_strategy": "exact_match"
+          },
+          "relation_type": "IMPORTS",
+          "resolution": "direct",
+          "roles": 2,
+          "source": "batho local project 0.0.0 main/",
+          "source_file": "main.py",
+          "target": "batho local project 0.0.0 models/User#",
+          "target_file": "models.py"
         },
         {
           "confidence": 0.949999988079071,
@@ -217,6 +289,19 @@
           "type": "FUNCTION"
         },
         {
+          "end_line": 1,
+          "file": "models.py",
+          "fqn": "models",
+          "id": "batho local project 0.0.0 models/",
+          "is_exported": false,
+          "metadata": {},
+          "name": "models",
+          "parent_id": null,
+          "signature": "models",
+          "start_line": 1,
+          "type": "MODULE"
+        },
+        {
           "end_line": 6,
           "file": "models.py",
           "fqn": null,
@@ -230,6 +315,19 @@
           "type": "CLASS"
         },
         {
+          "end_line": 1,
+          "file": "utils.py",
+          "fqn": "utils",
+          "id": "batho local project 0.0.0 utils/",
+          "is_exported": false,
+          "metadata": {},
+          "name": "utils",
+          "parent_id": null,
+          "signature": "utils",
+          "start_line": 1,
+          "type": "MODULE"
+        },
+        {
           "end_line": 3,
           "file": "utils.py",
           "fqn": null,
@@ -241,6 +339,58 @@
           "signature": "helper(obj)",
           "start_line": 1,
           "type": "FUNCTION"
+        },
+        {
+          "end_line": 1,
+          "file": "main.py",
+          "fqn": null,
+          "id": "unresolved:batho local project 0.0.0 main/@1::helper",
+          "is_exported": false,
+          "metadata": {},
+          "name": "helper",
+          "parent_id": null,
+          "signature": null,
+          "start_line": 1,
+          "type": "EXTERNAL_SYMBOL"
+        },
+        {
+          "end_line": 1,
+          "file": "main.py",
+          "fqn": null,
+          "id": "unresolved:batho local project 0.0.0 main/@1::utils",
+          "is_exported": false,
+          "metadata": {},
+          "name": "utils",
+          "parent_id": null,
+          "signature": null,
+          "start_line": 1,
+          "type": "EXTERNAL_SYMBOL"
+        },
+        {
+          "end_line": 2,
+          "file": "main.py",
+          "fqn": null,
+          "id": "unresolved:batho local project 0.0.0 main/@2::User",
+          "is_exported": false,
+          "metadata": {},
+          "name": "User",
+          "parent_id": null,
+          "signature": null,
+          "start_line": 2,
+          "type": "EXTERNAL_SYMBOL"
+        },
+        {
+          "end_line": 2,
+          "file": "main.py",
+          "fqn": null,
+          "id": "unresolved:batho local project 0.0.0 main/@2::models",
+          "is_exported": false,
+          "metadata": {},
+          "name": "models",
+          "parent_id": null,
+          "signature": null,
+          "start_line": 2,
+          "type": "EXTERNAL_SYMBOL"
         },
         {
           "end_line": 5,
@@ -272,15 +422,15 @@
     },
     "meta": {
       "artifact_generation": 6,
-      "limit": 9,
+      "limit": 15,
       "offset": 0,
       "resolved_via": "explicit",
-      "returned_edges": 8,
-      "returned_nodes": 9,
+      "returned_edges": 12,
+      "returned_nodes": 15,
       "token_budget": 25000,
       "tokens_used": "<TOKENS_USED>",
-      "total_edges": 8,
-      "total_nodes": 9,
+      "total_edges": 12,
+      "total_nodes": 15,
       "truncated": false
     }
   },

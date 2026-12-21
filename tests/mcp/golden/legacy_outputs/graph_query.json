@@ -23,6 +23,42 @@
           "target_file": ""
         },
         {
+          "confidence": 0.0,
+          "id": "",
+          "metadata": {
+            "capture": "ref.import.module",
+            "capture_variant": "module",
+            "line_number": 1,
+            "resolution": "unresolved",
+            "stub_id": "unresolved:batho local project 0.0.0 main/@1::utils"
+          },
+          "relation_type": "IMPORTS",
+          "resolution": "direct",
+          "roles": 2,
+          "source": "batho local project 0.0.0 main/",
+          "source_file": "main.py",
+          "target": "batho local project 0.0.0 utils/",
+          "target_file": "utils.py"
+        },
+        {
+          "confidence": 0.0,
+          "id": "",
+          "metadata": {
+            "capture": "ref.import.module",
+            "capture_variant": "module",
+            "line_number": 2,
+            "resolution": "unresolved",
+            "stub_id": "unresolved:batho local project 0.0.0 main/@2::models"
+          },
+          "relation_type": "IMPORTS",
+          "resolution": "direct",
+          "roles": 2,
+          "source": "batho local project 0.0.0 main/",
+          "source_file": "main.py",
+          "target": "batho local project 0.0.0 models/",
+          "target_file": "models.py"
+        },
+        {
           "confidence": 0.949999988079071,
           "id": "",
           "metadata": {
@@ -54,6 +90,40 @@
           "source_file": "main.py",
           "target": "batho local project 0.0.0 utils/helper_[ef2e96]().",
           "target_file": "utils.py"
+        },
+        {
+          "confidence": 0.949999988079071,
+          "id": "",
+          "metadata": {
+            "capture": "ref.import.symbol",
+            "capture_variant": "symbol",
+            "line_number": 1,
+            "resolution_strategy": "exact_match"
+          },
+          "relation_type": "IMPORTS",
+          "resolution": "direct",
+          "roles": 2,
+          "source": "batho local project 0.0.0 main/",
+          "source_file": "main.py",
+          "target": "batho local project 0.0.0 utils/helper_[ef2e96]().",
+          "target_file": "utils.py"
+        },
+        {
+          "confidence": 0.949999988079071,
+          "id": "",
+          "metadata": {
+            "capture": "ref.import.symbol",
+            "capture_variant": "symbol",
+            "line_number": 2,
+            "resolution_strategy": "exact_match"
+          },
+          "relation_type": "IMPORTS",
+          "resolution": "direct",
+          "roles": 2,
+          "source": "batho local project 0.0.0 main/",
+          "source_file": "main.py",
+          "target": "batho local project 0.0.0 models/User#",
+          "target_file": "models.py"
         },
         {
           "confidence": 0.949999988079071,
@@ -883,14 +953,14 @@
         "truncated": true
       },
       "resolved_via": "explicit",
-      "returned_edges": 14,
+      "returned_edges": 18,
       "returned_nodes": 50,
       "token_budget": 25000,
       "tokens_used": "<TOKENS_USED>",
-      "total_edges": 14,
+      "total_edges": 18,
       "total_nodes": 3612,
       "truncated": false,
-      "unresolved_suppressed": 3
+      "unresolved_suppressed": 7
     }
   },
   "tool": "graph_query"

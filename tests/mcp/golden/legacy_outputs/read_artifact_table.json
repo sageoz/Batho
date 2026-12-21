@@ -24,7 +24,7 @@
         "limit": 200,
         "next_offset": 200,
         "offset": 0,
-        "total": 3615,
+        "total": 3619,
         "truncated": true
       },
       "repo": "sample",
@@ -164,6 +164,124 @@
       },
       {
         "content_hash": "811cfe97410bae820e7eb1f9a85613165098d32c790adcb0bcb6ba9af8ceac1b",
+        "end_line": 1,
+        "entity_id": "unresolved:batho local project 0.0.0 main/@1::helper",
+        "entity_type": "EXTERNAL_SYMBOL",
+        "file_id": "main.py",
+        "fqn": null,
+        "is_exported": false,
+        "metadata_json": {
+          "bsg.category": "SOURCE",
+          "bsg.language": "Python",
+          "bsg.rules": [
+            "bsg-derive-scope-tier",
+            "category-source-extension"
+          ],
+          "bsg.scope_tier": "LOCAL",
+          "caller_scope": "batho local project 0.0.0 main/",
+          "is_visible": false,
+          "receiver_var": null,
+          "reference_type": "imports",
+          "resolution_confidence": 0.95,
+          "resolution_reason": "contextual_stub",
+          "resolution_strategy": "exact_match",
+          "resolved_target_id": "batho local project 0.0.0 utils/helper_[ef2e96]().",
+          "stub_resolution_state": "resolved",
+          "target_name": "helper"
+        },
+        "name": "helper",
+        "signature": null,
+        "start_line": 1
+      },
+      {
+        "content_hash": "811cfe97410bae820e7eb1f9a85613165098d32c790adcb0bcb6ba9af8ceac1b",
+        "end_line": 1,
+        "entity_id": "unresolved:batho local project 0.0.0 main/@1::utils",
+        "entity_type": "EXTERNAL_SYMBOL",
+        "file_id": "main.py",
+        "fqn": null,
+        "is_exported": false,
+        "metadata_json": {
+          "bsg.category": "SOURCE",
+          "bsg.language": "Python",
+          "bsg.rules": [
+            "bsg-derive-scope-tier",
+            "category-source-extension"
+          ],
+          "bsg.scope_tier": "MODULE",
+          "caller_scope": "batho local project 0.0.0 main/",
+          "is_visible": false,
+          "receiver_var": null,
+          "reference_type": "imports",
+          "resolution_reason": "contextual_stub",
+          "stub_resolution_state": "pending",
+          "target_name": "utils"
+        },
+        "name": "utils",
+        "signature": null,
+        "start_line": 1
+      },
+      {
+        "content_hash": "811cfe97410bae820e7eb1f9a85613165098d32c790adcb0bcb6ba9af8ceac1b",
+        "end_line": 2,
+        "entity_id": "unresolved:batho local project 0.0.0 main/@2::User",
+        "entity_type": "EXTERNAL_SYMBOL",
+        "file_id": "main.py",
+        "fqn": null,
+        "is_exported": false,
+        "metadata_json": {
+          "bsg.category": "SOURCE",
+          "bsg.language": "Python",
+          "bsg.rules": [
+            "bsg-derive-scope-tier",
+            "category-source-extension"
+          ],
+          "bsg.scope_tier": "LOCAL",
+          "caller_scope": "batho local project 0.0.0 main/",
+          "is_visible": false,
+          "receiver_var": null,
+          "reference_type": "imports",
+          "resolution_confidence": 0.95,
+          "resolution_reason": "contextual_stub",
+          "resolution_strategy": "exact_match",
+          "resolved_target_id": "batho local project 0.0.0 models/User#",
+          "stub_resolution_state": "resolved",
+          "target_name": "User"
+        },
+        "name": "User",
+        "signature": null,
+        "start_line": 2
+      },
+      {
+        "content_hash": "811cfe97410bae820e7eb1f9a85613165098d32c790adcb0bcb6ba9af8ceac1b",
+        "end_line": 2,
+        "entity_id": "unresolved:batho local project 0.0.0 main/@2::models",
+        "entity_type": "EXTERNAL_SYMBOL",
+        "file_id": "main.py",
+        "fqn": null,
+        "is_exported": false,
+        "metadata_json": {
+          "bsg.category": "SOURCE",
+          "bsg.language": "Python",
+          "bsg.rules": [
+            "bsg-derive-scope-tier",
+            "category-source-extension"
+          ],
+          "bsg.scope_tier": "LOCAL",
+          "caller_scope": "batho local project 0.0.0 main/",
+          "is_visible": false,
+          "receiver_var": null,
+          "reference_type": "imports",
+          "resolution_reason": "contextual_stub",
+          "stub_resolution_state": "pending",
+          "target_name": "models"
+        },
+        "name": "models",
+        "signature": null,
+        "start_line": 2
+      },
+      {
+        "content_hash": "811cfe97410bae820e7eb1f9a85613165098d32c790adcb0bcb6ba9af8ceac1b",
         "end_line": 5,
         "entity_id": "unresolved:batho local project 0.0.0 main/main().@5::models.User",
         "entity_type": "EXTERNAL_SYMBOL",
@@ -177,7 +295,7 @@
             "bsg-derive-scope-tier",
             "category-source-extension"
           ],
-          "bsg.scope_tier": "MODULE",
+          "bsg.scope_tier": "LOCAL",
           "caller_scope": "batho local project 0.0.0 main/main().",
           "is_visible": false,
           "receiver_var": "models",
@@ -2648,58 +2766,6 @@
         "start_line": 1
       },
       {
-        "content_hash": "__external__",
-        "end_line": 1,
-        "entity_id": "batho pip python 3.x asyncio/Queue().",
-        "entity_type": "EXTERNAL_SYMBOL",
-        "file_id": "__external_symbols__",
-        "fqn": null,
-        "is_exported": false,
-        "metadata_json": null,
-        "name": "asyncio.Queue",
-        "signature": null,
-        "start_line": 1
-      },
-      {
-        "content_hash": "__external__",
-        "end_line": 1,
-        "entity_id": "batho pip python 3.x asyncio/QueueEmpty().",
-        "entity_type": "EXTERNAL_SYMBOL",
-        "file_id": "__external_symbols__",
-        "fqn": null,
-        "is_exported": false,
-        "metadata_json": null,
-        "name": "asyncio.QueueEmpty",
-        "signature": null,
-        "start_line": 1
-      },
-      {
-        "content_hash": "__external__",
-        "end_line": 1,
-        "entity_id": "batho pip python 3.x asyncio/QueueFull().",
-        "entity_type": "EXTERNAL_SYMBOL",
-        "file_id": "__external_symbols__",
-        "fqn": null,
-        "is_exported": false,
-        "metadata_json": null,
-        "name": "asyncio.QueueFull",
-        "signature": null,
-        "start_line": 1
-      },
-      {
-        "content_hash": "__external__",
-        "end_line": 1,
-        "entity_id": "batho pip python 3.x asyncio/Runner().",
-        "entity_type": "EXTERNAL_SYMBOL",
-        "file_id": "__external_symbols__",
-        "fqn": null,
-        "is_exported": false,
-        "metadata_json": null,
-        "name": "asyncio.Runner",
-        "signature": null,
-        "start_line": 1
-      },
-      {
         "content_hash": "d79fd1da645c88e3ff8e965ce321d2ca552e0d6f084019bf14c454592ca879c1",
         "end_line": 1,
         "entity_id": "batho local project 0.0.0 utils/",
@@ -2808,7 +2874,7 @@
         "start_line": 9
       }
     ],
-    "total_unfiltered": 3615,
+    "total_unfiltered": 3619,
     "truncated": true
   },
   "tool": "read_artifact_table"

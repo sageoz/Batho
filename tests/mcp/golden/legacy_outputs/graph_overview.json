@@ -14,7 +14,7 @@
     "overview": {
       "communities": [
         {
-          "description": "<ROOT> \u00b7 key: main, App.run_[f4ca89], App",
+          "description": "<ROOT> \u00b7 key: main, App.run_[f4ca89], helper_[ef2e96]",
           "entity_count": 6,
           "file_count": 2,
           "file_paths": [
@@ -28,8 +28,8 @@
           "top_entities": [
             "main",
             "App.run_[f4ca89]",
-            "App",
             "helper_[ef2e96]",
+            "App",
             "App.__init___[f4ca89]",
             "format_output_[40a372]"
           ]
@@ -76,7 +76,7 @@
       "stats": {
         "ambiguous_edge_count": 0,
         "artifact_generation": 6,
-        "dangling_edges": 1,
+        "dangling_edges": 3,
         "duplicate_entity_rows": 0,
         "entity_breakdown": {
           "CLASS": 3,
@@ -114,19 +114,20 @@
         "relationship_breakdown": {
           "CALLS": 4,
           "CONTAINS": 5,
+          "IMPORTS": 4,
           "INHERITS": 1,
           "READS": 4
         },
         "run_id": "<RUN_ID>",
-        "stub_entity_count": 3,
+        "stub_entity_count": 7,
         "stub_states": {
-          "pending": 1,
-          "resolved": 2
+          "pending": 3,
+          "resolved": 4
         },
         "total_entities": 3612,
         "total_files": 4,
-        "total_relationships": 14,
-        "unresolved_refs": 3
+        "total_relationships": 18,
+        "unresolved_refs": 7
       }
     }
   },

@@ -4,11 +4,23 @@
   },
   "schema": "batho.mcp-legacy-output.v1",
   "structured_content": {
-    "distinct_groups": 3614,
+    "distinct_groups": 3615,
     "groups": [
       {
         "count": 2,
+        "value": "User"
+      },
+      {
+        "count": 2,
         "value": "main"
+      },
+      {
+        "count": 2,
+        "value": "models"
+      },
+      {
+        "count": 2,
+        "value": "utils"
       },
       {
         "count": 1,
@@ -29,10 +41,6 @@
       {
         "count": 1,
         "value": "App.run_[f4ca89]"
-      },
-      {
-        "count": 1,
-        "value": "User"
       },
       {
         "count": 1,
@@ -117,14 +125,6 @@
       {
         "count": 1,
         "value": "abc.abstractstaticmethod"
-      },
-      {
-        "count": 1,
-        "value": "abc.get_cache_token"
-      },
-      {
-        "count": 1,
-        "value": "abc.update_abstractmethods"
       }
     ],
     "meta": {
@@ -139,8 +139,8 @@
       "repo": "sample",
       "resolved_via": "explicit"
     },
-    "total_matched": 3615,
-    "total_rows": 3615,
+    "total_matched": 3619,
+    "total_rows": 3619,
     "truncated": true
   },
   "tool": "profile_entities"

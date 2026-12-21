@@ -28,6 +28,23 @@
           "confidence": 0.949999988079071,
           "id": "",
           "metadata": {
+            "capture": "ref.import.symbol",
+            "capture_variant": "symbol",
+            "line_number": 2,
+            "resolution_strategy": "exact_match"
+          },
+          "relation_type": "IMPORTS",
+          "resolution": "direct",
+          "roles": 2,
+          "source": "batho local project 0.0.0 main/",
+          "source_file": "main.py",
+          "target": "batho local project 0.0.0 models/User#",
+          "target_file": "models.py"
+        },
+        {
+          "confidence": 0.949999988079071,
+          "id": "",
+          "metadata": {
             "capture": "ref.read",
             "line_number": 5,
             "resolution_strategy": "exact_match"
@@ -120,11 +137,11 @@
       "limit": 1,
       "offset": 0,
       "resolved_via": "explicit",
-      "returned_edges": 6,
+      "returned_edges": 7,
       "returned_nodes": 1,
       "token_budget": 25000,
       "tokens_used": "<TOKENS_USED>",
-      "total_edges": 6,
+      "total_edges": 7,
       "total_nodes": 1,
       "truncated": false
     }
