@@ -20,6 +20,7 @@ from batho.mcp._support import (
     candidate_dict,
     candidate_sort_key,
     coerce_limits,
+    community_label,
     file_paths_map,
     manifest_gen,
     mark_schema,
@@ -477,11 +478,7 @@ def _lookup_community(reader: Any, entity_id: str) -> dict[str, Any] | None:
         )
     )
     row = matches[0]
-    label = (
-        row.get("llm_label")
-        or row.get("heuristic_label")
-        or row.get("name")
-    )
+    label = community_label(row)
     label_source = row.get("label_source") or None
     label_model = row.get("label_model") or None
     parent_raw = row.get("parent_id")

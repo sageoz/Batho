@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from batho.mcp._support import pagination_block
+from batho.mcp.timestamps import parse_timestamp_epoch
 from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
 from batho.utils.logging import get_logger
 
@@ -24,14 +25,30 @@ class DeltaPage:
 
 
 def find_latest_patch_run(reader: BathoBundleReader) -> str | None:
-    """Find the latest patch run UUID by scanning the runs table."""
-    runs = reader.get_all_runs()
+    """Find the latest patch run UUID by explicit timestamp order."""
+    runs = [
+        row
+        for row in reader.get_all_runs()
+        if isinstance(row, dict) and str(row.get("run_uuid") or "")
+    ]
     if not runs:
         return None
-    patch_runs = [r for r in runs if r.get("run_uuid", "").startswith("patch_")]
-    if patch_runs:
-        return patch_runs[-1].get("run_uuid")
-    return runs[-1].get("run_uuid") if runs else None
+    patch_runs = [
+        row
+        for row in runs
+        if str(row.get("run_uuid") or "").startswith("patch_")
+    ]
+    candidates = patch_runs or runs
+    latest = min(
+        candidates,
+        key=lambda row: (
+            -parse_timestamp_epoch(
+                row.get("completed_at") or row.get("started_at")
+            ),
+            str(row.get("run_uuid") or ""),
+        ),
+    )
+    return str(latest.get("run_uuid") or "") or None
 
 
 def read_delta_page(
@@ -48,18 +65,17 @@ def read_delta_page(
         if run_id is None:
             return DeltaPage(changes=[], delta_stats={}, run_info=None, pagination=None)
 
-    all_changes = reader.get_file_changelog_raw(since_run_uuid=run_id)
+    if file_path:
+        norm_file_path = str(file_path).replace("\\", "/")
+        all_changes = reader.get_file_changelog_raw(
+            rel_path=norm_file_path,
+            since_run_uuid=run_id,
+        )
+    else:
+        all_changes = reader.get_file_changelog_raw(since_run_uuid=run_id)
 
     if change_kind:
         all_changes = [c for c in all_changes if c.get("change_kind") == change_kind]
-
-    if file_path:
-        file_path = str(file_path).replace("\\", "/")
-        fid = reader.file_id_for_path(file_path)
-        if fid is not None:
-            all_changes = [c for c in all_changes if c.get("file_id") == fid]
-        else:
-            all_changes = []
 
     total = len(all_changes)
     changes = all_changes[offset:offset + limit]

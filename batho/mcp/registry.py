@@ -14,20 +14,20 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import structlog
-
+from batho.mcp.timestamps import parse_timestamp_epoch
 from batho.modules.storage.arrow_bundle.paths import (
     default_mcp_registry_path,
     resolve_bundle_dir,
 )
 from batho.utils.file_io import InterProcessLock
+from batho.utils.logging import get_logger
 
-LOGGER = structlog.get_logger(__name__)
+LOGGER = get_logger(__name__, component="mcp.registry")
 
 DEFAULT_CONFIG_PATH = default_mcp_registry_path()
 
@@ -46,24 +46,7 @@ VIA_MOST_RECENT = "most_recent"
 VIA_NONE = "none"
 
 
-def _parse_ts(value: str | None) -> float:
-    """Tolerant ISO-8601 → epoch seconds for deterministic recency tie-breaks.
-
-    Unparseable/missing values sort as 0.0 (oldest) so a malformed timestamp
-    never crashes resolution — it just loses the tie-break.
-    """
-    if not value:
-        return 0.0
-    text = str(value).strip()
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        return datetime.fromisoformat(text).timestamp()
-    except (ValueError, TypeError):
-        return 0.0
-
-
-@dataclass
+@dataclass(frozen=True, slots=True)
 class RepoEntry:
     """A single registered repository (v3 schema)."""
 
@@ -243,16 +226,27 @@ class RepoRegistry:
             # artifact on disk so pre-built repos show as "ready".
             if is_legacy:
                 if entry.artifact_dir.exists():
-                    entry.status = "ready"
-                    entry.last_built_at = datetime.fromtimestamp(
-                        entry.artifact_dir.stat().st_mtime, tz=timezone.utc
-                    ).isoformat()
+                    entry = replace(
+                        entry,
+                        status="ready",
+                        last_built_at=datetime.fromtimestamp(
+                            entry.artifact_dir.stat().st_mtime,
+                            tz=timezone.utc,
+                        ).isoformat(),
+                    )
                 migrated = True
             else:
                 status = str(r.get("status", "not_indexed"))
-                entry.status = status if status in self.VALID_STATUSES else "not_indexed"
-                entry.last_built_at = (
-                    str(r["last_built_at"]) if r.get("last_built_at") is not None else None
+                entry = replace(
+                    entry,
+                    status=(
+                        status if status in self.VALID_STATUSES else "not_indexed"
+                    ),
+                    last_built_at=(
+                        str(r["last_built_at"])
+                        if r.get("last_built_at") is not None
+                        else None
+                    ),
                 )
             entries.append(entry)
 
@@ -378,7 +372,11 @@ class RepoRegistry:
         # desc → name asc. ISO timestamps parse to epoch (unparseable → 0.0).
         best = min(
             with_artifact,
-            key=lambda e: (-_parse_ts(e.last_built_at), -_parse_ts(e.last_synced), e.name),
+            key=lambda e: (
+                -parse_timestamp_epoch(e.last_built_at),
+                -parse_timestamp_epoch(e.last_synced),
+                e.name,
+            ),
         )
         return best, VIA_MOST_RECENT
 
@@ -428,10 +426,14 @@ class RepoRegistry:
                     or datetime.now(timezone.utc).isoformat(),
                 )
                 if entry.status == "not_indexed" and self.has_artifact(entry):
-                    entry.status = "ready"
-                    entry.last_built_at = datetime.fromtimestamp(
-                        entry.artifact_dir.stat().st_mtime, tz=timezone.utc
-                    ).isoformat()
+                    entry = replace(
+                        entry,
+                        status="ready",
+                        last_built_at=datetime.fromtimestamp(
+                            entry.artifact_dir.stat().st_mtime,
+                            tz=timezone.utc,
+                        ).isoformat(),
+                    )
             else:
                 entry = RepoEntry(
                     name=name,
@@ -448,10 +450,14 @@ class RepoRegistry:
                 # Reflect on-disk artifact state so pre-built repos do not briefly
                 # misreport as not_indexed. Mirrors the v2→v3 migration logic.
                 if self.has_artifact(entry):
-                    entry.status = "ready"
-                    entry.last_built_at = datetime.fromtimestamp(
-                        entry.artifact_dir.stat().st_mtime, tz=timezone.utc
-                    ).isoformat()
+                    entry = replace(
+                        entry,
+                        status="ready",
+                        last_built_at=datetime.fromtimestamp(
+                            entry.artifact_dir.stat().st_mtime,
+                            tz=timezone.utc,
+                        ).isoformat(),
+                    )
             # Upsert: replace if name exists, otherwise append
             entries = [e for e in entries if e.name != name]
             entries.append(entry)
@@ -471,12 +477,13 @@ class RepoRegistry:
         with self._locked():
             entries = self.load()
             target_entry: RepoEntry | None = None
-            for e in entries:
+            for idx, e in enumerate(entries):
                 if e.name == name:
-                    e.sync_state = sync_state
+                    updates: dict[str, Any] = {"sync_state": sync_state}
                     if last_synced is not None:
-                        e.last_synced = last_synced
-                    target_entry = e
+                        updates["last_synced"] = last_synced
+                    target_entry = replace(e, **updates)
+                    entries[idx] = target_entry
                     break
             if target_entry:
                 self.save(entries)
@@ -527,12 +534,13 @@ class RepoRegistry:
         with self._locked():
             entries = self.load()
             target_entry: RepoEntry | None = None
-            for e in entries:
+            for idx, e in enumerate(entries):
                 if e.name == name:
-                    e.status = status
+                    updates: dict[str, Any] = {"status": status}
                     if last_built_at is not None:
-                        e.last_built_at = last_built_at
-                    target_entry = e
+                        updates["last_built_at"] = last_built_at
+                    target_entry = replace(e, **updates)
+                    entries[idx] = target_entry
                     break
             if target_entry:
                 self.save(entries)

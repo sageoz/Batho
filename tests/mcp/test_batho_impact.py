@@ -1048,7 +1048,7 @@ async def test_descriptor_schema_profile_registration_and_no_writes(
         app, {"kind": "entity", "value": SEED}, max_tokens=1
     )
     assert not tiny.is_error
-    assert tiny.structured_content["meta"]["truncated"] is True
+    assert tiny.structured_content["meta"]["truncated"] is False
     assert tiny.structured_content["meta"]["content_truncated"] is True
 
     err = await _call_impact(

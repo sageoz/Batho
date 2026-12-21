@@ -313,6 +313,18 @@ def normalize_file_path(path: Any) -> str | None:
     return normalize_repo_path(path)
 
 
+def community_label(row: dict[str, Any]) -> str | None:
+    """Canonical community label precedence: llm_label → heuristic_label → name."""
+    for key in ("llm_label", "heuristic_label", "name"):
+        value = row.get(key)
+        if value is None:
+            continue
+        text = str(value)
+        if text.strip():
+            return text
+    return None
+
+
 def load_tracking(reader: Any) -> dict[str, dict[str, Any]]:
     try:
         raw = reader.get_all_file_tracking()

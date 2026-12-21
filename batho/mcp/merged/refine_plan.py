@@ -21,6 +21,7 @@ from mcp.types import TextContent, ToolAnnotations
 from batho.core.schemas import metadata_is_quarantined
 from batho.mcp._support import (
     artifact_preflight_error,
+    community_label,
     manifest_gen,
     resolve_repo_for_ctx,
     result_meta,
@@ -409,7 +410,9 @@ def _relative_from_root(path_value: str, root: Path) -> str:
     root_norm = str(root).replace("\\", "/").rstrip("/")
     if root_norm and normalized.startswith(root_norm + "/"):
         return normalized[len(root_norm) + 1 :]
-    return normalized.lstrip("./")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized
 
 
 def _entity_records(
@@ -779,10 +782,9 @@ def _community_worklist(
         if parent_id is None:
             return None
         parent = by_id.get(safe_int(parent_id, -1))
-        label = (parent or {}).get("heuristic_label") or (parent or {}).get(
-            "llm_label"
-        )
-        return str(label) if label is not None else None
+        if parent is None:
+            return None
+        return community_label(parent)
 
     def _dominant_dirs(row: dict[str, Any], top: int = 3) -> list[str]:
         counts: Counter[str] = Counter()
@@ -811,9 +813,7 @@ def _community_worklist(
         rows.append(
             {
                 "community_id": cid,
-                "label": row.get("heuristic_label")
-                or row.get("llm_label")
-                or row.get("name"),
+                "label": community_label(row),
                 "level": row.get("level"),
                 "parent": _parent_label(row),
                 "entity_count": safe_int(row.get("entity_count"), 0),

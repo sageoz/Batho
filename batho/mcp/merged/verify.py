@@ -18,6 +18,7 @@ from mcp.types import TextContent, ToolAnnotations
 from batho.mcp._support import (
     REPO_META_SCHEMA,
     artifact_preflight_error,
+    community_label,
     file_paths_map,
     manifest_gen,
     mark_schema,
@@ -482,7 +483,24 @@ def _verify_entity(
     row: dict[str, Any] | None = None
     if entity_id is not None:
         row = rows_by_id.get(entity_id)
-        if row is None and name is None:
+        if row is not None:
+            name_mismatch = (
+                name is not None and str(row.get("name") or "") != name
+            )
+            file_mismatch = (
+                file_scope is not None
+                and normalize_file_path(
+                    file_paths.get(row.get("file_id", -1), "")
+                )
+                != file_scope
+            )
+            if name_mismatch or file_mismatch:
+                return {
+                    "input_index": index,
+                    "status": "not_found",
+                    "nearest_matches": [_match_dict(row, file_paths)],
+                }
+        elif name is None:
             return {
                 "input_index": index,
                 "status": "not_found",
@@ -587,14 +605,10 @@ def _load_community_rows(reader: Any) -> list[dict[str, Any]]:
 
 
 def _community_label(row: dict[str, Any], community_id: int) -> str:
-    label = (
-        row.get("llm_label")
-        or row.get("heuristic_label")
-        or row.get("name")
-    )
-    if label is None or str(label).strip() == "":
+    label = community_label(row)
+    if label is None:
         return f"community-{community_id}"
-    return str(label)
+    return label
 
 
 def _render_markdown(
@@ -686,7 +700,10 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
 
         USE to batch-verify ids, exact names (with optional file scope),
         file:line spans, and community ids against the current artifact
-        generation in one read-only call. Returns input-ordered results with
+        generation in one read-only call. When id is supplied with name or
+        file, all supplied fields must match the resolved row; a mismatch
+        yields not_found with the canonical row as the nearest match. Returns
+        input-ordered results with
         explicit statuses (verified, not_found, ambiguous, stale_generation,
         invalid_span), canonical entity fields, real-only nearest matches (top
         5) or sorted ambiguity candidates (cap 10), community labels and

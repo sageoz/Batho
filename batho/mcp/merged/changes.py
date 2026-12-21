@@ -19,6 +19,7 @@ from mcp.types import TextContent, ToolAnnotations
 from batho.mcp._support import (
     PAGINATION_SCHEMA,
     artifact_preflight_error,
+    community_label,
     file_paths_map,
     manifest_gen,
     mark_schema,
@@ -344,10 +345,6 @@ def _select_runs(
             return [], _unknown_run_error("since", since, recent), None
         if to_run_id is not None and to_run_id not in order_map:
             return [], _unknown_run_error("to_run_id", to_run_id, recent), None
-        if not runs_raw:
-            param = "since" if since is not None else "to_run_id"
-            value = since if since is not None else str(to_run_id)
-            return [], _unknown_run_error(param, value, recent), None
         start = order_map[since] if since is not None else 0
         end = (
             order_map[to_run_id]
@@ -561,12 +558,7 @@ def _affected_communities(
         overlap = changed_entity_ids.intersection(member_ids)
         if not overlap:
             continue
-        label = (
-            row.get("llm_label")
-            or row.get("heuristic_label")
-            or row.get("name")
-            or f"community-{cid}"
-        )
+        label = community_label(row) or f"community-{cid}"
         entries.append({
             "community_id": cid,
             "label": str(label),

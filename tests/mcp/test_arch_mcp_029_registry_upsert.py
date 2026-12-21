@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from batho.mcp.registry import RepoRegistry
@@ -17,8 +18,7 @@ def test_arch_mcp_029_upsert_preserves_identity_and_state(tmp_path: Path) -> Non
 
     reg.update_status("sample", "ready", last_built_at="2026-01-02T00:00:00+00:00")
     entries = reg.list_all()
-    entries[0].mode = "github"
-    entries[0].branch = "main"
+    entries[0] = replace(entries[0], mode="github", branch="main")
     reg.save(entries)
 
     fresh_path = tmp_path / "repo-new"

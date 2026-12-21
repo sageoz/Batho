@@ -22,6 +22,7 @@ from batho.mcp._support import (
     PAGINATION_SCHEMA,
     SCHEMA_CITATION,
     artifact_preflight_error,
+    community_label,
     manifest_gen,
     pagination_block,
     resolve_repo_for_ctx,
@@ -226,7 +227,7 @@ def _parent_label(row: dict[str, Any], by_id: dict[int, dict[str, Any]]) -> str 
     parent = by_id.get(safe_int(pid))
     if not parent:
         return None
-    return parent.get("llm_label") or parent.get("heuristic_label")
+    return community_label(parent)
 
 
 def _dominant_dirs(row: dict[str, Any], root: Path, top: int = 3) -> list[str]:
@@ -721,11 +722,7 @@ def _detail_row(
     out["parent_id"] = _optional_int(row.get("parent_id"))
     out["absorbed_into"] = _optional_int(row.get("absorbed_into"))
     out["level"] = _optional_int(row.get("level"))
-    out["label"] = (
-        row.get("llm_label")
-        or row.get("heuristic_label")
-        or row.get("name")
-    )
+    out["label"] = community_label(row)
     out["member_digest"] = _member_digest(row, bundle_digests)
     return out
 
@@ -996,11 +993,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             all_rows: list[dict[str, Any]] = []
             for row in rows:
                 cid = _community_id(row)
-                label = (
-                    row.get("llm_label")
-                    or row.get("heuristic_label")
-                    or row.get("name")
-                )
+                label = community_label(row)
                 all_rows.append(
                     {
                         "community_id": cid,

@@ -18,8 +18,9 @@ from batho.mcp._support import (
     artifact_preflight_error,
     candidate_dict,
     candidate_sort_key,
-    canonicalize_input_path,
+    canonicalize_file_scope_value,
     coerce_limits,
+    community_label,
     file_paths_map,
     load_tracking,
     mark_schema,
@@ -54,7 +55,6 @@ from batho.mcp.metadata import validate_metadata_keys
 from batho.mcp.search_ranking import language_for_path, rank_hits
 from batho.mcp.status import artifact_identity
 from batho.utils.logging import get_logger
-from batho.utils.path_sanitizer import PathSecurityError
 
 LOGGER = get_logger(__name__, component="mcp.merged.context")
 
@@ -566,11 +566,7 @@ def _community_summary(row: dict[str, Any]) -> dict[str, Any]:
     cid_raw = row.get("community_id")
     return {
         "community_id": int(cid_raw) if cid_raw is not None else 0,
-        "label": (
-            row.get("llm_label")
-            or row.get("heuristic_label")
-            or row.get("name")
-        ),
+        "label": community_label(row),
         "label_source": row.get("label_source") or None,
         "label_model": row.get("label_model") or None,
         "level": int(row.get("level") or 0),
@@ -1009,24 +1005,10 @@ def _collect_file_scope(
     file_paths: dict[int, str],
     generation: int,
 ) -> tuple[Any, list[dict[str, Any]] | None, ToolResult | None]:
-    try:
-        norm_fp = canonicalize_input_path(str(value))
-        while norm_fp.startswith("./"):
-            norm_fp = norm_fp[2:]
-    except PathSecurityError as exc:
-        return None, None, err(
-            f"Invalid file path: {exc}",
-            error_type=CLIENT_ERROR,
-            hint="scope.value must be a repo-relative path with forward slashes and no '..' components.",
-            details={"code": "INVALID_SCOPE"},
-        )
-    if not norm_fp:
-        return None, None, err(
-            "scope.value must be a non-empty repo-relative path.",
-            error_type=CLIENT_ERROR,
-            hint="Pass a repo-relative tracked path like 'pkg/seed.py'.",
-            details={"code": "INVALID_SCOPE"},
-        )
+    norm_fp, scope_err = canonicalize_file_scope_value(value)
+    if scope_err is not None:
+        return None, None, scope_err
+    assert norm_fp is not None
     tracking = load_tracking(reader)
     file_row = tracking.get(norm_fp)
     if file_row is None:

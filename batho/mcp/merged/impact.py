@@ -21,9 +21,10 @@ from batho.mcp._support import (
     artifact_preflight_error,
     candidate_dict,
     candidate_sort_key,
-    canonicalize_input_path,
+    canonicalize_file_scope_value,
     check_rel_filter_columns,
     coerce_limits,
+    community_label,
     file_paths_map,
     load_tracking,
     manifest_gen,
@@ -51,7 +52,6 @@ from batho.mcp.graph_builder import normalize_legacy_rel_rows, truncate_to_budge
 from batho.mcp.metadata import parse_metadata
 from batho.mcp.search_ranking import score_hit
 from batho.utils.logging import get_logger
-from batho.utils.path_sanitizer import PathSecurityError
 
 LOGGER = get_logger(__name__, component="mcp.merged.impact")
 
@@ -68,6 +68,8 @@ MAX_NEAREST: int = 5
 NEAREST_CUTOFF: float = 0.45
 MAX_SUFFIX_MATCHES: int = 5
 TOKEN_SPLIT_RE = re.compile(r"[^A-Za-z0-9_]+")
+CATEGORY_SPLIT_RE = re.compile(r"[^A-Za-z0-9]+")
+TEST_CATEGORY_TOKENS: frozenset[str] = frozenset({"TEST", "TESTING", "TESTS"})
 
 VALID_DIRECTIONS: frozenset[str] = frozenset({"incoming", "outgoing", "both"})
 VALID_RESPONSE_FORMATS: frozenset[str] = frozenset({"concise", "detailed"})
@@ -785,6 +787,14 @@ def _collect_frontier_edges(
     return edges, depth_map, affected_ids
 
 
+def _is_test_category(value: str) -> bool:
+    return any(
+        token.upper() in TEST_CATEGORY_TOKENS
+        for token in CATEGORY_SPLIT_RE.split(str(value))
+        if token
+    )
+
+
 def _metadata_values(meta: dict[str, Any], key: str) -> list[str]:
     value = meta.get(key)
     if value is None:
@@ -877,7 +887,12 @@ def _build_risk_hints(
             )
         )
     has_affected_test = any(
-        "TEST" in _metadata_values(parse_metadata(row.get("metadata_json")), "bsg.category")
+        any(
+            _is_test_category(category)
+            for category in _metadata_values(
+                parse_metadata(row.get("metadata_json")), "bsg.category"
+            )
+        )
         for row in affected_rows
     )
     if seed_ids and not tested_by_incident and not has_affected_test:
@@ -945,12 +960,7 @@ def _affected_communities(
         overlap = affected_ids.intersection(member_ids)
         if not overlap:
             continue
-        label = (
-            row.get("llm_label")
-            or row.get("heuristic_label")
-            or row.get("name")
-            or f"community-{cid}"
-        )
+        label = community_label(row) or f"community-{cid}"
         entries.append({
             "community_id": cid,
             "label": str(label),
@@ -1254,24 +1264,10 @@ def register(app: FastMCP, ctx: Any) -> None:
                     "resolved_entity_id": seed_id,
                 }
             else:
-                try:
-                    norm_fp = canonicalize_input_path(value)
-                    while norm_fp.startswith("./"):
-                        norm_fp = norm_fp[2:]
-                except PathSecurityError as exc:
-                    return err(
-                        str(exc),
-                        error_type=CLIENT_ERROR,
-                        hint="scope.value must be a repo-relative path with forward slashes and no '..' components.",
-                        details={"code": "FILE_NOT_FOUND"},
-                    )
-                if not norm_fp:
-                    return err(
-                        "scope.value must be a non-empty repo-relative path.",
-                        error_type=CLIENT_ERROR,
-                        hint="Pass a repo-relative tracked path like 'src/app.py'.",
-                        details={"code": "FILE_NOT_FOUND"},
-                    )
+                norm_fp, scope_err = canonicalize_file_scope_value(value)
+                if scope_err is not None:
+                    return scope_err
+                assert norm_fp is not None
                 if not tracking:
                     return err(
                         "No file tracking data found in artifact.",
@@ -1548,7 +1544,6 @@ def register(app: FastMCP, ctx: Any) -> None:
             markdown, content_truncated = truncate_to_budget(markdown, max_tokens)
             if content_truncated:
                 markdown += f"\n\n---\nTruncated to fit {max_tokens} token budget."
-                meta["truncated"] = True
                 meta["content_truncated"] = True
             meta.pop("_total_affected", None)
             return ToolResult(

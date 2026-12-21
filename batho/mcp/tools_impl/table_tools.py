@@ -266,7 +266,7 @@ def register_table_tools(app: FastMCP, rt: ToolRuntime) -> None:
             elif op == "is_null":
                 filtered = filtered.filter(pc.is_null(col_arr))
             elif op == "not_null":
-                filtered = filtered.filter(pc.not_null(col_arr))
+                filtered = filtered.filter(pc.is_valid(col_arr))
 
         total_unfiltered = filtered.num_rows
         limit_clamped = max(1, min(int(limit), 1000))

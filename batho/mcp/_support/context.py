@@ -7,7 +7,7 @@ import weakref
 from pathlib import Path
 from typing import Any
 
-from batho.mcp.errors import EXTERNAL_ERROR, err
+from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
 from batho.mcp.registry import RepoEntry, RepoRegistry
 from batho.mcp.sessions import get_active_session_repo
 from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
@@ -441,3 +441,31 @@ def reader_for_root(root_path: str) -> BathoBundleReader:
 
 def canonicalize_input_path(value: str, *, allow_absolute: bool = False) -> str:
     return _canonicalize_untrusted_path(value, allow_absolute=allow_absolute)
+
+
+def canonicalize_file_scope_value(
+    value: Any,
+) -> tuple[str | None, Any | None]:
+    """Validate a file-scope value and return (normalized_path, typed_error)."""
+    try:
+        norm_fp = canonicalize_input_path(str(value))
+        while norm_fp.startswith("./"):
+            norm_fp = norm_fp[2:]
+    except PathSecurityError as exc:
+        return None, err(
+            f"Invalid file path: {exc}",
+            error_type=CLIENT_ERROR,
+            hint=(
+                "scope.value must be a repo-relative path with forward "
+                "slashes and no '..' components."
+            ),
+            details={"code": "INVALID_SCOPE"},
+        )
+    if not norm_fp:
+        return None, err(
+            "scope.value must be a non-empty repo-relative path.",
+            error_type=CLIENT_ERROR,
+            hint="Pass a repo-relative tracked path like 'pkg/seed.py'.",
+            details={"code": "INVALID_SCOPE"},
+        )
+    return norm_fp, None
