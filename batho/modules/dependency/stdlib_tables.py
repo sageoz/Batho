@@ -21,6 +21,7 @@ class StdlibSymbolTable:
     """
 
     # Seeding with common symbols for each language
+    # fmt: off
     _TABLES: dict[str, dict[str, list[str]]] = {
         "python": {
             "json": ["dumps", "loads", "JSONEncoder", "JSONDecoder", "dump", "load", "JSONDecodeError", "detect_encoding"],
@@ -1640,6 +1641,7 @@ class StdlibSymbolTable:
             "Algebra": ["Monoid", "Semigroup", "Group", "CommutativeMonoid"],
         },
     }
+    # fmt: on
 
     def get_symbols(self, language: str, module: str) -> list[str]:
         """Return the symbol list for a language's module, or empty list."""

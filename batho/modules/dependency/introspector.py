@@ -47,12 +47,13 @@ def _extract_from_files(
                     return names
     return names
 
+
 # Module-level script template - compiled once
 # Resolves the dist name to real import name(s): dist metadata top_level.txt /
 # RECORD top-level dirs first, then normalized fallbacks (hyphen->underscore).
 # Results are keyed by the IMPORT name (what source code references), not the
 # dist name — e.g. pyyaml -> yaml, tree-sitter -> tree_sitter.
-_INTROSPECT_SCRIPT_TEMPLATE = '''
+_INTROSPECT_SCRIPT_TEMPLATE = """
 import importlib
 import importlib.metadata
 import inspect
@@ -116,19 +117,28 @@ try:
 except Exception as e:
     sys.stderr.write(str(e))
     sys.exit(1)
-'''
+"""
+
 
 class ThirdPartyIntrospector:
     """
     Live introspection of installed third-party packages.
     Runs introspection in a subprocess for safety to prevent hanging or crashes in the main process.
     """
-    
-    def __init__(self, mode: Literal["shallow", "deep"] = "shallow", timeout_seconds: int = 5):
+
+    def __init__(
+        self, mode: Literal["shallow", "deep"] = "shallow", timeout_seconds: int = 5
+    ):
         self.mode = mode
         self.timeout_seconds = timeout_seconds
 
-    def introspect_python(self, package_name: str, version_spec: str | None = None, env_path: Path | None = None, project_root: Path | None = None) -> Dict[str, List[str]]:
+    def introspect_python(
+        self,
+        package_name: str,
+        version_spec: str | None = None,
+        env_path: Path | None = None,
+        project_root: Path | None = None,
+    ) -> Dict[str, List[str]]:
         """
         Introspect Python package using a subprocess to run a retrieval script.
         Uses module-level script template for better performance.
@@ -139,14 +149,18 @@ class ThirdPartyIntrospector:
         decides upstream).
         """
         venv_path = env_path
-        if not re.match(r'^[a-zA-Z0-9_.-]+$', package_name):
+        if not re.match(r"^[a-zA-Z0-9_.-]+$", package_name):
             logger.warning(f"Invalid package name rejected: {package_name}")
             return {}
 
         # Resolve venv python binaries (posix + Windows layouts)
         python_bins: list[str] = []
         if venv_path:
-            for sub, exe in (("bin", "python"), ("Scripts", "python.exe"), ("bin", "python3")):
+            for sub, exe in (
+                ("bin", "python"),
+                ("Scripts", "python.exe"),
+                ("bin", "python3"),
+            ):
                 candidate = venv_path / sub / exe
                 if candidate.exists():
                     python_bins.append(str(candidate))
@@ -155,8 +169,7 @@ class ThirdPartyIntrospector:
             return {}
 
         script = _INTROSPECT_SCRIPT_TEMPLATE.format(
-            package_name=package_name,
-            mode=self.mode
+            package_name=package_name, mode=self.mode
         )
         env = os.environ.copy()
 
@@ -167,12 +180,14 @@ class ThirdPartyIntrospector:
                     capture_output=True,
                     text=True,
                     timeout=self.timeout_seconds,
-                    env=env
+                    env=env,
                 )
                 if res.returncode == 0:
                     return json.loads(res.stdout)
                 else:
-                    logger.debug(f"Introspection failed for {package_name} with {python_bin}: {res.stderr[:200]}")
+                    logger.debug(
+                        f"Introspection failed for {package_name} with {python_bin}: {res.stderr[:200]}"
+                    )
             except subprocess.TimeoutExpired:
                 logger.warning(f"Introspection timeout for {package_name}")
             except Exception as e:
@@ -180,7 +195,13 @@ class ThirdPartyIntrospector:
 
         return {}
 
-    def introspect_npm(self, package_name: str, version_spec: str | None = None, env_path: Path | None = None, project_root: Path | None = None) -> Dict[str, List[str]]:
+    def introspect_npm(
+        self,
+        package_name: str,
+        version_spec: str | None = None,
+        env_path: Path | None = None,
+        project_root: Path | None = None,
+    ) -> Dict[str, List[str]]:
         """
         Introspect npm packages by parsing package.json exports and .d.ts files.
         ``env_path`` is the project's ``node_modules`` dir (project-scoped env
@@ -210,7 +231,9 @@ class ThirdPartyIntrospector:
         pkg_json_path = pkg_dir / "package.json"
         if pkg_json_path.is_file():
             try:
-                pkg_data = json.loads(pkg_json_path.read_text(encoding="utf-8", errors="ignore"))
+                pkg_data = json.loads(
+                    pkg_json_path.read_text(encoding="utf-8", errors="ignore")
+                )
                 # Collect exported names from `exports` field
                 exports = pkg_data.get("exports")
                 if isinstance(exports, dict):
@@ -222,7 +245,11 @@ class ThirdPartyIntrospector:
                                 # types/require/import/etc.
                                 for v in export_val.values():
                                     if isinstance(v, str):
-                                        symbols.append(v.split("/")[-1].replace(".js", "").replace(".d.ts", ""))
+                                        symbols.append(
+                                            v.split("/")[-1]
+                                            .replace(".js", "")
+                                            .replace(".d.ts", "")
+                                        )
                 # main entry
                 main = pkg_data.get("main")
                 if isinstance(main, str):
@@ -246,12 +273,12 @@ class ThirdPartyIntrospector:
                 content = dts_file.read_text(encoding="utf-8", errors="ignore")
                 # Match: export { foo, bar }; export default foo; export const foo; export function foo
                 for match in re.finditer(
-                    r'export\s+(?:default\s+)?(?:const|let|var|function|class|interface|type|enum)\s+(\w+)',
+                    r"export\s+(?:default\s+)?(?:const|let|var|function|class|interface|type|enum)\s+(\w+)",
                     content,
                 ):
                     symbols.append(match.group(1))
                 # Match: export { foo, bar, baz }
-                for match in re.finditer(r'export\s*\{([^}]+)\}', content):
+                for match in re.finditer(r"export\s*\{([^}]+)\}", content):
                     for name in match.group(1).split(","):
                         name = name.strip().split(" as ")[0].strip()
                         if name and not name.startswith("//"):
@@ -260,12 +287,24 @@ class ThirdPartyIntrospector:
                 logger.debug(f"npm .d.ts parse failed for {dts_file}: {exc}")
 
         # Deduplicate and filter
-        unique = sorted({s for s in symbols if s and not s.startswith("_") and re.match(r'^[a-zA-Z_$][\w$]*$', s)})
+        unique = sorted(
+            {
+                s
+                for s in symbols
+                if s and not s.startswith("_") and re.match(r"^[a-zA-Z_$][\w$]*$", s)
+            }
+        )
         if unique:
             result[package_name] = unique
         return result
 
-    def introspect_crate(self, crate_name: str, version_spec: str | None = None, env_path: Path | None = None, project_root: Path | None = None) -> Dict[str, List[str]]:
+    def introspect_crate(
+        self,
+        crate_name: str,
+        version_spec: str | None = None,
+        env_path: Path | None = None,
+        project_root: Path | None = None,
+    ) -> Dict[str, List[str]]:
         """
         Introspect Rust crates by parsing source files in the cargo registry cache.
         ``env_path`` (the dep-01 matrix resolution) is consulted first.
@@ -304,16 +343,20 @@ class ThirdPartyIntrospector:
                     continue
                 if version_spec:
                     # version_spec may be like "1.0" or ">=1.0,<2.0" — try prefix
-                    ver_clean = re.match(r'[\d.]+', version_spec)
+                    ver_clean = re.match(r"[\d.]+", version_spec)
                     if ver_clean:
                         try:
-                            candidates.append(safe_join(reg_dir, f"{crate_name}-{ver_clean.group()}"))
+                            candidates.append(
+                                safe_join(reg_dir, f"{crate_name}-{ver_clean.group()}")
+                            )
                         except PathSecurityError:
                             pass
                 # Also try any dir starting with crate_name-
                 if not any(c.is_dir() for c in candidates):
                     for d in reg_dir.iterdir():
-                        if d.is_dir() and (d.name == crate_name or d.name.startswith(f"{crate_name}-")):
+                        if d.is_dir() and (
+                            d.name == crate_name or d.name.startswith(f"{crate_name}-")
+                        ):
                             try:
                                 candidates.append(safe_join(d))
                             except PathSecurityError:
@@ -336,14 +379,16 @@ class ThirdPartyIntrospector:
         if not src_dir.is_dir():
             src_dir = crate_dir
         # Parse lib.rs and mod.rs files for pub items
-        for rs_file in [src_dir / "lib.rs", src_dir / "main.rs"] + list(src_dir.glob("*.rs"))[:5]:
+        for rs_file in [src_dir / "lib.rs", src_dir / "main.rs"] + list(
+            src_dir.glob("*.rs")
+        )[:5]:
             if not rs_file.is_file():
                 continue
             try:
                 content = rs_file.read_text(encoding="utf-8", errors="ignore")
                 # Match: pub fn foo, pub struct Foo, pub enum Foo, pub trait Foo, pub mod foo, pub use foo
                 for match in re.finditer(
-                    r'pub\s+(?:async\s+)?(?:fn|struct|enum|trait|mod|use|const|static|type)\s+(\w+)',
+                    r"pub\s+(?:async\s+)?(?:fn|struct|enum|trait|mod|use|const|static|type)\s+(\w+)",
                     content,
                 ):
                     symbols.append(match.group(1))
@@ -355,7 +400,13 @@ class ThirdPartyIntrospector:
             return {crate_name: unique}
         return {}
 
-    def introspect_go_module(self, module_name: str, version_spec: str | None = None, env_path: Path | None = None, project_root: Path | None = None) -> Dict[str, List[str]]:
+    def introspect_go_module(
+        self,
+        module_name: str,
+        version_spec: str | None = None,
+        env_path: Path | None = None,
+        project_root: Path | None = None,
+    ) -> Dict[str, List[str]]:
         """
         Introspect Go modules by parsing source files in the GOPATH module cache.
         ``env_path`` (the dep-01 matrix resolution) is consulted first.
@@ -380,7 +431,9 @@ class ThirdPartyIntrospector:
         for d in mod_cache.rglob("*"):
             if d.is_dir():
                 d_name_lower = d.name.lower()
-                if d_name_lower == module_lower or d_name_lower.startswith(f"{module_lower}@"):
+                if d_name_lower == module_lower or d_name_lower.startswith(
+                    f"{module_lower}@"
+                ):
                     try:
                         mod_dir = safe_join(d)
                     except PathSecurityError:
@@ -398,7 +451,7 @@ class ThirdPartyIntrospector:
                 # In Go, exported names start with uppercase
                 # Match: func Foo, type Foo struct, type Foo interface, var Foo, const Foo
                 for match in re.finditer(
-                    r'^(?:func|type|var|const)\s+([A-Z]\w*)',
+                    r"^(?:func|type|var|const)\s+([A-Z]\w*)",
                     content,
                     re.MULTILINE,
                 ):
@@ -411,7 +464,13 @@ class ThirdPartyIntrospector:
             return {module_name: unique}
         return {}
 
-    def introspect_jar(self, artifact_name: str, version_spec: str | None = None, env_path: Path | None = None, project_root: Path | None = None) -> Dict[str, List[str]]:
+    def introspect_jar(
+        self,
+        artifact_name: str,
+        version_spec: str | None = None,
+        env_path: Path | None = None,
+        project_root: Path | None = None,
+    ) -> Dict[str, List[str]]:
         """
         Introspect JVM artifacts (Java/Kotlin/Scala) by parsing source jars —
         or binary jar entry names when no ``-sources`` variant exists — from
@@ -453,7 +512,9 @@ class ThirdPartyIntrospector:
                 store_bases.append((Path(val), False))
         store_bases.append((Path.home() / ".m2" / "repository", False))
         gradle_user = os.environ.get("GRADLE_USER_HOME") or str(Path.home() / ".gradle")
-        store_bases.append((Path(gradle_user) / "caches" / "modules-2" / "files-2.1", True))
+        store_bases.append(
+            (Path(gradle_user) / "caches" / "modules-2" / "files-2.1", True)
+        )
 
         symbols: List[str] = []
         for root, is_gradle in store_bases:
@@ -464,7 +525,9 @@ class ThirdPartyIntrospector:
             if is_gradle:
                 segments = _safe_segments(*(([group] if group else []) + [artifact]))
             else:
-                segments = _safe_segments(*(((group.split(".") if group else []) + [artifact])))
+                segments = _safe_segments(
+                    *(((group.split(".") if group else []) + [artifact]))
+                )
             if not segments:
                 continue
             try:
@@ -506,6 +569,7 @@ class ThirdPartyIntrospector:
         """Class names from a jar: .java entries (sources) or .class entry
         basenames (binary). Bounded to 2000 entries; never extracts content."""
         import zipfile
+
         names: List[str] = []
         try:
             with zipfile.ZipFile(jar_path, "r") as zf:
@@ -533,7 +597,13 @@ class ThirdPartyIntrospector:
     # → {} (the dep-01 skip policy decides upstream; no {name: [name]} stubs).
     # ------------------------------------------------------------------
 
-    def introspect_gem(self, gem_name: str, version_spec: str | None = None, env_path: Path | None = None, project_root: Path | None = None) -> Dict[str, List[str]]:
+    def introspect_gem(
+        self,
+        gem_name: str,
+        version_spec: str | None = None,
+        env_path: Path | None = None,
+        project_root: Path | None = None,
+    ) -> Dict[str, List[str]]:
         """
         Introspect Ruby gems by parsing lib/**/*.rb of the installed gem.
         Gem dir resolution: ``env_path`` → GEM_HOME → BUNDLE_PATH → ``~/.gem``
@@ -586,16 +656,20 @@ class ThirdPartyIntrospector:
 
         # The gem's own entry file first (its declared API), then the rest.
         files = [lib / f"{gem_name}.rb"] + [
-            f for f in sorted(lib.rglob("*.rb"))
+            f
+            for f in sorted(lib.rglob("*.rb"))
             if f.is_file() and "spec" not in f.parts and "test" not in f.parts
         ]
         files = [f for f in files if f.is_file()][:10]
 
-        symbols = _extract_from_files(files, [
-            re.compile(r"^\s*module\s+([A-Z]\w*)", re.MULTILINE),
-            re.compile(r"^\s*class\s+([A-Z]\w*)", re.MULTILINE),
-            re.compile(r"^\s*def\s+(?:self\.)?([a-zA-Z_]\w*[?!=]?)", re.MULTILINE),
-        ])
+        symbols = _extract_from_files(
+            files,
+            [
+                re.compile(r"^\s*module\s+([A-Z]\w*)", re.MULTILINE),
+                re.compile(r"^\s*class\s+([A-Z]\w*)", re.MULTILINE),
+                re.compile(r"^\s*def\s+(?:self\.)?([a-zA-Z_]\w*[?!=]?)", re.MULTILINE),
+            ],
+        )
         unique = sorted({s for s in symbols if s and not s.startswith("_")})
         if unique:
             return {gem_name: unique}
@@ -617,7 +691,9 @@ class ThirdPartyIntrospector:
         try:
             res = subprocess.run(
                 ["gem", "env", "gemdir"],
-                capture_output=True, text=True, timeout=5,
+                capture_output=True,
+                text=True,
+                timeout=5,
             )
             if res.returncode == 0:
                 p = Path(res.stdout.strip())
@@ -627,7 +703,13 @@ class ThirdPartyIntrospector:
             pass
         return None
 
-    def introspect_composer(self, package_name: str, version_spec: str | None = None, env_path: Path | None = None, project_root: Path | None = None) -> Dict[str, List[str]]:
+    def introspect_composer(
+        self,
+        package_name: str,
+        version_spec: str | None = None,
+        env_path: Path | None = None,
+        project_root: Path | None = None,
+    ) -> Dict[str, List[str]]:
         """
         Introspect PHP/Hack packages from the project's vendor/ dir
         (project-scoped env). ``package_name`` is "vendor/pkg". Symbols are
@@ -664,18 +746,26 @@ class ThirdPartyIntrospector:
             except Exception as exc:
                 logger.debug(f"composer.json parse failed for {package_name}: {exc}")
 
-        scan_dirs = [pkg_dir / p for _, p in namespaces] or [pkg_dir / "src", pkg_dir / "lib"]
+        scan_dirs = [pkg_dir / p for _, p in namespaces] or [
+            pkg_dir / "src",
+            pkg_dir / "lib",
+        ]
         php_files: list[Path] = []
         for d in scan_dirs:
             if d.is_dir():
                 php_files = [
-                    f for f in sorted(d.rglob("*.php"))
-                    if f.is_file() and not any(s in f.parts for s in ("tests", "Tests", "Fixtures"))
+                    f
+                    for f in sorted(d.rglob("*.php"))
+                    if f.is_file()
+                    and not any(s in f.parts for s in ("tests", "Tests", "Fixtures"))
                 ][:15]
                 if php_files:
                     break
 
-        decl = re.compile(r"^\s*(?:abstract\s+|final\s+)?(?:class|interface|trait|enum)\s+([A-Za-z_]\w*)", re.MULTILINE)
+        decl = re.compile(
+            r"^\s*(?:abstract\s+|final\s+)?(?:class|interface|trait|enum)\s+([A-Za-z_]\w*)",
+            re.MULTILINE,
+        )
         fn = re.compile(r"^\s*function\s+([A-Za-z_]\w*)\s*\(", re.MULTILINE)
         ns_re = re.compile(r"^\s*namespace\s+([\w\\]+)\s*;", re.MULTILINE)
 
@@ -700,7 +790,13 @@ class ThirdPartyIntrospector:
             return {package_name: unique}
         return {}
 
-    def introspect_nuget(self, package_id: str, version_spec: str | None = None, env_path: Path | None = None, project_root: Path | None = None) -> Dict[str, List[str]]:
+    def introspect_nuget(
+        self,
+        package_id: str,
+        version_spec: str | None = None,
+        env_path: Path | None = None,
+        project_root: Path | None = None,
+    ) -> Dict[str, List[str]]:
         """
         Introspect NuGet packages from the global packages folder
         (NUGET_PACKAGES → ~/.nuget/packages). Symbol source: XML doc files
@@ -773,7 +869,13 @@ class ThirdPartyIntrospector:
             return {package_id: unique}
         return {}
 
-    def introspect_pub(self, package_name: str, version_spec: str | None = None, env_path: Path | None = None, project_root: Path | None = None) -> Dict[str, List[str]]:
+    def introspect_pub(
+        self,
+        package_name: str,
+        version_spec: str | None = None,
+        env_path: Path | None = None,
+        project_root: Path | None = None,
+    ) -> Dict[str, List[str]]:
         """
         Introspect Dart packages. Primary source: the project's
         .dart_tool/package_config.json (exact rootUri per package — the same
@@ -794,9 +896,15 @@ class ThirdPartyIntrospector:
                         if entry.get("name") != package_name:
                             continue
                         root_uri = entry.get("rootUri", "")
-                        if not root_uri or ("://" in root_uri and not root_uri.startswith("file:")):
+                        if not root_uri or (
+                            "://" in root_uri and not root_uri.startswith("file:")
+                        ):
                             continue
-                        raw = root_uri[len("file://"):] if root_uri.startswith("file://") else root_uri
+                        raw = (
+                            root_uri[len("file://") :]
+                            if root_uri.startswith("file://")
+                            else root_uri
+                        )
                         root = Path(raw) if os.path.isabs(raw) else (pc.parent / raw)
                         cand = root / "lib"
                         if cand.is_dir():
@@ -814,7 +922,9 @@ class ThirdPartyIntrospector:
             base = hosted if hosted.is_dir() else cache
             if base.is_dir():
                 for d in sorted(base.iterdir()):
-                    if d.is_dir() and (d.name == package_name or d.name.startswith(f"{package_name}-")):
+                    if d.is_dir() and (
+                        d.name == package_name or d.name.startswith(f"{package_name}-")
+                    ):
                         cand = d / "lib"
                         if cand.is_dir():
                             lib_dir = cand
@@ -824,22 +934,50 @@ class ThirdPartyIntrospector:
             return {}
 
         dart_files = [f for f in sorted(lib_dir.rglob("*.dart")) if f.is_file()][:10]
-        keywords = {"if", "for", "while", "switch", "return", "catch", "assert",
-                   "await", "yield", "new", "throw", "print", "else", "do"}
-        symbols = _extract_from_files(dart_files, [
-            re.compile(r"^\s*(?:abstract\s+)?class\s+(\w+)", re.MULTILINE),
-            re.compile(r"^\s*mixin\s+(\w+)", re.MULTILINE),
-            re.compile(r"^\s*extension\s+(\w+)", re.MULTILINE),
-            re.compile(r"^\s*enum\s+(\w+)", re.MULTILINE),
-            re.compile(r"^\s*typedef\s+(\w+)", re.MULTILINE),
-            re.compile(r"^(?!(?:return|if|for|while|switch|catch|throw|assert|await|yield|new)\b)[A-Za-z_][\w<>?,.\s\[\]]*?\s+([a-z_]\w*)\s*[({<]", re.MULTILINE),
-        ])
-        unique = sorted({s for s in symbols if s and s not in keywords and not s.startswith("_")})
+        keywords = {
+            "if",
+            "for",
+            "while",
+            "switch",
+            "return",
+            "catch",
+            "assert",
+            "await",
+            "yield",
+            "new",
+            "throw",
+            "print",
+            "else",
+            "do",
+        }
+        symbols = _extract_from_files(
+            dart_files,
+            [
+                re.compile(r"^\s*(?:abstract\s+)?class\s+(\w+)", re.MULTILINE),
+                re.compile(r"^\s*mixin\s+(\w+)", re.MULTILINE),
+                re.compile(r"^\s*extension\s+(\w+)", re.MULTILINE),
+                re.compile(r"^\s*enum\s+(\w+)", re.MULTILINE),
+                re.compile(r"^\s*typedef\s+(\w+)", re.MULTILINE),
+                re.compile(
+                    r"^(?!(?:return|if|for|while|switch|catch|throw|assert|await|yield|new)\b)[A-Za-z_][\w<>?,.\s\[\]]*?\s+([a-z_]\w*)\s*[({<]",
+                    re.MULTILINE,
+                ),
+            ],
+        )
+        unique = sorted(
+            {s for s in symbols if s and s not in keywords and not s.startswith("_")}
+        )
         if unique:
             return {package_name: unique}
         return {}
 
-    def introspect_julia(self, package_name: str, version_spec: str | None = None, env_path: Path | None = None, project_root: Path | None = None) -> Dict[str, List[str]]:
+    def introspect_julia(
+        self,
+        package_name: str,
+        version_spec: str | None = None,
+        env_path: Path | None = None,
+        project_root: Path | None = None,
+    ) -> Dict[str, List[str]]:
         """
         Introspect Julia packages from the depot (JULIA_DEPOT_PATH → ~/.julia).
         ``export`` lists in src/<Name>.jl are the explicit public API and take
@@ -879,7 +1017,9 @@ class ThirdPartyIntrospector:
         src = slug_dirs[0] / "src"
         if not src.is_dir():
             return {}
-        jl_files = [src / f"{package_name}.jl"] + [f for f in sorted(src.glob("*.jl")) if f.is_file()]
+        jl_files = [src / f"{package_name}.jl"] + [
+            f for f in sorted(src.glob("*.jl")) if f.is_file()
+        ]
         jl_files = [f for f in jl_files if f.is_file()][:8]
 
         exports: list[str] = []
@@ -894,7 +1034,9 @@ class ThirdPartyIntrospector:
                     name = part.strip()
                     if name and re.match(r"^[A-Za-z_]\w*$", name):
                         exports.append(name)
-            for m in re.finditer(r"^\s*(?:mutable\s+)?struct\s+(\w+)", content, re.MULTILINE):
+            for m in re.finditer(
+                r"^\s*(?:mutable\s+)?struct\s+(\w+)", content, re.MULTILINE
+            ):
                 defs.append(m.group(1))
             for m in re.finditer(r"^\s*function\s+(\w+)", content, re.MULTILINE):
                 defs.append(m.group(1))
@@ -903,12 +1045,20 @@ class ThirdPartyIntrospector:
             for m in re.finditer(r"^\s*module\s+(\w+)", content, re.MULTILINE):
                 defs.append(m.group(1))
 
-        chosen = sorted(set(exports)) or sorted({d for d in defs if d and not d.startswith("_")})
+        chosen = sorted(set(exports)) or sorted(
+            {d for d in defs if d and not d.startswith("_")}
+        )
         if chosen:
             return {package_name: chosen}
         return {}
 
-    def introspect_cran(self, package_name: str, version_spec: str | None = None, env_path: Path | None = None, project_root: Path | None = None) -> Dict[str, List[str]]:
+    def introspect_cran(
+        self,
+        package_name: str,
+        version_spec: str | None = None,
+        env_path: Path | None = None,
+        project_root: Path | None = None,
+    ) -> Dict[str, List[str]]:
         """
         Introspect R packages. Library resolution: project renv/library
         (via ``project_root``) → ``env_path`` → R_LIBS_USER env → platform
@@ -948,7 +1098,9 @@ class ThirdPartyIntrospector:
             return {}
 
         try:
-            content = (pkg_dir / "NAMESPACE").read_text(encoding="utf-8", errors="ignore")
+            content = (pkg_dir / "NAMESPACE").read_text(
+                encoding="utf-8", errors="ignore"
+            )
         except OSError:
             return {}
 
@@ -970,17 +1122,30 @@ class ThirdPartyIntrospector:
             r_dir = pkg_dir / "R"
             files = []
             if r_dir.is_dir():
-                files = [f for f in sorted(r_dir.glob("*.R")) + sorted(r_dir.glob("*.r")) if f.is_file()][:15]
-            symbols = _extract_from_files(files, [
-                re.compile(r"^([A-Za-z_.][\w.]*)\s*<-\s*function", re.MULTILINE),
-            ])
+                files = [
+                    f
+                    for f in sorted(r_dir.glob("*.R")) + sorted(r_dir.glob("*.r"))
+                    if f.is_file()
+                ][:15]
+            symbols = _extract_from_files(
+                files,
+                [
+                    re.compile(r"^([A-Za-z_.][\w.]*)\s*<-\s*function", re.MULTILINE),
+                ],
+            )
 
         unique = sorted(set(s for s in symbols if s))
         if unique:
             return {package_name: unique}
         return {}
 
-    def introspect_cabal(self, package_name: str, version_spec: str | None = None, env_path: Path | None = None, project_root: Path | None = None) -> Dict[str, List[str]]:
+    def introspect_cabal(
+        self,
+        package_name: str,
+        version_spec: str | None = None,
+        env_path: Path | None = None,
+        project_root: Path | None = None,
+    ) -> Dict[str, List[str]]:
         """
         Introspect Haskell packages from the cabal store. ``exposed-modules``
         in the .cabal file is the exact public API (module names double as
@@ -998,7 +1163,9 @@ class ThirdPartyIntrospector:
             if version_spec:
                 ver = re.match(r"[\d.]+", version_spec)
                 if ver:
-                    versions = [v for v in versions if v.startswith(ver.group())] or versions
+                    versions = [
+                        v for v in versions if v.startswith(ver.group())
+                    ] or versions
             for v in reversed(versions):  # newest first
                 cabal_file = hackage / v / f"{package_name}.cabal"
                 if not cabal_file.is_file():
@@ -1009,7 +1176,9 @@ class ThirdPartyIntrospector:
                     continue
                 in_section = False
                 for line in content.splitlines():
-                    m = re.match(r"^\s*(exposed-modules|reexported-modules):\s*(.*)", line)
+                    m = re.match(
+                        r"^\s*(exposed-modules|reexported-modules):\s*(.*)", line
+                    )
                     if m:
                         in_section = True
                         for tok in m.group(2).split():
@@ -1028,8 +1197,16 @@ class ThirdPartyIntrospector:
             # ghc-pkg fallback (user/global package db; binary-missing → skip)
             try:
                 res = subprocess.run(
-                    ["ghc-pkg", "field", package_name, "exposed-modules", "--simple-output"],
-                    capture_output=True, text=True, timeout=self.timeout_seconds,
+                    [
+                        "ghc-pkg",
+                        "field",
+                        package_name,
+                        "exposed-modules",
+                        "--simple-output",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=self.timeout_seconds,
                 )
                 if res.returncode == 0 and res.stdout.strip():
                     modules = res.stdout.split()
@@ -1041,7 +1218,13 @@ class ThirdPartyIntrospector:
             return {package_name: unique}
         return {}
 
-    def introspect_spm(self, package_name: str, version_spec: str | None = None, env_path: Path | None = None, project_root: Path | None = None) -> Dict[str, List[str]]:
+    def introspect_spm(
+        self,
+        package_name: str,
+        version_spec: str | None = None,
+        env_path: Path | None = None,
+        project_root: Path | None = None,
+    ) -> Dict[str, List[str]]:
         """
         Introspect Swift package checkouts under .build/checkouts (SPM is
         project-scoped — ``env_path`` is the checkouts dir). Only ``public``
@@ -1058,22 +1241,37 @@ class ThirdPartyIntrospector:
         if not sources.is_dir():
             return {}
         swift_files = [f for f in sorted(sources.rglob("*.swift")) if f.is_file()][:12]
-        symbols = _extract_from_files(swift_files, [
-            re.compile(r"^\s*(?:@\w+\s+)*(?:public|open)\s+(?:final\s+|static\s+)*class\s+(\w+)", re.MULTILINE),
-            re.compile(r"^\s*(?:@\w+\s+)*public\s+(?:final\s+|static\s+)*struct\s+(\w+)", re.MULTILINE),
-            re.compile(r"^\s*public\s+enum\s+(\w+)", re.MULTILINE),
-            re.compile(r"^\s*public\s+protocol\s+(\w+)", re.MULTILINE),
-            re.compile(r"^\s*public\s+typealias\s+(\w+)", re.MULTILINE),
-            re.compile(r"^\s*public\s+func\s+(\w+)", re.MULTILINE),
-            re.compile(r"^\s*public\s+var\s+(\w+)", re.MULTILINE),
-            re.compile(r"^\s*public\s+extension\s+(\w+)", re.MULTILINE),
-        ])
+        symbols = _extract_from_files(
+            swift_files,
+            [
+                re.compile(
+                    r"^\s*(?:@\w+\s+)*(?:public|open)\s+(?:final\s+|static\s+)*class\s+(\w+)",
+                    re.MULTILINE,
+                ),
+                re.compile(
+                    r"^\s*(?:@\w+\s+)*public\s+(?:final\s+|static\s+)*struct\s+(\w+)",
+                    re.MULTILINE,
+                ),
+                re.compile(r"^\s*public\s+enum\s+(\w+)", re.MULTILINE),
+                re.compile(r"^\s*public\s+protocol\s+(\w+)", re.MULTILINE),
+                re.compile(r"^\s*public\s+typealias\s+(\w+)", re.MULTILINE),
+                re.compile(r"^\s*public\s+func\s+(\w+)", re.MULTILINE),
+                re.compile(r"^\s*public\s+var\s+(\w+)", re.MULTILINE),
+                re.compile(r"^\s*public\s+extension\s+(\w+)", re.MULTILINE),
+            ],
+        )
         unique = sorted({s for s in symbols if s and not s.startswith("_")})
         if unique:
             return {package_name: unique}
         return {}
 
-    def introspect_zigmod(self, package_name: str, version_spec: str | None = None, env_path: Path | None = None, project_root: Path | None = None) -> Dict[str, List[str]]:
+    def introspect_zigmod(
+        self,
+        package_name: str,
+        version_spec: str | None = None,
+        env_path: Path | None = None,
+        project_root: Path | None = None,
+    ) -> Dict[str, List[str]]:
         """
         Introspect Zig module deps: vendored ``.zigmod/deps/`` (via
         ``project_root``) first, then the zig global package cache (hash dirs
@@ -1107,24 +1305,36 @@ class ThirdPartyIntrospector:
                         content = zon.read_text(encoding="utf-8", errors="ignore")
                     except OSError:
                         continue
-                    if re.search(r"\.name\s*=\s*[.\"]*" + re.escape(package_name) + r"\b", content):
+                    if re.search(
+                        r"\.name\s*=\s*[.\"]*" + re.escape(package_name) + r"\b",
+                        content,
+                    ):
                         source_dir = d
                         break
         if source_dir is None:
             return {}
 
         zig_files = [f for f in sorted(source_dir.rglob("*.zig")) if f.is_file()][:8]
-        symbols = _extract_from_files(zig_files, [
-            re.compile(r"^\s*pub\s+fn\s+(\w+)", re.MULTILINE),
-            re.compile(r"^\s*pub\s+const\s+(\w+)", re.MULTILINE),
-            re.compile(r"^\s*pub\s+var\s+(\w+)", re.MULTILINE),
-        ])
+        symbols = _extract_from_files(
+            zig_files,
+            [
+                re.compile(r"^\s*pub\s+fn\s+(\w+)", re.MULTILINE),
+                re.compile(r"^\s*pub\s+const\s+(\w+)", re.MULTILINE),
+                re.compile(r"^\s*pub\s+var\s+(\w+)", re.MULTILINE),
+            ],
+        )
         unique = sorted({s for s in symbols if s and s != "main"})
         if unique:
             return {package_name: unique}
         return {}
 
-    def introspect_rebar3(self, dep_name: str, version_spec: str | None = None, env_path: Path | None = None, project_root: Path | None = None) -> Dict[str, List[str]]:
+    def introspect_rebar3(
+        self,
+        dep_name: str,
+        version_spec: str | None = None,
+        env_path: Path | None = None,
+        project_root: Path | None = None,
+    ) -> Dict[str, List[str]]:
         """
         Introspect Erlang deps from _build/default/lib/<dep>/src/*.erl
         (project-scoped — ``env_path`` is the lib dir). ``-export([...]).``
@@ -1148,9 +1358,13 @@ class ThirdPartyIntrospector:
                 content = f.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
-            for m in re.finditer(r"^\s*-module\(\s*(\w+)\s*\)\s*\.", content, re.MULTILINE):
+            for m in re.finditer(
+                r"^\s*-module\(\s*(\w+)\s*\)\s*\.", content, re.MULTILINE
+            ):
                 symbols.append(m.group(1))
-            for m in re.finditer(r"-export\(\s*\[(.*?)\]\s*\)\s*\.", content, re.DOTALL):
+            for m in re.finditer(
+                r"-export\(\s*\[(.*?)\]\s*\)\s*\.", content, re.DOTALL
+            ):
                 for entry in m.group(1).split(","):
                     name = entry.strip().split("/")[0].strip()
                     if name and re.match(r"^[a-z_]\w*$", name):
@@ -1161,7 +1375,13 @@ class ThirdPartyIntrospector:
             return {dep_name: unique}
         return {}
 
-    def introspect_opam(self, package_name: str, version_spec: str | None = None, env_path: Path | None = None, project_root: Path | None = None) -> Dict[str, List[str]]:
+    def introspect_opam(
+        self,
+        package_name: str,
+        version_spec: str | None = None,
+        env_path: Path | None = None,
+        project_root: Path | None = None,
+    ) -> Dict[str, List[str]]:
         """
         Introspect OCaml packages from the opam root (OPAMROOT → ~/.opam;
         switch from OPAMSWITCH → <root>/config → "default"). .mli interface
@@ -1184,7 +1404,11 @@ class ThirdPartyIntrospector:
             config = root / "config"
             if config.is_file():
                 try:
-                    m = re.search(r"^switch:\s*(\S+)", config.read_text(encoding="utf-8", errors="ignore"), re.MULTILINE)
+                    m = re.search(
+                        r"^switch:\s*(\S+)",
+                        config.read_text(encoding="utf-8", errors="ignore"),
+                        re.MULTILINE,
+                    )
                     if m:
                         switch = m.group(1)
                 except OSError:
@@ -1197,25 +1421,40 @@ class ThirdPartyIntrospector:
             return {}
 
         mli_files = [f for f in sorted(lib.rglob("*.mli")) if f.is_file()][:8]
-        symbols = _extract_from_files(mli_files, [
-            re.compile(r"^\s*val\s+([a-z_]\w*)", re.MULTILINE),
-            # type t | type 'a t | type ('a, 'b) t — capture the type name
-            # (last lowercase identifier of the declaration head).
-            re.compile(r"^\s*type\s+(?:'[^=]*?\s+)*\(*[^=]*?\)*\s*([a-z_]\w*)\s*(?:=|$)", re.MULTILINE),
-            re.compile(r"^\s*module\s+([A-Z]\w*)", re.MULTILINE),
-            re.compile(r"^\s*exception\s+([A-Z]\w*)", re.MULTILINE),
-        ])
+        symbols = _extract_from_files(
+            mli_files,
+            [
+                re.compile(r"^\s*val\s+([a-z_]\w*)", re.MULTILINE),
+                # type t | type 'a t | type ('a, 'b) t — capture the type name
+                # (last lowercase identifier of the declaration head).
+                re.compile(
+                    r"^\s*type\s+(?:'[^=]*?\s+)*\(*[^=]*?\)*\s*([a-z_]\w*)\s*(?:=|$)",
+                    re.MULTILINE,
+                ),
+                re.compile(r"^\s*module\s+([A-Z]\w*)", re.MULTILINE),
+                re.compile(r"^\s*exception\s+([A-Z]\w*)", re.MULTILINE),
+            ],
+        )
         if not symbols:
             ml_files = [f for f in sorted(lib.rglob("*.ml")) if f.is_file()][:8]
-            symbols = _extract_from_files(ml_files, [
-                re.compile(r"^\s*let\s+([a-z_]\w*)", re.MULTILINE),
-            ])
+            symbols = _extract_from_files(
+                ml_files,
+                [
+                    re.compile(r"^\s*let\s+([a-z_]\w*)", re.MULTILINE),
+                ],
+            )
         unique = sorted({s for s in symbols if s and not s.startswith("_")})
         if unique:
             return {package_name: unique}
         return {}
 
-    def introspect_luarocks(self, rock_name: str, version_spec: str | None = None, env_path: Path | None = None, project_root: Path | None = None) -> Dict[str, List[str]]:
+    def introspect_luarocks(
+        self,
+        rock_name: str,
+        version_spec: str | None = None,
+        env_path: Path | None = None,
+        project_root: Path | None = None,
+    ) -> Dict[str, List[str]]:
         """
         Introspect Lua rocks from the luarocks tree (LUAROCKS → ~/.luarocks).
         Module tables (``function M.f`` style) are the dominant export
@@ -1253,16 +1492,25 @@ class ThirdPartyIntrospector:
                 candidates.extend(sorted(rock_dir.rglob("*.lua")))
 
         files = [f for f in candidates if f.is_file()][:8]
-        symbols = _extract_from_files(files, [
-            re.compile(r"^\s*function\s+(?:[\w.]+\.)?(\w+)\s*\(", re.MULTILINE),
-            re.compile(r"^\s*([a-zA-Z_]\w*)\s*=\s*function", re.MULTILINE),
-        ])
+        symbols = _extract_from_files(
+            files,
+            [
+                re.compile(r"^\s*function\s+(?:[\w.]+\.)?(\w+)\s*\(", re.MULTILINE),
+                re.compile(r"^\s*([a-zA-Z_]\w*)\s*=\s*function", re.MULTILINE),
+            ],
+        )
         unique = sorted({s for s in symbols if s and not s.startswith("_")})
         if unique:
             return {rock_name: unique}
         return {}
 
-    def introspect_cpan(self, module_name: str, version_spec: str | None = None, env_path: Path | None = None, project_root: Path | None = None) -> Dict[str, List[str]]:
+    def introspect_cpan(
+        self,
+        module_name: str,
+        version_spec: str | None = None,
+        env_path: Path | None = None,
+        project_root: Path | None = None,
+    ) -> Dict[str, List[str]]:
         """
         Introspect Perl modules from local::lib-style trees (PERL5LIB →
         ~/perl5/lib/perl5). System ``@INC`` is never probed (skip policy).

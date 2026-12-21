@@ -68,7 +68,9 @@ class PopularPackagesDB:
                 p.get("name") for p in packages if p.get("name")
             }
 
-    def should_introspect(self, language: str, package_name: str, full_scan: bool) -> bool:
+    def should_introspect(
+        self, language: str, package_name: str, full_scan: bool
+    ) -> bool:
         """Check if a package should be introspected (O(1) set lookup)."""
         if full_scan:
             return True
