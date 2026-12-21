@@ -159,26 +159,6 @@ def validate_plugin_paths(
     return results
 
 
-def validate_plugin_files(
-    paths: list[Path | str],
-    root: Path,
-    *,
-    selectivity_pct: float = 10.0,
-    sample_size: int = 2000,
-    validate_fixtures: bool = True,
-    write_cache: bool = False,
-) -> list[dict[str, Any]]:
-    """Alias for :func:`validate_plugin_paths` (path-based wrapper)."""
-    return validate_plugin_paths(
-        paths,
-        root,
-        selectivity_pct=selectivity_pct,
-        sample_size=sample_size,
-        validate_fixtures=validate_fixtures,
-        write_cache=write_cache,
-    )
-
-
 def validate_plugin_contents(
     files: list[tuple[str, str | dict[str, Any]]],
     root: Path,
@@ -203,7 +183,6 @@ __all__ = [
     "run_fixture_gates",
     "validate_plugin_batch",
     "validate_plugin_contents",
-    "validate_plugin_files",
     "validate_plugin_paths",
     "validate_plugin_schema",
     "validate_result_ok",

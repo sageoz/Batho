@@ -58,3 +58,29 @@ class CheckReport:
     repairs: list[RepairResult] = field(default_factory=list)
     duration_ms: int = 0
     metrics: dict[str, Any] = field(default_factory=dict)
+
+
+def unresolved_issue_counts(
+    check_results: list[CheckReport],
+) -> tuple[int, int]:
+    """Return ``(unresolved_critical, unresolved_error)`` across reports.
+
+    An issue counts as resolved only when a repair targeting that issue
+    succeeded in the same report. Warnings and info never affect exit codes.
+    """
+    critical = 0
+    error = 0
+    for report in check_results:
+        succeeded = [
+            rep.issue for rep in report.repairs if rep.success
+        ]
+        for issue in report.issues:
+            if issue.severity not in (Severity.CRITICAL, Severity.ERROR):
+                continue
+            if any(repaired == issue for repaired in succeeded):
+                continue
+            if issue.severity == Severity.CRITICAL:
+                critical += 1
+            else:
+                error += 1
+    return critical, error

@@ -90,22 +90,36 @@ class StateConsistencyChecker:
         return issues
 
     def check_file_tracking_consistency(self) -> list[Issue]:
-        """Spot-check: file_tracking entries with is_indexed=True have a known run."""
+        """Flag file_tracking rows whose last_run_uuid references a missing run.
+
+        file_tracking is generation-scoped: an unchanged file legitimately keeps
+        the ``last_run_uuid`` of the run that last indexed it, so an older known
+        run is not an anomaly. Only a reference to a run absent from the runs
+        table is a dangling corruption signal.
+        """
         issues = []
-        latest_run_id = self.db.get_latest_run_id()
-        if not latest_run_id:
-            return issues
+        runs = self.db._reader.get_all_runs()
+        known_run_ids = {
+            row.get("run_uuid")
+            for row in (runs or [])
+            if isinstance(row, dict)
+        }
         tracking = self.db.get_all_file_tracking()
         for file_path, row in tracking.items():
-            if row.get("is_indexed") and row.get("last_run_uuid") and row["last_run_uuid"] != latest_run_id:
+            last_run_uuid = row.get("last_run_uuid")
+            if (
+                row.get("is_indexed")
+                and last_run_uuid
+                and last_run_uuid not in known_run_ids
+            ):
                 issues.append(Issue(
                     type="tracking_stale_run_ref",
                     severity=Severity.INFO,
                     table="file_tracking",
                     identifier={"file_path": file_path},
                     description=(
-                        f"File '{file_path}' last indexed in {row['last_run_uuid']!r}, "
-                        f"but current run is {latest_run_id!r}"
+                        f"File '{file_path}' references unknown run "
+                        f"{last_run_uuid!r} in file_tracking"
                     ),
                 ))
         return issues

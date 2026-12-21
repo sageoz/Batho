@@ -123,8 +123,10 @@ class GraphSyncChecker:
             meta_col = agent.column("metadata_json")
             candidates = agent.filter(
                 pc.and_(
-                    pc.is_valid(meta_col),
-                    pc.starts_with(agent.column("entity_id"), "unresolved:"),
+                    pc.and_(
+                        pc.is_valid(meta_col),
+                        pc.starts_with(agent.column("entity_id"), "unresolved:"),
+                    ),
                     pc.match_substring_regex(meta_col, '"resolved_target_id"'),
                 )
             )

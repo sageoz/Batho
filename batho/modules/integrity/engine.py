@@ -14,7 +14,14 @@ import concurrent.futures
 
 from batho.modules.storage.arrow_bundle.bundle import BathoBundle as BathoDatabase, get_bundle as get_database
 from batho.utils.logging import get_logger
-from .models import CheckReport, CheckStatus, Issue, RepairResult, Severity
+from .models import (
+    CheckReport,
+    CheckStatus,
+    Issue,
+    RepairResult,
+    Severity,
+    unresolved_issue_counts,
+)
 
 LOGGER = get_logger(__name__, component="integrity")
 
@@ -134,6 +141,8 @@ class FixSummary:
     repairs_attempted: int = 0
     repairs_successful: int = 0
     duration_ms: int = 0
+    unresolved_critical: int | None = None
+    unresolved_error: int | None = None
 
     @property
     def total_checks(self) -> int:
@@ -150,11 +159,19 @@ class FixSummary:
 
     @property
     def exit_code(self) -> int:
-        """Exit code: 0 = all good/fixed, 1 = unfixable issues, 2 = critical errors."""
-        if self.findings_critical > 0:
-            # Check if there are any unfixed critical issues
+        """Exit code: 0 = all good/fixed, 1 = unresolved errors, 2 = unresolved critical."""
+        unresolved_critical = self.unresolved_critical
+        if unresolved_critical is None:
+            unresolved_critical = max(0, self.findings_critical - self.repairs_successful)
+        if unresolved_critical > 0:
             return 2
-        if self.findings_error > 0 and self.repairs_successful < self.repairs_attempted:
+        unresolved_error = self.unresolved_error
+        if unresolved_error is None:
+            repaired_after_critical = max(
+                0, self.repairs_successful - self.findings_critical
+            )
+            unresolved_error = max(0, self.findings_error - repaired_after_critical)
+        if unresolved_error > 0:
             return 1
         return 0
 
@@ -203,6 +220,34 @@ class FixEngine:
         if self._db is None:
             self._db = get_database(self.root)
         return self._db
+
+    @staticmethod
+    def _runner_error_report(phase_name: str, exc: Exception) -> CheckReport:
+        return CheckReport(
+            phase=phase_name,
+            status=CheckStatus.FAILED,
+            issues=[
+                Issue(
+                    type="runner_error",
+                    severity=Severity.ERROR,
+                    table="arrow_bundle",
+                    identifier={},
+                    description=f"Phase execution crashed: {exc}",
+                )
+            ],
+        )
+
+    def _run_checker(self, checker: Any, phase_name: str) -> CheckReport:
+        try:
+            return checker.run()
+        except Exception as exc:
+            LOGGER.warning(
+                "phase_runner_crashed",
+                phase=phase_name,
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
+            return self._runner_error_report(phase_name, exc)
 
     def run(self) -> FixResult:
         """Execute integrity verification and repair pipeline."""
@@ -295,29 +340,23 @@ class FixEngine:
             # Concurrent execution (no fail-fast ordering constraints)
             with concurrent.futures.ThreadPoolExecutor() as executor:
                 future_to_phase = {
-                    executor.submit(checker.run): p_num
-                    for p_num, (_, checker) in scheduled.items()
+                    executor.submit(self._run_checker, checker, p_name): p_num
+                    for p_num, (p_name, checker) in scheduled.items()
                 }
                 results = {}
                 for future in concurrent.futures.as_completed(future_to_phase):
                     p_num = future_to_phase[future]
+                    p_name = all_phases[p_num][0]
                     try:
                         results[p_num] = future.result()
                     except Exception as e:
-                        p_name = all_phases[p_num][0]
-                        results[p_num] = CheckReport(
+                        LOGGER.warning(
+                            "phase_runner_crashed",
                             phase=p_name,
-                            status=CheckStatus.FAILED,
-                            issues=[
-                                Issue(
-                                    type="runner_error",
-                                    severity=Severity.ERROR,
-                                    table="arrow_bundle",
-                                    identifier={},
-                                    description=f"Phase execution crashed: {e}",
-                                )
-                            ],
+                            error_type=type(e).__name__,
+                            error=str(e),
                         )
+                        results[p_num] = self._runner_error_report(p_name, e)
                 # Sort reports by phase number
                 for p_num in sorted(scheduled.keys()):
                     check_reports.append(results[p_num])
@@ -326,7 +365,7 @@ class FixEngine:
             # 1. BundleHealthChecker (always first)
             p1_passed = True
             if 1 in scheduled:
-                report = c_db.run()
+                report = self._run_checker(c_db, "bundle")
                 check_reports.append(report)
                 if report.status == CheckStatus.FAILED:
                     p1_passed = False
@@ -335,7 +374,7 @@ class FixEngine:
             p2_passed = True
             if 2 in scheduled:
                 if p1_passed:
-                    report = c_state.run()
+                    report = self._run_checker(c_state, "state")
                     check_reports.append(report)
                     if report.status == CheckStatus.FAILED:
                         p2_passed = False
@@ -347,7 +386,7 @@ class FixEngine:
             p3_passed = True
             if 3 in scheduled:
                 if p1_passed and p2_passed:
-                    report = c_blobs.run()
+                    report = self._run_checker(c_blobs, "blobs")
                     check_reports.append(report)
                     if report.status == CheckStatus.FAILED:
                         p3_passed = False
@@ -361,7 +400,7 @@ class FixEngine:
                 # If phase 3 wasn't scheduled, but phase 1/2 passed, we can run it.
                 phase_3_ok = p3_passed if (3 in scheduled) else (p1_passed and p2_passed)
                 if phase_3_ok:
-                    report = c_graph.run()
+                    report = self._run_checker(c_graph, "graph")
                     check_reports.append(report)
                 else:
                     check_reports.append(CheckReport(phase="graph", status=CheckStatus.SKIPPED))
@@ -422,6 +461,9 @@ class FixEngine:
                 if repair.success:
                     summary.repairs_successful += 1
 
+        unresolved_critical, unresolved_error = unresolved_issue_counts(check_reports)
+        summary.unresolved_critical = unresolved_critical
+        summary.unresolved_error = unresolved_error
         duration_ms = int((time.time() - start_time) * 1000)
         summary.duration_ms = duration_ms
 

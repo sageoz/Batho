@@ -230,23 +230,6 @@ def merge_decisions(
     return merged, entry_sources, conflicts
 
 
-def community_digest_map(
-    community_rows: list[dict[str, Any]],
-) -> dict[int, str]:
-    """Map each current community id to its member digest anchor."""
-    from batho.modules.graph.community_decisions import compute_member_digest
-
-    digests: dict[int, str] = {}
-    for row in community_rows:
-        community_id = row.get("community_id")
-        if community_id is None:
-            continue
-        digests[int(community_id)] = compute_member_digest(
-            row.get("member_entity_ids") or []
-        )
-    return digests
-
-
 def merge_and_validate_documents(
     canonical_doc: dict[str, Any] | None,
     fragment_docs: list[tuple[str, dict[str, Any]]],

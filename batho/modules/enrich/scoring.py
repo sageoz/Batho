@@ -486,11 +486,11 @@ def _integrity_violations(
 ) -> list[str]:
     """Integrity gate (VB-5): any violation pins val_bpb at 100.00.
 
-    Uses ``dangling_edges_broken`` — edges whose target id does not exist
-    in the entity set at all. Edges targeting unresolved STUBS are
-    unresolved work (the ``stub`` axis), not corruption; counting them
-    would double-count the stub phenomenon and pin the score on
-    healthy-but-unresolved graphs.
+    Uses ``dangling_edges_broken`` — edges where either the source id or the
+    target id does not exist in the entity set at all (both endpoint
+    directions are gated). Edges referencing unresolved STUBS are unresolved
+    work (the ``stub`` axis), not corruption; counting them would double-count
+    the stub phenomenon and pin the score on healthy-but-unresolved graphs.
     """
     violations: list[str] = []
     rq = profile.get("resolution_quality") or {}

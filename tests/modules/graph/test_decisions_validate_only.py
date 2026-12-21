@@ -14,7 +14,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from batho.modules.agent_layer.decision_fragments import (
-    community_digest_map,
     merge_and_validate_documents,
     merge_decisions,
 )
@@ -25,6 +24,7 @@ from batho.modules.graph.community_decisions import (
     compute_member_digest,
     validate_decisions_document,
 )
+from tests.helpers.community_digest import community_digest_map
 
 V2 = "batho.community_decisions.v2"
 V1 = "batho.community_decisions.v1"

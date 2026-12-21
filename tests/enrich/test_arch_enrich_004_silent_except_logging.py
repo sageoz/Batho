@@ -127,7 +127,7 @@ def test_gap_report_logs_communities_read_failure(tmp_path: Path):
     graph = InMemoryGraph(entities={entity.id: entity})
 
     class _BoomDB:
-        def _active_or_empty(self, _name):
+        def read_table(self, _name, *, raise_on_error=False):
             raise RuntimeError("injected communities read failure")
 
     with structlog.testing.capture_logs() as logs:

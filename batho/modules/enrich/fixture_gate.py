@@ -33,6 +33,18 @@ LOGGER = get_logger(__name__, component="enrich_fixture_gate")
 _RULE_ENGINE_LOCK = threading.RLock()
 
 
+def _require_rule_engine_attr(name: str) -> Any:
+    """Resolve a rule-engine facade helper, failing loudly on API drift."""
+    from batho_plugin import rule_engine
+
+    attr = getattr(rule_engine, name, None)
+    if attr is None:
+        raise RuntimeError(
+            f"rule_engine private API drifted: missing facade attribute {name!r}"
+        )
+    return attr
+
+
 def _candidate_rules_config(plugin_path: Path) -> dict:
     return {
         "enabled": True,
@@ -71,9 +83,14 @@ def _rule_engine_guard(*, write_cache: bool, preloaded_rules=None):
     from batho_plugin import rule_engine
 
     with _RULE_ENGINE_LOCK:
-        orig_load = rule_engine.load_effective_rules
+        orig_load = _require_rule_engine_attr("load_effective_rules")
         orig_write = getattr(rule_engine, "_write_cache", None)
         orig_cache_path = getattr(rule_engine, "_rules_cache_path", None)
+        if not write_cache and (orig_write is None or orig_cache_path is None):
+            raise RuntimeError(
+                "rule_engine private API drifted: missing "
+                "_write_cache/_rules_cache_path cache guard attributes"
+            )
         disabled_cache_path = (
             Path(tempfile.gettempdir())
             / f"batho-disabled-rules-cache-{os.getpid()}"
@@ -98,16 +115,20 @@ def _rule_engine_guard(*, write_cache: bool, preloaded_rules=None):
 
                 rule_engine.load_effective_rules = _load_preloaded
             if not write_cache:
-                if orig_write is not None:
-                    def _noop_write_cache(cache_path, payload):
-                        return None
+                if orig_write is None or orig_cache_path is None:
+                    raise RuntimeError(
+                        "rule_engine private API drifted: missing "
+                        "_write_cache/_rules_cache_path cache guard attributes"
+                    )
 
-                    rule_engine._write_cache = _noop_write_cache
-                if orig_cache_path is not None:
-                    def _disabled_cache_path(root_path):
-                        return disabled_cache_path
+                def _noop_write_cache(cache_path, payload):
+                    return None
 
-                    rule_engine._rules_cache_path = _disabled_cache_path
+                def _disabled_cache_path(root_path):
+                    return disabled_cache_path
+
+                rule_engine._write_cache = _noop_write_cache
+                rule_engine._rules_cache_path = _disabled_cache_path
             yield
         finally:
             rule_engine.load_effective_rules = orig_load
@@ -197,7 +218,6 @@ def _compile_candidate_content(
     match path mode, and without touching the filesystem or rules cache.
     """
     import yaml
-    from batho_plugin import rule_engine
 
     stats: dict[str, Any] = {
         "enabled": True,
@@ -208,6 +228,8 @@ def _compile_candidate_content(
         "errors": [],
     }
     try:
+        from batho_plugin.rule_engine import rule_sort_key
+
         if isinstance(content, str):
             source_text = content
             raw_data = yaml.safe_load(source_text)
@@ -217,8 +239,15 @@ def _compile_candidate_content(
         else:
             raise ValueError("Plugin content must be YAML text or a mapping")
 
+        load_raw = _require_rule_engine_attr("_load_plugin_document_raw")
+        default_schema_version = _require_rule_engine_attr("_SCHEMA_VERSION")
+        rule_from_plugin_rule = _require_rule_engine_attr(
+            "_rule_from_plugin_rule"
+        )
+        register_rule = _require_rule_engine_attr("_register_rule")
+
         plugin_stem = Path(source_name).stem or source_name
-        plugin_doc = rule_engine._load_plugin_document_raw(
+        plugin_doc = load_raw(
             raw_data,
             source_name,
             source_text,
@@ -226,22 +255,22 @@ def _compile_candidate_content(
             plugin_stem,
         )
         plugin_schema_version = str(
-            plugin_doc.get("schema_version", rule_engine._SCHEMA_VERSION)
+            plugin_doc.get("schema_version", default_schema_version)
         )
         rules_in_file = len(plugin_doc.get("rules", []))
         stats["custom_file_count"] = rules_in_file
         plugin_bidirectional = bool(plugin_doc.get("bidirectional", False))
         rules_by_id: dict[str, Any] = {}
         for raw_rule in plugin_doc.get("rules", []):
-            compiled = rule_engine._rule_from_plugin_rule(
+            compiled = rule_from_plugin_rule(
                 "custom_file",
                 raw_rule,
                 schema_version=plugin_schema_version,
                 plugin_bidirectional=plugin_bidirectional,
             )
-            rule_engine._register_rule(rules_by_id, compiled, stats)
+            register_rule(rules_by_id, compiled, stats)
         effective_rules = []
-        for rule in rule_engine._sort_rules_canonical(rules_by_id.values()):
+        for rule in sorted(rules_by_id.values(), key=rule_sort_key):
             if not rule.enabled:
                 continue
             effective_rules.append(rule)
@@ -435,11 +464,13 @@ def fixture_gate(
     overlaps (ENR-06), not just builtin-vs-candidate.
     """
     from batho_plugin.rule_engine import (
-        _detect_rule_conflicts,
         apply_rule_plugins,
         load_effective_rules,
+        rule_sort_key,
     )
     from batho.modules.graph.builder.codegraph import InMemoryGraph
+
+    detect_rule_conflicts = _require_rule_engine_attr("_detect_rule_conflicts")
 
     content_mode = content is not None
     if not content_mode and plugin_path is None:
@@ -517,7 +548,7 @@ def fixture_gate(
         else:
             with _rule_engine_guard(write_cache=False):
                 builtin_rules = load_gate_builtins(root)
-    conflicts_all = _detect_rule_conflicts(
+    conflicts_all = detect_rule_conflicts(
         list(builtin_rules) + list(rules) + list(extra_candidate_rules or [])
     )
     candidate_conflicts = [
@@ -667,7 +698,7 @@ def _compile_candidate_batch(
     use ``_compile_candidate_content`` (same raw-schema validation semantics).
     Per-candidate failures are logged and yield an empty sibling rule set.
     """
-    from batho_plugin import rule_engine
+    from batho_plugin.rule_engine import load_effective_rules, rule_sort_key
 
     ordered = sorted(
         candidates,
@@ -690,15 +721,15 @@ def _compile_candidate_batch(
                 path = Path(entry["path"])
                 rules_cfg = _candidate_rules_config(path)
                 if write_cache:
-                    rules, _stats = rule_engine.load_effective_rules(
+                    rules, _stats = load_effective_rules(
                         rules_cfg, Path(entry.get("root", root))
                     )
                 else:
                     with _rule_engine_guard(write_cache=False):
-                        rules, _stats = rule_engine.load_effective_rules(
+                        rules, _stats = load_effective_rules(
                             rules_cfg, Path(entry.get("root", root))
                         )
-            compiled[key] = rule_engine._sort_rules_canonical(rules)
+            compiled[key] = sorted(rules, key=rule_sort_key)
         except Exception as exc:
             log_event = str(
                 entry.get("log_event") or "fixture_gate_sibling_compile_failed"

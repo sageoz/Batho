@@ -272,18 +272,26 @@ def build_gap_report(
             quarantined_internal_stubs += 1
     dangling_edges = sum(
         1 for r in graph.relationships
-        if str(getattr(r, "target_id", "")).startswith("unresolved:")
+        if str(getattr(r, "source_id", "")).startswith("unresolved:")
+        or str(getattr(r, "target_id", "")).startswith("unresolved:")
     )
-    # Truly-broken edges: target id absent from the entity set entirely —
-    # the corruption signal for the val_bpb integrity gate (VB-5). Edges
-    # targeting unresolved STUBS are unresolved work (the `stub` axis),
-    # not corruption — counting them here would double-count the stub
-    # phenomenon and pin the score on healthy-but-unresolved graphs.
+    # Truly-broken edges: either endpoint absent from the entity set (outside
+    # unresolved-stub references) — the corruption signal for the val_bpb
+    # integrity gate (VB-5). Edges referencing unresolved STUBS are unresolved
+    # work (the `stub` axis), not corruption — counting them here would
+    # double-count the stub phenomenon and pin the score on healthy-but-
+    # unresolved graphs. Both source and target endpoints are checked: an
+    # edge whose source is missing is just as corrupt as one whose target is.
     entity_ids = set(graph.entities.keys())
+
+    def _is_broken_endpoint(endpoint: Any) -> bool:
+        text = str(endpoint or "")
+        return not text.startswith("unresolved:") and text not in entity_ids
+
     dangling_edges_broken = sum(
         1 for r in graph.relationships
-        if not str(getattr(r, "target_id", "")).startswith("unresolved:")
-        and str(getattr(r, "target_id", "")) not in entity_ids
+        if _is_broken_endpoint(getattr(r, "source_id", ""))
+        or _is_broken_endpoint(getattr(r, "target_id", ""))
     )
 
     # --- noise-path entities ---
@@ -411,9 +419,8 @@ def build_gap_report(
     # --- communities ---
     communities = []
     try:
-        from batho.modules.storage.arrow_bundle.writer import read_ipc_table
-        communities = read_ipc_table(
-            db._active_or_empty("communities")
+        communities = db.read_table(
+            "communities", raise_on_error=True
         ).to_pylist()
     except Exception as exc:
         LOGGER.warning(

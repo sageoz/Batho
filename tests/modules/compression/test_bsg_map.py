@@ -503,13 +503,14 @@ class TestRenderCompressed:
 
         Expectations:
             - Both entity names are present in the output text.
-            - "truncated_files" count in stats is 0.
+            - truncation counters in stats are 0.
         """
         bsg = self._bsg_with_file(2)
         text, stats = bsg.render_compressed(budget=10_000, fail_on_overflow=False)
         assert "fn_0" in text
         assert "fn_1" in text
-        assert stats["truncated_files"] == 0
+        assert stats["files_partially_rendered"] == 0
+        assert stats["files_omitted"] == 0
 
     def test_render_overflow_raises_when_flag_set(self):
         """Verify render_compressed raises ValueError on budget overflow if fail_on_overflow is set.
@@ -542,12 +543,14 @@ class TestRenderCompressed:
 
         Expectations:
             - The output contains the string "truncated".
-            - "truncated_files" in stats is greater than 0.
+            - truncation counters in stats are greater than 0.
         """
         bsg = self._bsg_with_file(50)
         text, stats = bsg.render_compressed(budget=5, fail_on_overflow=False)
         assert "truncated" in text
-        assert stats["truncated_files"] > 0
+        assert (
+            stats["files_partially_rendered"] + stats["files_omitted"] > 0
+        )
 
     def test_render_stats_keys_present(self):
         """Verify all expected stats keys are returned in render_compressed.
@@ -558,16 +561,18 @@ class TestRenderCompressed:
         Execution Flow:
             1. Build a BSGMap.
             2. Call render_compressed.
-            3. Verify the presence of keys "tokens_used", "budget", and "truncated_files" in the returned stats dictionary.
+            3. Verify the presence of keys "tokens_used", "budget",
+               "files_partially_rendered", and "files_omitted" in stats.
 
         Expectations:
-            - All three key statistics are present in the returned dictionary.
+            - All four key statistics are present in the returned dictionary.
         """
         bsg = self._bsg_with_file(2)
         _, stats = bsg.render_compressed(budget=10_000, fail_on_overflow=False)
         assert "tokens_used" in stats
         assert "budget" in stats
-        assert "truncated_files" in stats
+        assert "files_partially_rendered" in stats
+        assert "files_omitted" in stats
 
 
 # ---------------------------------------------------------------------------

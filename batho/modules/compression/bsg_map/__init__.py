@@ -23,6 +23,68 @@ from .relativizer import PathRelativizer
 _DEFAULT_EXCLUDE_SYNTAX_GLUE: bool = True
 _DEFAULT_MAX_DOCSTRING_CHARS: int = 200
 
+_RESERVED_PAYLOAD_KEYS: frozenset[str] = frozenset({
+    "root",
+    "schema_version",
+    "generated_at",
+    "relationships",
+    "opaque_files",
+    "entities",
+    "nodes",
+    "stats",
+    "indexes",
+    "views",
+    "edges",
+    "dependencies",
+})
+
+
+def _parse_dependencies(raw: Any) -> dict[str, list[str]]:
+    if not isinstance(raw, dict):
+        return {}
+    dependencies: dict[str, list[str]] = {}
+    for file_path, targets in raw.items():
+        if not isinstance(file_path, str) or not file_path:
+            continue
+        if not isinstance(targets, list):
+            continue
+        cleaned = sorted({
+            target for target in targets
+            if isinstance(target, str) and target
+        })
+        if cleaned:
+            dependencies[file_path] = cleaned
+    return dict(sorted(dependencies.items()))
+
+
+def _legacy_entity(item: dict[str, Any], file_path: str) -> Entity | None:
+    name = item.get("name", "")
+    if not isinstance(name, str):
+        return None
+    start_line = item.get("start_line", 0)
+    end_line = item.get("end_line", 0)
+    if not isinstance(start_line, int) or isinstance(start_line, bool):
+        start_line = 0
+    if not isinstance(end_line, int) or isinstance(end_line, bool):
+        end_line = 0
+    signature = item.get("signature")
+    if signature is not None and not isinstance(signature, str):
+        return None
+    metadata = item.get("metadata")
+    if metadata is None:
+        metadata = {}
+    if not isinstance(metadata, dict):
+        return None
+    return Entity(
+        type=EntityType.VARIABLE,
+        name=name,
+        file=file_path,
+        start_line=start_line,
+        end_line=end_line,
+        signature=signature,
+        metadata=dict(metadata),
+    )
+
 if TYPE_CHECKING:
     from batho.modules.storage.cache.unified_cache import BathoCache
     from batho.modules.graph.builder.protocol import GraphBackend
@@ -259,43 +321,62 @@ class BSGMap:
             raise TypeError("BSGMap.from_dict requires a dictionary input")
 
         by_file: dict[str, list[Entity]] = {}
-        dependencies: dict[str, list[str]] = {}
+        dependencies = _parse_dependencies(data.get("dependencies"))
         serialized_bsg: dict[str, Any] | None = None
-        root_value = str(data.get("root", ""))
+        root_raw = data.get("root", "")
+        if root_raw is None:
+            root_raw = ""
+        if not isinstance(root_raw, str):
+            raise TypeError("BSGMap.from_dict root must be a string")
+        root_value = root_raw
 
         if isinstance(data.get("nodes"), list):
             for node_data in data.get("nodes", []):
                 if not isinstance(node_data, dict):
                     continue
-                file_path = str(node_data.get("file", ""))
-                if not file_path:
+                file_path = node_data.get("file", "")
+                if not isinstance(file_path, str) or not file_path:
                     continue
 
                 entity = Entity.from_dict(node_data)
                 by_file.setdefault(file_path, []).append(entity)
 
             for entities in by_file.values():
-                entities.sort(key=lambda e: e.start_line)
+                entities.sort(key=lambda e: (e.start_line, e.id))
 
             serialized_bsg = data
-        else:
-            for file_path, entities_data in data.items():
-                if not isinstance(entities_data, list):
+        elif isinstance(data.get("entities"), list):
+            for entity_data in data.get("entities", []):
+                if not isinstance(entity_data, dict):
                     continue
-                entities = [
-                    Entity(
-                        type=EntityType.VARIABLE,
-                        name=str(e.get("name", "")),
-                        file=file_path,
-                        start_line=int(e.get("start_line", 0) or 0),
-                        end_line=int(e.get("end_line", 0) or 0),
-                        signature=e.get("signature"),
-                        metadata=dict(e.get("metadata", {}) or {}),
-                    )
-                    for e in entities_data
-                    if isinstance(e, dict)
-                ]
-                by_file[file_path] = entities
+                file_path = entity_data.get("file", "")
+                if not isinstance(file_path, str) or not file_path:
+                    continue
+                entity = Entity.from_dict(entity_data)
+                by_file.setdefault(file_path, []).append(entity)
+
+            for entities in by_file.values():
+                entities.sort(key=lambda e: (e.start_line, e.id))
+        else:
+            legacy_items = {
+                key: value
+                for key, value in data.items()
+                if key not in _RESERVED_PAYLOAD_KEYS
+            }
+            if any(isinstance(value, list) for value in legacy_items.values()):
+                for file_path, entities_data in legacy_items.items():
+                    if not isinstance(file_path, str) or not file_path:
+                        continue
+                    if not isinstance(entities_data, list):
+                        continue
+                    entities = [
+                        entity
+                        for item in entities_data
+                        if isinstance(item, dict)
+                        for entity in (_legacy_entity(item, file_path),)
+                        if entity is not None
+                    ]
+                    by_file[file_path] = entities
 
         opaque_map = {}
         if isinstance(data.get("opaque_files"), list):
@@ -519,41 +600,52 @@ class BSGMap:
 
         tokens_used = 0
         truncated = False
-        total_all_entities = 0
+        total_all_entities = sum(len(entities) for entities in self._by_file.values())
         total_agent_entities = 0
         files_data: list[dict[str, Any]] = []
 
         for file_path in sorted(self._by_file.keys()):
-            entities = sorted(self._by_file[file_path], key=lambda e: e.start_byte)
-            total_all_entities += len(entities)
+            if token_budget is not None and tokens_used >= token_budget:
+                truncated = True
+                break
 
+            entities = sorted(self._by_file[file_path], key=lambda e: e.start_byte)
             if exclude_syntax_glue:
                 entities = [e for e in entities if e.type != EntityType.SYNTAX_GLUE]
 
             if not entities:
                 continue
 
-            if token_budget is not None and tokens_used >= token_budget:
+            file_header = {
+                "file_path": file_path,
+                "entities": [],
+                "entity_count": len(entities),
+            }
+            header_cost = _text_tokens(json.dumps(file_header, sort_keys=True))
+            if token_budget is not None and tokens_used + header_cost > token_budget:
                 truncated = True
                 break
 
+            pending_tokens = header_cost
             serialized: list[dict[str, Any]] = []
             for e in entities:
                 ent_dict = e.to_dict(view="agent")
-                if max_docstring_chars and "metadata" in ent_dict:
-                    meta = ent_dict["metadata"]
+                meta = ent_dict.get("metadata")
+                if max_docstring_chars and isinstance(meta, dict):
+                    meta = dict(meta)
                     for key in ("docstring", "comment", "docs"):
                         val = meta.get(key)
                         if isinstance(val, str) and len(val) > max_docstring_chars:
                             meta[key] = val[:max_docstring_chars] + "..."
+                    ent_dict["metadata"] = meta
 
                 if token_budget is not None:
                     entry_text = json.dumps(ent_dict, sort_keys=True)
                     cost = _text_tokens(entry_text)
-                    if tokens_used + cost > token_budget:
+                    if tokens_used + pending_tokens + cost > token_budget:
                         truncated = True
                         break
-                    tokens_used += cost
+                    pending_tokens += cost
 
                 serialized.append(ent_dict)
 
@@ -564,11 +656,13 @@ class BSGMap:
                     "entity_count": len(serialized),
                 })
                 total_agent_entities += len(serialized)
+                if token_budget is not None:
+                    tokens_used += pending_tokens
 
             if truncated:
                 break
 
-        compression_ratio = (
+        entity_retention_ratio = (
             round(total_agent_entities / total_all_entities, 4)
             if total_all_entities > 0
             else 1.0
@@ -582,14 +676,14 @@ class BSGMap:
             "includes_syntax_glue": not exclude_syntax_glue,
             "entity_count": total_agent_entities,
             "file_count": len(files_data),
-            "compression_ratio": compression_ratio,
+            "entity_retention_ratio": entity_retention_ratio,
             "files": files_data,
         }
 
         stats = {
             "token_budget": token_budget,
             "tokens_used": tokens_used,
-            "compression_ratio": compression_ratio,
+            "entity_retention_ratio": entity_retention_ratio,
             "truncated": truncated,
         }
 

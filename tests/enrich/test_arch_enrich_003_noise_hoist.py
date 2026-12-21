@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pyarrow as pa
+
 from batho.core.schemas import Entity, EntityType
 from batho.modules.enrich import gap_report as gap_mod
 from batho.modules.graph.builder.codegraph import InMemoryGraph
@@ -17,8 +19,8 @@ class _FakeDB:
     def __init__(self, empty_path: Path):
         self._empty_path = empty_path
 
-    def _active_or_empty(self, _name: str) -> Path:
-        return self._empty_path
+    def read_table(self, _name: str, *, raise_on_error: bool = False) -> pa.Table:
+        return pa.table({})
 
 
 def _graph_and_map(tmp_path: Path):

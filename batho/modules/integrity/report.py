@@ -37,11 +37,32 @@ class FixReport:
             }
 
 
+def _failed_issues(
+    report: FixReport,
+) -> list[tuple[str, Issue, RepairResult | None]]:
+    failed: list[tuple[str, Issue, RepairResult | None]] = []
+    for cr in report.check_results:
+        for issue in cr.issues:
+            if issue.severity in (Severity.CRITICAL, Severity.ERROR):
+                repair_res = next((r for r in cr.repairs if r.issue == issue), None)
+                if not repair_res or not repair_res.success:
+                    failed.append((cr.phase, issue, repair_res))
+    return failed
+
+
 class ReportGenerator:
     """Generate reports in multiple formats."""
 
+    _FORMATS: frozenset[str] = frozenset({"text", "json", "csv", "markdown"})
+
     def __init__(self, format: str = "text"):
-        self.format = format.lower()
+        normalized = format.lower()
+        if normalized not in self._FORMATS:
+            raise ValueError(
+                f"Unknown report format: {format!r}. "
+                f"Valid formats: {sorted(self._FORMATS)}"
+            )
+        self.format = normalized
 
     def generate(self, result: FixResult) -> str:
         """Generate report in specified format."""
@@ -60,6 +81,8 @@ class ReportGenerator:
             return self._generate_json(report)
         elif self.format == "csv":
             return self._generate_csv(report)
+        elif self.format == "markdown":
+            return self._generate_markdown(report)
         else:
             return self._generate_text(report)
 
@@ -169,7 +192,8 @@ class ReportGenerator:
         lines.append("")
 
         # Summary
-        lines.append(f"✅ Checks Passed:   {report.summary.checks_passed}/{report.summary.total_checks}")
+        passed_checks = report.summary.checks_passed + report.summary.checks_fixed
+        lines.append(f"✅ Checks Passed:   {passed_checks}/{report.summary.total_checks}")
         if report.summary.checks_fixed > 0:
             lines.append(f"🔧 Auto-Fixed:     {report.summary.checks_fixed} phases")
         if report.summary.checks_failed > 0:
@@ -200,21 +224,13 @@ class ReportGenerator:
             lines.append("")
 
         # Failed/unfixed issues
-        failed_issues = []
-        for cr in report.check_results:
-            for issue in cr.issues:
-                if issue.severity in (Severity.CRITICAL, Severity.ERROR):
-                    repair_res = next((r for r in cr.repairs if r.issue == issue), None)
-                    if not repair_res or not repair_res.success:
-                        failed_issues.append((cr.phase, issue, repair_res))
+        failed_issues = _failed_issues(report)
 
         if failed_issues:
             lines.append("❌ Unresolved Issues")
             lines.append("─" * 50)
             for phase, issue, repair_res in failed_issues[:10]:  # Show first 10
-                emoji = "🔴" if issue.severity == Severity.CRITICAL else "orange"
-                # Use standard bullet emojis
-                emoji_symbol = "🔴" if emoji == "🔴" else "🟠"
+                emoji_symbol = "🔴" if issue.severity == Severity.CRITICAL else "🟠"
                 lines.append(f"  {emoji_symbol} [{phase}] {issue.description}")
                 if repair_res and repair_res.error:
                     lines.append(f"      Fix error: {repair_res.error}")
@@ -245,6 +261,88 @@ class ReportGenerator:
 
         lines.append("")
 
+        return "\n".join(lines)
+
+    def _generate_markdown(self, report: FixReport) -> str:
+        """Generate a Markdown report."""
+        summary = report.summary
+        passed_checks = summary.checks_passed + summary.checks_fixed
+        lines: list[str] = ["# Batho Fix Report", ""]
+        lines.append(f"- **Bundle:** `{report.bundle_dir}`")
+        mode_note = " (use --deep for full scan)" if report.mode == "quick" else ""
+        lines.append(f"- **Mode:** {report.mode}{mode_note}")
+        lines.append(f"- **Duration:** {self._format_duration(summary.duration_ms)}")
+        lines.append("")
+
+        lines += [
+            "## Summary",
+            "",
+            "| check | value |",
+            "|---|---|",
+            f"| Checks Passed | {passed_checks}/{summary.total_checks} |",
+        ]
+        if summary.checks_fixed:
+            lines.append(f"| Auto-Fixed | {summary.checks_fixed} phases |")
+        if summary.checks_failed:
+            lines.append(f"| Checks Failed | {summary.checks_failed} |")
+        if summary.total_findings:
+            lines.append(f"| Findings | {summary.total_findings} |")
+        lines.append("")
+
+        if summary.total_findings:
+            lines += [
+                "## Findings by Severity",
+                "",
+                "| severity | count |",
+                "|---|---|",
+                f"| Critical | {summary.findings_critical} |",
+                f"| Error | {summary.findings_error} |",
+                f"| Warning | {summary.findings_warning} |",
+                f"| Info | {summary.findings_info} |",
+                "",
+            ]
+
+        repairs = [
+            (cr.phase, rep)
+            for cr in report.check_results
+            for rep in cr.repairs
+        ]
+        if repairs:
+            lines += ["## Repairs Made", ""]
+            for phase, rep in repairs:
+                status = "✅" if rep.success else "⚠️"
+                err_msg = f" (Error: {rep.error})" if rep.error else ""
+                lines.append(
+                    f"- {status} **[{phase}]** Fixed `{rep.issue.type}`: "
+                    f"{rep.issue.description}{err_msg}"
+                )
+            lines.append("")
+
+        failed_issues = _failed_issues(report)
+        if failed_issues:
+            lines += ["## Unresolved Issues", ""]
+            for phase, issue, repair_res in failed_issues[:10]:
+                marker = "🔴" if issue.severity == Severity.CRITICAL else "🟠"
+                lines.append(f"- {marker} **[{phase}]** {issue.description}")
+                if repair_res and repair_res.error:
+                    lines.append(f"  - Fix error: {repair_res.error}")
+            if len(failed_issues) > 10:
+                lines.append(f"- ... and {len(failed_issues) - 10} more")
+            lines.append("")
+
+        exit_code = summary.exit_code
+        if exit_code == 2:
+            lines.append(
+                "**Critical issues found! Database integrity is compromised.**"
+            )
+        elif exit_code == 1 or summary.checks_failed > 0 or failed_issues:
+            lines.append(
+                "**Some issues could not be automatically fixed. "
+                "Manual intervention may be required.**"
+            )
+        else:
+            lines.append("**All checks passed or issues were fixed!**")
+        lines.append("")
         return "\n".join(lines)
 
     def _format_duration(self, ms: int) -> str:

@@ -281,6 +281,8 @@ def _build_render_components(
     for edge in list(edges):
         if edge["type"] == "STACK_BOUNDARY":
             continue
+        if edge["metadata"].get("derived"):
+            continue
 
         source_node = node_by_id[edge["source_id"]]
         target_node = node_by_id[edge["target_id"]]
@@ -828,22 +830,51 @@ def render_json_streaming(
     yield "}"
 
 
+def _relationship_sort_key(rel: Any) -> tuple[str, str, str, str]:
+    if isinstance(rel, dict):
+        rel_type = str(rel.get("type", ""))
+        return (
+            rel_type,
+            str(rel.get("source_id", "")),
+            str(rel.get("target_id", "")),
+            str(rel.get("id", "")),
+        )
+    rel_type_value = getattr(rel, "type", "")
+    rel_type = (
+        rel_type_value.name
+        if hasattr(rel_type_value, "name")
+        else str(rel_type_value)
+    )
+    return (
+        rel_type,
+        str(getattr(rel, "source_id", "")),
+        str(getattr(rel, "target_id", "")),
+        str(getattr(rel, "id", "")),
+    )
+
+
 def to_dict(bsg: BSGMap, *, view: str = "storage") -> dict[str, Any]:
     """
-    Serialize the graph to a nested dictionary for JSON persistence.
+    Serialize the graph to a nested deterministic dictionary for persistence.
+
+    File paths, per-file entities and relationships are explicitly sorted with
+    stable tie-breaks; no wall-clock timestamp is emitted so identical inputs
+    produce byte-identical output.
     """
-    # This matches the legacy to_dict behavior
     if view == "bsg":
         return bsg.render_json()
 
-    # Storage view rendering logic
     nodes = []
-    for file_path, entities in bsg._by_file.items():
+    for file_path in sorted(bsg._by_file.keys()):
+        entities = sorted(
+            bsg._by_file[file_path],
+            key=lambda entity: (entity.start_line, entity.id),
+        )
         for entity in entities:
             nodes.append(entity.to_dict(view=view))
 
     edges = []
-    for rel in bsg._relationships:
+    for rel in sorted(bsg._relationships, key=_relationship_sort_key):
         if hasattr(rel, "to_dict"):
             edges.append(rel.to_dict())
         else:
@@ -851,7 +882,6 @@ def to_dict(bsg: BSGMap, *, view: str = "storage") -> dict[str, Any]:
 
     return {
         "schema_version": BSG_SCHEMA_VERSION,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
         "root": bsg._root,
         "entities": nodes,
         "relationships": edges,

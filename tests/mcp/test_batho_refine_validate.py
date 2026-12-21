@@ -17,9 +17,9 @@ from batho.mcp.merged import refine_validate as refine_validate_module
 from batho.mcp.profiles import PROFILE_TOOLS
 from batho.mcp.registry import RepoRegistry
 from batho.mcp.server import create_app
-from batho.modules.agent_layer.decision_fragments import community_digest_map
 from batho.modules.graph.community_decisions import compute_bundle_hash
 from batho.orchestrator.build import BuildOptions, run_build
+from tests.helpers.community_digest import community_digest_map
 
 V2 = "batho.community_decisions.v2"
 V1 = "batho.community_decisions.v1"

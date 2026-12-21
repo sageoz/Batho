@@ -29,7 +29,6 @@ from batho.modules.enrich.community_review import (
     render_community_section,
 )
 from batho.modules.enrich.gap_report import (
-    _fmt,
     render_gaps_section,
     render_overview_md,
 )

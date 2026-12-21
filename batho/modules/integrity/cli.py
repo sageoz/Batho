@@ -55,7 +55,7 @@ def register_fix_parser(subparsers: argparse._SubParsersAction) -> argparse.Argu
 
     parser.add_argument(
         "--format",
-        choices=["text", "json", "csv"],
+        choices=["text", "json", "csv", "markdown"],
         default="text",
         help="Report output format (default: text)",
     )
