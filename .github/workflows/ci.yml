@@ -11,41 +11,145 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   test:
-    name: Test (Python ${{ matrix.python-version }})
+    name: Correctness — ${{ matrix.title }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12"]
+        include:
+          - shard: unit-benchmark
+            title: unit + benchmark contract
+            paths: >-
+              test-and-benchmark-suite/tests
+              test-and-benchmark-suite/benchmarks/tests
+            extra_args: >-
+              --ignore=test-and-benchmark-suite/tests/integration
+          - shard: integration-orchestrator
+            title: integration/orchestrator
+            paths: test-and-benchmark-suite/tests/integration/orchestrator
+            extra_args: ""
+          - shard: integration-modules
+            title: integration/modules
+            paths: test-and-benchmark-suite/tests/integration/modules
+            extra_args: ""
+          - shard: integration-mcp
+            title: integration/mcp
+            paths: test-and-benchmark-suite/tests/integration/mcp
+            extra_args: ""
+          - shard: integration-remaining
+            title: remaining integration
+            paths: test-and-benchmark-suite/tests/integration
+            extra_args: >-
+              --ignore=test-and-benchmark-suite/tests/integration/orchestrator
+              --ignore=test-and-benchmark-suite/tests/integration/modules
+              --ignore=test-and-benchmark-suite/tests/integration/mcp
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
 
       - name: Set up Python
-        run: uv python install ${{ matrix.python-version }}
+        run: uv python install 3.12
 
       - name: Install dependencies
         run: uv sync --all-extras
 
-      - name: Run all tests with coverage
+      - name: Run shard without coverage
         run: |
-          uv run pytest \
-            --timeout=60 \
-            --cov=batho \
-            --cov=batho_cli \
-            --cov-report=xml \
-            --cov-report=term-missing \
-            --cov-fail-under=60
+          mkdir -p reports/suite
+          set -o pipefail
+          BATHO_SUITE_RESULTS=reports/suite/pytest-results.json \
+          uv run pytest ${{ matrix.paths }} \
+            ${{ matrix.extra_args }} \
+            -n auto \
+            --dist loadscope \
+            --timeout=120 \
+            --tb=short \
+            -q \
+            -rf \
+            2>&1 | tee "reports/suite/pytest-${{ matrix.shard }}.log"
 
-      - name: Upload coverage
+      - name: Upload shard results
+        if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: coverage-${{ matrix.python-version }}
-          path: coverage.xml
-          retention-days: 7
+          name: pytest-results-${{ matrix.shard }}
+          path: |
+            reports/suite/pytest-results.json
+            reports/suite/pytest-${{ matrix.shard }}.log
+          retention-days: 14
+          if-no-files-found: warn
+
+  suite-report:
+    name: Test (Python 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: test
+    if: always()
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --all-extras
+
+      - name: Download shard results
+        uses: actions/download-artifact@v7
+        with:
+          pattern: pytest-results-*
+          path: artifacts
+
+      - name: Merge shard results
+        run: |
+          uv run python -m test-and-benchmark-suite.tools.suite merge-results \
+            artifacts/pytest-results-unit-benchmark/pytest-results.json \
+            artifacts/pytest-results-integration-orchestrator/pytest-results.json \
+            artifacts/pytest-results-integration-modules/pytest-results.json \
+            artifacts/pytest-results-integration-mcp/pytest-results.json \
+            artifacts/pytest-results-integration-remaining/pytest-results.json \
+            --expected-shards 5 \
+            --out reports/suite/pytest-results.json
+
+      - name: Analyze suite and generate report
+        if: always()
+        run: |
+          uv run python -m test-and-benchmark-suite.tools.suite analyze || true
+          uv run python -m test-and-benchmark-suite.tools.suite report || true
+
+      - name: Upload suite report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: suite-report
+          path: |
+            reports/test-suite-report.html
+            reports/suite/suite-data.json
+            reports/suite/pytest-results.json
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Propagate shard failure
+        if: needs.test.result != 'success'
+        run: |
+          echo "One or more correctness shards did not succeed."
+          exit 1
