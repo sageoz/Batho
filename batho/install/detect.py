@@ -107,7 +107,5 @@ def compute_targets(
         if entry.get("reads_agents_dir") and not is_forced:
             continue
         for d in _native_dirs(entry, scope):
-            targets.append(
-                InstallTarget(agent_id, d if d.is_absolute() else proot / d)
-            )
+            targets.append(InstallTarget(agent_id, d if d.is_absolute() else proot / d))
     return targets

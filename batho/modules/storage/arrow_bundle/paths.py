@@ -44,9 +44,7 @@ def _configured_path(root_path: Path, key: str) -> Path | None:
         try:
             resolved.relative_to(root_path)
         except ValueError as exc:
-            raise PathSecurityError(
-                f"Unsafe {key} configured: {raw}"
-            ) from exc
+            raise PathSecurityError(f"Unsafe {key} configured: {raw}") from exc
         return resolved
     except PathSecurityError:
         raise

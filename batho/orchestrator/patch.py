@@ -14,11 +14,9 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
-from batho.core.config import get_config_for_root, set_active_root
-from batho.utils.logging import get_logger
 
+from batho.core.config import get_config_for_root, set_active_root
 from batho.modules.compression.bsg_map import BSGMap
-from batho.utils.hash import compute_file_hash
 from batho.modules.storage.arrow_bundle.incremental import FileChangeType
 from batho.orchestrator.lifecycle import (
     apply_bsg_runtime_overrides,
@@ -47,6 +45,8 @@ from batho.orchestrator.shared import (
     compute_run_metrics,
     decode_precompiled_batch,
 )
+from batho.utils.hash import compute_file_hash
+from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="orchestrator.patch")
 
@@ -102,7 +102,8 @@ def _filter_legacy_hash_diffs(
     if not new_hashes or new_hashes == {old_hash}:
         return node_diffs
     return [
-        diff for diff in node_diffs
+        diff
+        for diff in node_diffs
         if not (
             getattr(diff, "change_kind", "") == "modified"
             and set((getattr(diff, "changed_fields", None) or {}).keys())
@@ -121,7 +122,9 @@ class PatchOptions:
     # Accepted for API symmetry with build. Patch always uses the in-memory
     # graph backend internally; a warning is logged when set to anything else.
     graph_backend: str | None = None
-    no_progress: bool | None = None  # None = resolve from env/config; True/False = explicit
+    no_progress: bool | None = (
+        None  # None = resolve from env/config; True/False = explicit
+    )
     # T23: API symmetry with build — run with compiled-in fallbacks, no
     # plugin fingerprint recorded.
     no_plugins: bool = False
@@ -150,8 +153,12 @@ class PatchResult:
 
 
 _MANIFEST_FILES = [
-    "pyproject.toml", "setup.cfg", "package.json", "Cargo.toml",
-    "go.mod", "pom.xml",
+    "pyproject.toml",
+    "setup.cfg",
+    "package.json",
+    "Cargo.toml",
+    "go.mod",
+    "pom.xml",
 ]
 
 # Gradle manifest patterns (searched via ManifestParser.find_manifests).
@@ -195,15 +202,17 @@ def _serialize_scope_manager_to_ipc(sm: Any, path: Path) -> None:
     rows = []
     for partition, symbols_map in data.items():
         for name, info in symbols_map.items():
-            rows.append({
-                "partition": partition,
-                "name": name,
-                "symbol_id": info["symbol_id"],
-                "symbol_type": info["symbol_type"],
-                "scope_path": info["scope_path"],
-                "is_external": info.get("is_external", False),
-                "is_heuristic": info.get("is_heuristic", False),
-            })
+            rows.append(
+                {
+                    "partition": partition,
+                    "name": name,
+                    "symbol_id": info["symbol_id"],
+                    "symbol_type": info["symbol_type"],
+                    "scope_path": info["scope_path"],
+                    "is_external": info.get("is_external", False),
+                    "is_heuristic": info.get("is_heuristic", False),
+                }
+            )
     write_simple_ipc(rows, SCOPE_MANAGER_CACHE_SCHEMA, path)
 
 
@@ -225,8 +234,6 @@ def _deserialize_scope_manager_from_table(table: Any) -> dict:
             "is_heuristic": row["is_heuristic"],
         }
     return result
-
-
 
 
 def _load_project_scope_from_store(
@@ -255,17 +262,14 @@ def _load_project_scope_from_store(
 
     # Build file_id → file_path mapping from the tracking table
     tracking = db.get_all_file_tracking()
-    file_id_to_path: dict[Any, str] = {
-        v.get("file_id"): k for k, v in tracking.items()
-    }
+    file_id_to_path: dict[Any, str] = {v.get("file_id"): k for k, v in tracking.items()}
 
     # Identify file_ids for changed files so we can skip their stale symbols.
     # The changed files will be re-parsed and their new symbols are added to
     # the in-flight ScopeManager by build_graph(); keeping stale entries here
     # would risk resolving stubs against deleted/renamed entities.
     changed_file_ids: set[Any] = {
-        v.get("file_id") for fp, v in tracking.items()
-        if fp in changed_file_paths
+        v.get("file_id") for fp, v in tracking.items() if fp in changed_file_paths
     }
 
     # Read all entities from agent_views (already scoped to the active run)
@@ -286,9 +290,7 @@ def _load_project_scope_from_store(
     import pyarrow.compute as pc
 
     not_unresolved = pc.invert(pc.equal(agent_table["entity_type"], "UNRESOLVED"))
-    not_stub = pc.invert(
-        pc.starts_with(agent_table["entity_id"], "unresolved:")
-    )
+    not_stub = pc.invert(pc.starts_with(agent_table["entity_id"], "unresolved:"))
     base_mask = pc.and_(not_unresolved, not_stub)
     if changed_file_ids:
         file_id_type = agent_table.schema.field("file_id").type
@@ -313,7 +315,10 @@ def _load_project_scope_from_store(
         # the synthetic `__external_symbols__` / `.` pseudo-files. Registering
         # them as project symbols breaks the "project beats external" rule in
         # ScopeManager.resolve_symbol, so they ride the external path instead.
-        if file_path in ("", ".", "__external_symbols__") or entity_type == "EXTERNAL_SYMBOL":
+        if (
+            file_path in ("", ".", "__external_symbols__")
+            or entity_type == "EXTERNAL_SYMBOL"
+        ):
             scope.add_external_symbol(
                 name=entity_name,
                 symbol_id=entity_id,
@@ -330,7 +335,7 @@ def _load_project_scope_from_store(
 def run_patch(options: PatchOptions) -> PatchResult:
     """Incremental patch of an existing .batho artifact bundle."""
     apply_no_plugins_env(getattr(options, "no_plugins", False))
-    from batho.modules.storage.arrow_bundle import resolve_bundle_dir, get_bundle
+    from batho.modules.storage.arrow_bundle import get_bundle, resolve_bundle_dir
     from batho.modules.storage.arrow_bundle.incremental import IncrementalEngine
 
     t0 = time.monotonic()
@@ -361,6 +366,7 @@ def run_patch(options: PatchOptions) -> PatchResult:
     from batho.modules.extraction.package_roots import (
         reset_caches as _reset_package_roots,
     )
+
     _reset_package_roots()
     bundle_dir = resolve_bundle_dir(root)
     meta_path = bundle_dir / "meta.json"
@@ -423,13 +429,15 @@ def run_patch(options: PatchOptions) -> PatchResult:
                     "the same plugin environment as build."
                 )
                 LOGGER.error("patch_plugin_host_failed", error=str(exc))
-                return PatchResult(success=False, warnings=["plugin_host_failed", guidance])
+                return PatchResult(
+                    success=False, warnings=["plugin_host_failed", guidance]
+                )
             try:
                 base_artifacts = db.get_run_artifacts(base_run_internal_id)
                 if base_artifacts:
-                    prev_plugin_fingerprint = (base_artifacts.get("telemetry_metrics") or {}).get(
-                        "plugin_fingerprint"
-                    )
+                    prev_plugin_fingerprint = (
+                        base_artifacts.get("telemetry_metrics") or {}
+                    ).get("plugin_fingerprint")
             except Exception as exc:
                 LOGGER.warning("patch_plugin_fingerprint_read_failed", error=str(exc))
             plugin_fingerprint_drift = bool(
@@ -457,7 +465,9 @@ def run_patch(options: PatchOptions) -> PatchResult:
             rss_flush_threshold_mb = log_effective_memory_config(memory_cfg)
             log_effective_community_detection_config(community_cfg)
 
-            max_file_size_kb = options.max_file_size_kb or cfg.get("indexer", {}).get("max_file_size_kb", 500)
+            max_file_size_kb = options.max_file_size_kb or cfg.get("indexer", {}).get(
+                "max_file_size_kb", 500
+            )
 
             # --- Detect changes natively (Batho's Local Git Model) ---
             strict_hashing = bool(cfg.get("indexer", {}).get("strict_hashing", False))
@@ -466,6 +476,7 @@ def run_patch(options: PatchOptions) -> PatchResult:
             # indexer.ignore_defaults / ignore_patterns / ignore_files /
             # default_patterns_file, mirroring the build's load_ignore_spec call.
             from batho.utils.ignore import load_ignore_spec
+
             indexer_cfg = cfg.get("indexer", {})
             patch_ignore_spec = load_ignore_spec(
                 root,
@@ -582,9 +593,12 @@ def run_patch(options: PatchOptions) -> PatchResult:
             git_commit = run_handle.git_commit
             git_branch = run_handle.git_branch
             run_internal_id = run_handle.internal_id
-            LOGGER.info("patch_started", root=str(root), run_id=run_uuid, base_run=base_run_uuid)
+            LOGGER.info(
+                "patch_started", root=str(root), run_id=run_uuid, base_run=base_run_uuid
+            )
 
             from batho.modules.storage.arrow_store import BsgScratchStore
+
             batho_dir = root / ".batho"
 
             # --- Blob-level copy-on-write for unchanged files ---
@@ -606,7 +620,9 @@ def run_patch(options: PatchOptions) -> PatchResult:
             )
 
             # --- Re-parse changed (non-deleted) files ---
-            added_or_modified = [c for c in changes if c.change_type != FileChangeType.DELETED]
+            added_or_modified = [
+                c for c in changes if c.change_type != FileChangeType.DELETED
+            ]
             deleted = [c for c in changes if c.change_type == FileChangeType.DELETED]
 
             t_batch_prep_ms = 0.0
@@ -652,7 +668,10 @@ def run_patch(options: PatchOptions) -> PatchResult:
                         try:
                             cached_meta = json.loads(cache_meta.read_text())
                             if cached_meta.get("manifest_hash") == manifest_hash:
-                                from batho.modules.storage.arrow_bundle.writer import read_ipc_table
+                                from batho.modules.storage.arrow_bundle.writer import (
+                                    read_ipc_table,
+                                )
+
                                 table = read_ipc_table(cache_ipc)
                                 data = _deserialize_scope_manager_from_table(table)
                                 dep_scope_manager.load_global_symbols(data)
@@ -662,7 +681,9 @@ def run_patch(options: PatchOptions) -> PatchResult:
                                     symbols=dep_scope_manager.global_symbol_count,
                                 )
                         except Exception as exc:
-                            LOGGER.warning("scope_manager_cache_load_failed", error=str(exc))
+                            LOGGER.warning(
+                                "scope_manager_cache_load_failed", error=str(exc)
+                            )
 
                     if not cache_hit:
                         dep_indexer = DependencyIndexer(
@@ -676,11 +697,19 @@ def run_patch(options: PatchOptions) -> PatchResult:
                         try:
                             # Atomic tmp + rename so readers never see a partial IPC file.
                             cache_ipc_tmp = batho_dir / "scope_manager_cache.tmp.ipc"
-                            cache_meta_tmp = batho_dir / "scope_manager_cache.meta.json.tmp"
-                            _serialize_scope_manager_to_ipc(dep_scope_manager, cache_ipc_tmp)
-                            cache_meta_tmp.write_text(json.dumps({
-                                "manifest_hash": manifest_hash,
-                            }))
+                            cache_meta_tmp = (
+                                batho_dir / "scope_manager_cache.meta.json.tmp"
+                            )
+                            _serialize_scope_manager_to_ipc(
+                                dep_scope_manager, cache_ipc_tmp
+                            )
+                            cache_meta_tmp.write_text(
+                                json.dumps(
+                                    {
+                                        "manifest_hash": manifest_hash,
+                                    }
+                                )
+                            )
                             cache_ipc_tmp.replace(cache_ipc)
                             cache_meta_tmp.replace(cache_meta)
                             LOGGER.info(
@@ -688,7 +717,9 @@ def run_patch(options: PatchOptions) -> PatchResult:
                                 symbols=dep_scope_manager.global_symbol_count,
                             )
                         except Exception as exc:
-                            LOGGER.warning("scope_manager_cache_write_failed", error=str(exc))
+                            LOGGER.warning(
+                                "scope_manager_cache_write_failed", error=str(exc)
+                            )
 
                         # Manifest set changed → re-emit workspace_manifests table (T8)
                         emit_workspace_manifests(db, root, run_uuid, dep_indexer)
@@ -713,8 +744,9 @@ def run_patch(options: PatchOptions) -> PatchResult:
                 except Exception as exc:
                     LOGGER.warning("project_scope_load_failed", error=str(exc))
 
-                from batho.modules.graph.builder.codegraph import CodeGraphIndexer
                 from collections import defaultdict
+
+                from batho.modules.graph.builder.codegraph import CodeGraphIndexer
 
                 with CodeGraphIndexer(
                     cache_path=str(root), root=str(root), ast_cache_dir=ast_cache_dir
@@ -786,7 +818,9 @@ def run_patch(options: PatchOptions) -> PatchResult:
                         # This mirrors the build flow's write_precompiled_callback.
                         precompiled_write_batch: list[dict] = []
 
-                        def write_precompiled_callback(file_rel: str, blob_data: dict) -> None:
+                        def write_precompiled_callback(
+                            file_rel: str, blob_data: dict
+                        ) -> None:
                             item = {
                                 "file_path": file_rel,
                                 "content_hash": blob_data.get("content_hash", ""),
@@ -799,7 +833,9 @@ def run_patch(options: PatchOptions) -> PatchResult:
 
                         # Small patches finish under the show-after delay — no bar.
                         ph_extract = (
-                            progress_engine.open_phase("extract", total=len(valid_changes))
+                            progress_engine.open_phase(
+                                "extract", total=len(valid_changes)
+                            )
                             if len(valid_changes) >= 25
                             else None
                         )
@@ -816,7 +852,9 @@ def run_patch(options: PatchOptions) -> PatchResult:
                                 graph_backend="in-memory",
                                 skip_orphan_pruning=True,
                                 write_callback=write_precompiled_callback,
-                                progress_callback=ph_extract.update if ph_extract else None,
+                                progress_callback=(
+                                    ph_extract.update if ph_extract else None
+                                ),
                             )
                             for _, rel in indexer.get_unindexed_files():
                                 unindexed_paths.add(rel)
@@ -831,28 +869,36 @@ def run_patch(options: PatchOptions) -> PatchResult:
                             # Decode precompiled blobs (preserves all entities including
                             # duplicate-named ones that collide in InMemoryGraph.entities dict)
                             if precompiled_write_batch:
-                                decoded_items = decode_precompiled_batch(precompiled_write_batch)
+                                decoded_items = decode_precompiled_batch(
+                                    precompiled_write_batch
+                                )
                             else:
                                 decoded_items = []
-                            decoded_by_file = {item["file_path"]: item for item in decoded_items}
+                            decoded_by_file = {
+                                item["file_path"]: item for item in decoded_items
+                            }
                             precompiled_write_batch.clear()
 
                             # Group ALL relationships by source entity's file (for fallback
                             # and for extracting synthesized/derived rels added post-extraction)
                             root_str = str(root)
                             all_rels_by_file: dict[str, list] = defaultdict(list)
-                            synthesized_rels_by_file: dict[str, list[dict]] = defaultdict(list)
+                            synthesized_rels_by_file: dict[str, list[dict]] = (
+                                defaultdict(list)
+                            )
                             for rel in batch_graph.relationships:
                                 src_ent = batch_graph.get_entity(rel.source_id)
                                 if src_ent and src_ent.file:
                                     rel_file = src_ent.file
                                     if rel_file.startswith(root_str):
-                                        rel_file = rel_file[len(root_str)+1:]
+                                        rel_file = rel_file[len(root_str) + 1 :]
                                     rel_dict = rel.to_dict()
                                     all_rels_by_file[rel_file].append(rel_dict)
                                     meta = rel_dict.get("metadata") or {}
                                     if meta.get("synthesized") or meta.get("derived"):
-                                        synthesized_rels_by_file[rel_file].append(rel_dict)
+                                        synthesized_rels_by_file[rel_file].append(
+                                            rel_dict
+                                        )
 
                             # Build BSGMap as fallback for files not in precompiled blobs
                             bsg_map_batch = BSGMap.build(batch_graph, str(root))
@@ -860,7 +906,9 @@ def run_patch(options: PatchOptions) -> PatchResult:
                             # Post-extraction rule completion pass ran inside
                             # build_graph pre-compact (post-compact Arrow is
                             # read-only — see build.py). Accumulate its telemetry.
-                            _cp_result = getattr(indexer, "rule_completion_stats", None) or {}
+                            _cp_result = (
+                                getattr(indexer, "rule_completion_stats", None) or {}
+                            )
                             for _rn, _cnt in (_cp_result.get("hits") or {}).items():
                                 _cp_hits_total[_rn] = _cp_hits_total.get(_rn, 0) + _cnt
                             _cp_plugins.update(_cp_result.get("plugins") or {})
@@ -876,7 +924,12 @@ def run_patch(options: PatchOptions) -> PatchResult:
                                     agent_view_data = decoded["agent_view_data"]
                                     storage_delta_data = decoded["storage_delta_data"]
                                     relationships_data = decoded["relationships_data"]
-                                    content_hash = decoded.get("content_hash", "") or change.new_hash or compute_file_hash(root / file_rel) or ""
+                                    content_hash = (
+                                        decoded.get("content_hash", "")
+                                        or change.new_hash
+                                        or compute_file_hash(root / file_rel)
+                                        or ""
+                                    )
                                     agent_entities = agent_view_data.get("entities", [])
                                     # The agent view intentionally omits
                                     # content_hash — the node diff needs it to
@@ -889,7 +942,9 @@ def run_patch(options: PatchOptions) -> PatchResult:
                                     }
                                     for _e in agent_entities:
                                         if not _e.get("content_hash"):
-                                            _e["content_hash"] = _hash_by_id.get(_e.get("id"), "")
+                                            _e["content_hash"] = _hash_by_id.get(
+                                                _e.get("id"), ""
+                                            )
                                     entities_list = agent_entities
                                 else:
                                     # Fallback: file wasn't precompiled (e.g. extraction error)
@@ -897,72 +952,103 @@ def run_patch(options: PatchOptions) -> PatchResult:
                                     file_entities = bsg_map_batch.by_file.get(file_rel)
                                     if not file_entities:
                                         file_entities = [
-                                            e for e in batch_graph.entities.values()
-                                            if getattr(e, 'file', '') and e.file.endswith(file_rel)
+                                            e
+                                            for e in batch_graph.entities.values()
+                                            if getattr(e, "file", "")
+                                            and e.file.endswith(file_rel)
                                         ]
-                                    entities_list = [e.to_dict() if hasattr(e, 'to_dict') else e for e in file_entities]
+                                    entities_list = [
+                                        e.to_dict() if hasattr(e, "to_dict") else e
+                                        for e in file_entities
+                                    ]
 
-                                    agent_entities = project_agent_entities(file_entities)
+                                    agent_entities = project_agent_entities(
+                                        file_entities
+                                    )
                                     delta_entities = project_storage_delta_entities(
                                         file_entities
                                     )
 
                                     agent_view_data = {"entities": agent_entities}
                                     storage_delta_data = {"entities": delta_entities}
-                                    relationships_data = all_rels_by_file.get(file_rel, [])
-                                    content_hash = change.new_hash or compute_file_hash(root / file_rel) or ""
+                                    relationships_data = all_rels_by_file.get(
+                                        file_rel, []
+                                    )
+                                    content_hash = (
+                                        change.new_hash
+                                        or compute_file_hash(root / file_rel)
+                                        or ""
+                                    )
 
                                 # Append synthesized module entities (minted by
                                 # _register_module_entities post-extraction) — the
                                 # precompiled blob predates them. agent_entities is
                                 # the same list object held by agent_view_data.
                                 for _ent in batch_graph.entities.values():
-                                    if not (getattr(_ent, "metadata", None) or {}).get("synthesized"):
+                                    if not (getattr(_ent, "metadata", None) or {}).get(
+                                        "synthesized"
+                                    ):
                                         continue
                                     _fp = _ent.file
-                                    _erel = _fp[len(root_str) + 1:] if _fp.startswith(root_str) else _fp
+                                    _erel = (
+                                        _fp[len(root_str) + 1 :]
+                                        if _fp.startswith(root_str)
+                                        else _fp
+                                    )
                                     if _erel != file_rel:
                                         continue
-                                    if not any(e.get("id") == _ent.id for e in agent_entities):
-                                        agent_entities.append({
-                                            "id": _ent.id,
-                                            "name": _ent.name,
-                                            "type": _ent.type.name,
-                                            "start_line": _ent.start_line,
-                                            "end_line": _ent.end_line,
-                                            "signature": _ent.signature,
-                                            "fqn": _ent.fqn,
-                                            "is_exported": False,
-                                            "content_hash": _ent.content_hash,
-                                            # bsg.* rule stamps — writer projection
-                                            # bounds what persists; a bare dict
-                                            # silently dropped module-entity rule hits.
-                                            "metadata": dict(_ent.metadata or {}),
-                                        })
+                                    if not any(
+                                        e.get("id") == _ent.id for e in agent_entities
+                                    ):
+                                        agent_entities.append(
+                                            {
+                                                "id": _ent.id,
+                                                "name": _ent.name,
+                                                "type": _ent.type.name,
+                                                "start_line": _ent.start_line,
+                                                "end_line": _ent.end_line,
+                                                "signature": _ent.signature,
+                                                "fqn": _ent.fqn,
+                                                "is_exported": False,
+                                                "content_hash": _ent.content_hash,
+                                                # bsg.* rule stamps — writer projection
+                                                # bounds what persists; a bare dict
+                                                # silently dropped module-entity rule hits.
+                                                "metadata": dict(_ent.metadata or {}),
+                                            }
+                                        )
 
                                 rels_list = relationships_data
 
-                                write_batch.append({
-                                    "file_path": file_rel,
-                                    "content_hash": content_hash,
-                                    "agent_view_data": agent_view_data,
-                                    "storage_delta_data": storage_delta_data,
-                                    "relationships_data": relationships_data,
-                                })
+                                write_batch.append(
+                                    {
+                                        "file_path": file_rel,
+                                        "content_hash": content_hash,
+                                        "agent_view_data": agent_view_data,
+                                        "storage_delta_data": storage_delta_data,
+                                        "relationships_data": relationships_data,
+                                    }
+                                )
                                 t_batch_prep_ms += (time.monotonic() - t_prep_0) * 1000
                                 new_entity_count += len(entities_list)
                                 new_rel_count += len(rels_list)
 
                                 new_item = write_batch[-1]
-                                current_batch_bytes += estimate_batch_size_bytes(new_item)
+                                current_batch_bytes += estimate_batch_size_bytes(
+                                    new_item
+                                )
 
                                 # Flush batch using configurable dynamic size or byte threshold (default 15MB)
                                 if flush_batch_with_rss_guard(
                                     _flush_write_batch,
                                     count=len(write_batch),
                                     current_bytes=current_batch_bytes,
-                                    batch_size=cfg.get("persistence", {}).get("batch_size", 500),
-                                    bytes_threshold=cfg.get("persistence", {}).get("batch_bytes_threshold", 15_728_640),
+                                    batch_size=cfg.get("persistence", {}).get(
+                                        "batch_size", 500
+                                    ),
+                                    bytes_threshold=cfg.get("persistence", {}).get(
+                                        "batch_bytes_threshold", 15_728_640
+                                    ),
                                     rss_flush_threshold_mb=rss_flush_threshold_mb,
                                 ):
                                     write_batch = []
@@ -970,9 +1056,19 @@ def run_patch(options: PatchOptions) -> PatchResult:
 
                                 # Fetch base-run entities for this file and diff
                                 if base_run_internal_id is not None:
-                                    old_entities = db.get_agent_entities_for_file(base_run_internal_id, file_rel) or []
-                                    from batho.modules.graph.diff_engine.node_diff import diff_file_nodes
-                                    node_diffs = diff_file_nodes(old_entities, agent_entities, file_rel)
+                                    old_entities = (
+                                        db.get_agent_entities_for_file(
+                                            base_run_internal_id, file_rel
+                                        )
+                                        or []
+                                    )
+                                    from batho.modules.graph.diff_engine.node_diff import (
+                                        diff_file_nodes,
+                                    )
+
+                                    node_diffs = diff_file_nodes(
+                                        old_entities, agent_entities, file_rel
+                                    )
                                     node_diffs = _filter_legacy_hash_diffs(
                                         old_entities,
                                         agent_entities,
@@ -980,7 +1076,11 @@ def run_patch(options: PatchOptions) -> PatchResult:
                                         old_file_hash=getattr(change, "old_hash", None),
                                     )
                                     if node_diffs:
-                                        db.record_file_changelog(run_internal_id, base_run_internal_id, node_diffs)
+                                        db.record_file_changelog(
+                                            run_internal_id,
+                                            base_run_internal_id,
+                                            node_diffs,
+                                        )
                                         for diff in node_diffs:
                                             if diff.change_kind == "added":
                                                 nodes_added += 1
@@ -1024,12 +1124,22 @@ def run_patch(options: PatchOptions) -> PatchResult:
             for change in deleted:
                 # Fetch base-run entities for this deleted file and record their removal
                 if base_run_internal_id is not None:
-                    old_entities = db.get_agent_entities_for_file(base_run_internal_id, change.path) or []
+                    old_entities = (
+                        db.get_agent_entities_for_file(
+                            base_run_internal_id, change.path
+                        )
+                        or []
+                    )
                     if old_entities:
-                        from batho.modules.graph.diff_engine.node_diff import diff_file_nodes
+                        from batho.modules.graph.diff_engine.node_diff import (
+                            diff_file_nodes,
+                        )
+
                         node_diffs = diff_file_nodes(old_entities, [], change.path)
                         if node_diffs:
-                            db.record_file_changelog(run_internal_id, base_run_internal_id, node_diffs)
+                            db.record_file_changelog(
+                                run_internal_id, base_run_internal_id, node_diffs
+                            )
                             for diff in node_diffs:
                                 if diff.change_kind == "removed":
                                     nodes_removed += 1
@@ -1044,19 +1154,25 @@ def run_patch(options: PatchOptions) -> PatchResult:
                 if full_path.exists():
                     try:
                         stat = full_path.stat()
-                        content_hash = change.new_hash or compute_file_hash(full_path) or ""
+                        content_hash = (
+                            change.new_hash or compute_file_hash(full_path) or ""
+                        )
                         is_indexed = 0 if change.path in unindexed_paths else 1
-                        fingerprints.append({
-                            "file_path": change.path,
-                            "content_hash": content_hash,
-                            "mtime": stat.st_mtime,
-                            "mtime_ns": getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1e9)),
-                            "inode": getattr(stat, "st_ino", None),
-                            "size": stat.st_size,
-                            "is_indexed": is_indexed,
-                            "last_run_id": run_uuid,
-                            "encoding": "utf-8",
-                        })
+                        fingerprints.append(
+                            {
+                                "file_path": change.path,
+                                "content_hash": content_hash,
+                                "mtime": stat.st_mtime,
+                                "mtime_ns": getattr(
+                                    stat, "st_mtime_ns", int(stat.st_mtime * 1e9)
+                                ),
+                                "inode": getattr(stat, "st_ino", None),
+                                "size": stat.st_size,
+                                "is_indexed": is_indexed,
+                                "last_run_id": run_uuid,
+                                "encoding": "utf-8",
+                            }
+                        )
                     except OSError:
                         pass
             incremental_engine.update_state(fingerprints)
@@ -1108,7 +1224,7 @@ def run_patch(options: PatchOptions) -> PatchResult:
 
             # --- Finalize Run Artifacts ---
             metrics = compute_run_metrics(store, db, root)
-        
+
             telemetry = {
                 "duration_ms": elapsed_ms,
                 "batch_prep_ms": t_batch_prep_ms,
@@ -1129,20 +1245,28 @@ def run_patch(options: PatchOptions) -> PatchResult:
                     else None
                 ),
             }
-        
+
             total_base_files = len(db.get_all_file_tracking())
             files_changed = len(changes)
-            churn_pct = (files_changed / total_base_files * 100.0) if total_base_files > 0 else 0.0
+            churn_pct = (
+                (files_changed / total_base_files * 100.0)
+                if total_base_files > 0
+                else 0.0
+            )
             churn_pct = float(min(max(churn_pct, 0.0), 100.0))
-        
+
             delta_stats = {
                 "nodes_added": nodes_added,
                 "nodes_removed": nodes_removed,
                 "nodes_modified": nodes_modified,
                 "nodes_renamed": nodes_renamed,
                 "files_changed": files_changed,
-                "files_added": sum(1 for c in changes if c.change_type == FileChangeType.ADDED),
-                "files_deleted": sum(1 for c in changes if c.change_type == FileChangeType.DELETED),
+                "files_added": sum(
+                    1 for c in changes if c.change_type == FileChangeType.ADDED
+                ),
+                "files_deleted": sum(
+                    1 for c in changes if c.change_type == FileChangeType.DELETED
+                ),
                 "churn_pct": churn_pct,
                 "base_run_uuid": base_run_uuid or None,
             }
@@ -1182,7 +1306,9 @@ def run_patch(options: PatchOptions) -> PatchResult:
 
             # T05: rule-stats.v1 payload — per-rule telemetry for longitudinal
             # fitness scoring; null when rules disabled.
-            _rules_section = (getattr(indexer, "build_stats", {}) or {}).get("rules") or {}
+            _rules_section = (getattr(indexer, "build_stats", {}) or {}).get(
+                "rules"
+            ) or {}
             _rule_stats_payload = _rules_section.get("rule_stats_payload")
             if _rule_stats_payload:
                 _rule_stats_payload = {**_rule_stats_payload, "run_kind": "patch"}
@@ -1236,7 +1362,9 @@ def run_patch(options: PatchOptions) -> PatchResult:
             )
 
             # Prune file changelog
-            file_changelog_max_runs = cfg.get("indexer", {}).get("file_changelog_max_runs", 100)
+            file_changelog_max_runs = cfg.get("indexer", {}).get(
+                "file_changelog_max_runs", 100
+            )
             db.prune_file_changelog(max_runs=file_changelog_max_runs)
 
             warnings_list = list(getattr(indexer, "warnings", [])) if indexer else []
@@ -1249,8 +1377,12 @@ def run_patch(options: PatchOptions) -> PatchResult:
                 new_snapshot_id="",
                 changes_applied=len(changes),
                 added=sum(1 for c in changes if c.change_type == FileChangeType.ADDED),
-                modified=sum(1 for c in changes if c.change_type == FileChangeType.MODIFIED),
-                deleted=sum(1 for c in changes if c.change_type == FileChangeType.DELETED),
+                modified=sum(
+                    1 for c in changes if c.change_type == FileChangeType.MODIFIED
+                ),
+                deleted=sum(
+                    1 for c in changes if c.change_type == FileChangeType.DELETED
+                ),
                 entity_count=total_entities,
                 relationship_count=total_rels,
                 duration_ms=elapsed_ms,

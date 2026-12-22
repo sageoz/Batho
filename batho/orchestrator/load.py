@@ -36,11 +36,15 @@ def run_load(options: LoadOptions) -> LoadResult:
 
     root = options.root.resolve()
     if not root.exists() or not root.is_dir():
-        return LoadResult(success=False, message=f"Repository root does not exist: {root}")
+        return LoadResult(
+            success=False, message=f"Repository root does not exist: {root}"
+        )
 
     artifact_path = options.artifact_path.resolve()
     if not artifact_path.exists():
-        return LoadResult(success=False, message=f"Artifact path not found: {artifact_path}")
+        return LoadResult(
+            success=False, message=f"Artifact path not found: {artifact_path}"
+        )
 
     bundle_dir = resolve_bundle_dir(root)
     meta_path = bundle_dir / "meta.json"
@@ -70,6 +74,7 @@ def run_load(options: LoadOptions) -> LoadResult:
         if source_dir == bundle_dir.resolve() and meta_path.is_file():
             try:
                 import json as _json
+
                 existing = _json.loads(meta_path.read_text(encoding="utf-8"))
             except Exception as exc:
                 LOGGER.warning("load_existing_meta_read_failed", error=str(exc))
@@ -121,7 +126,9 @@ def _run_load_locked(
 
     backup_dir: Path | None = None
     if options.force and bundle_dir.exists():
-        backup_dir = bundle_dir.with_name(f"{bundle_dir.name}.bak-{uuid.uuid4().hex[:8]}")
+        backup_dir = bundle_dir.with_name(
+            f"{bundle_dir.name}.bak-{uuid.uuid4().hex[:8]}"
+        )
         LOGGER.info(
             "load_backing_up_existing_bundle",
             path=str(bundle_dir),
@@ -146,9 +153,12 @@ def _run_load_locked(
     try:
         if source_dir is not None:
             import json as _json
+
             from batho.modules.storage.arrow_bundle.schemas import BUNDLE_SCHEMA_VERSION
 
-            manifest = _json.loads((source_dir / "meta.json").read_text(encoding="utf-8"))
+            manifest = _json.loads(
+                (source_dir / "meta.json").read_text(encoding="utf-8")
+            )
             schema_ver = manifest.get("schema_version", "")
             if schema_ver != BUNDLE_SCHEMA_VERSION:
                 raise RuntimeError(
@@ -156,9 +166,13 @@ def _run_load_locked(
                     f"{BUNDLE_SCHEMA_VERSION!r}. Rebuild with: batho build --full"
                 )
             active = manifest.get("active_files") or {}
-            missing = [name for name in active.values() if not (source_dir / name).is_file()]
+            missing = [
+                name for name in active.values() if not (source_dir / name).is_file()
+            ]
             if missing:
-                raise RuntimeError(f"Artifact directory is incomplete; missing files: {missing[:5]}")
+                raise RuntimeError(
+                    f"Artifact directory is incomplete; missing files: {missing[:5]}"
+                )
             shutil.copytree(source_dir, bundle_dir, dirs_exist_ok=True)
             manifest = manager.normalize_active_tables()
         else:
@@ -215,6 +229,7 @@ def _run_load_locked(
 def _write_bsg_meta(bsg_current_dir: Path, manifest: dict[str, Any]) -> None:
     """Write meta.json into bsg/current/ after fast-path ZIP extraction."""
     import json as _json
+
     from batho.modules.storage.arrow_store.compaction import read_ipc
     from batho.modules.storage.arrow_store.schemas import SCHEMA_VERSION
 
@@ -252,7 +267,9 @@ def _write_bsg_meta(bsg_current_dir: Path, manifest: dict[str, Any]) -> None:
     )
 
 
-def _reconstruct_bsg_current(root: Path, bundle_dir: Path, manifest: dict[str, Any]) -> None:
+def _reconstruct_bsg_current(
+    root: Path, bundle_dir: Path, manifest: dict[str, Any]
+) -> None:
     """Fallback: reconstruct .batho/bsg/current/ from unpacked agent_views + rels_views IPC tables.
 
     Used when the ZIP was produced by an older batho version that did not
@@ -261,8 +278,8 @@ def _reconstruct_bsg_current(root: Path, bundle_dir: Path, manifest: dict[str, A
     entity_dict.ipc, entities.ipc, relationships.ipc, dangling.ipc.
     """
     from batho.modules.storage.arrow_bundle.writer import read_ipc_table
-    from batho.modules.storage.arrow_store.store import BsgScratchStore
     from batho.modules.storage.arrow_store.compaction import write_empty_dangling
+    from batho.modules.storage.arrow_store.store import BsgScratchStore
 
     active = manifest.get("active_files", {})
     last_run_uuid = manifest.get("last_run_uuid") or "loaded"
@@ -282,7 +299,10 @@ def _reconstruct_bsg_current(root: Path, bundle_dir: Path, manifest: dict[str, A
     ft_path = _ipc_path("file_tracking")
 
     if agent_path is None and rels_path is None:
-        LOGGER.warning("load_bsg_current_no_views", note="agent_views and rels_views missing — skipping")
+        LOGGER.warning(
+            "load_bsg_current_no_views",
+            note="agent_views and rels_views missing — skipping",
+        )
         return
 
     # Build file_path lookup from file_tracking (file_id → file_path)
@@ -321,17 +341,19 @@ def _reconstruct_bsg_current(root: Path, bundle_dir: Path, manifest: dict[str, A
                 if not eid:
                     continue
                 file_path = file_id_to_path.get(int(row.get("file_id") or 0), "")
-                entity_rows.append((
-                    key_map[eid],
-                    generation,
-                    str(row.get("name") or ""),
-                    str(row.get("entity_type") or ""),
-                    str(row.get("fqn") or ""),
-                    file_path,
-                    int(row.get("start_line") or 0),
-                    str(row.get("signature") or ""),
-                    bool(row.get("is_exported") or False),
-                ))
+                entity_rows.append(
+                    (
+                        key_map[eid],
+                        generation,
+                        str(row.get("name") or ""),
+                        str(row.get("entity_type") or ""),
+                        str(row.get("fqn") or ""),
+                        file_path,
+                        int(row.get("start_line") or 0),
+                        str(row.get("signature") or ""),
+                        bool(row.get("is_exported") or False),
+                    )
+                )
 
             if entity_rows:
                 store.append_entities(entity_rows)
@@ -358,13 +380,15 @@ def _reconstruct_bsg_current(root: Path, bundle_dir: Path, manifest: dict[str, A
                 tgt = str(row.get("target_id") or "")
                 if not src or not tgt:
                     continue
-                rel_rows.append((
-                    key_map.get(src, 0),
-                    key_map.get(tgt, 0),
-                    str(row.get("relation_type") or ""),
-                    generation,
-                    str(row.get("metadata_json") or "{}"),
-                ))
+                rel_rows.append(
+                    (
+                        key_map.get(src, 0),
+                        key_map.get(tgt, 0),
+                        str(row.get("relation_type") or ""),
+                        generation,
+                        str(row.get("metadata_json") or "{}"),
+                    )
+                )
 
             if rel_rows:
                 store.append_relationships(rel_rows)

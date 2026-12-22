@@ -53,14 +53,10 @@ def canonicalize(value: Any) -> Any:
 def data_hash(data: PluginData) -> str:
     """SHA-256 hex of the canonical serialization of a PluginData tree."""
     payload = {
-        "sets": {
-            key: canonicalize(value)
-            for key, value in data.sets.items()
-        },
+        "sets": {key: canonicalize(value) for key, value in data.sets.items()},
         "maps": {key: canonicalize(v) for key, v in data.maps.items()},
         "per_language": {
-            lang: data_hash(sub)
-            for lang, sub in sorted(data.per_language.items())
+            lang: data_hash(sub) for lang, sub in sorted(data.per_language.items())
         },
     }
     blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
@@ -93,7 +89,9 @@ def fingerprint_from_host(host: "PluginHost") -> str:
     for reg in host.data_registrations():
         entries.append(entry(reg.plugin_id, reg.version, data_hash(reg.data)))
     for reg in host.hook_registrations():
-        stages = ",".join(s.value for s in sorted(reg.plugin.stages, key=lambda s: s.value))
+        stages = ",".join(
+            s.value for s in sorted(reg.plugin.stages, key=lambda s: s.value)
+        )
         dhash = hashlib.sha256(
             f"hooks:{stages}|prio:{reg.priority}".encode("utf-8")
         ).hexdigest()

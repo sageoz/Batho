@@ -77,8 +77,6 @@ _MANIFEST_KEYS: tuple[str, ...] = (
 )
 
 
-
-
 _SCHEMA_FILE_INFO: dict[str, Any] = {
     "anyOf": [
         {
@@ -169,42 +167,40 @@ _SCHEMA_META: dict[str, Any] = {
     "additionalProperties": True,
 }
 
-SCHEMA: dict[str, Any] = mark_schema({
-    "type": "object",
-    "properties": {
-        "file": _SCHEMA_FILE_INFO,
-        "entities": {"type": "array", "items": SCHEMA_NODE},
-        "entities_truncated": {"type": "boolean"},
-        "internal_edges": {"type": "array", "items": SCHEMA_EDGE},
-        "cross_file_refs": {
-            "type": ["array", "null"],
-            "items": SCHEMA_EDGE,
+SCHEMA: dict[str, Any] = mark_schema(
+    {
+        "type": "object",
+        "properties": {
+            "file": _SCHEMA_FILE_INFO,
+            "entities": {"type": "array", "items": SCHEMA_NODE},
+            "entities_truncated": {"type": "boolean"},
+            "internal_edges": {"type": "array", "items": SCHEMA_EDGE},
+            "cross_file_refs": {
+                "type": ["array", "null"],
+                "items": SCHEMA_EDGE,
+            },
+            "connectivity": _SCHEMA_CONNECTIVITY,
+            "manifest_context": {
+                "type": ["array", "null"],
+                "items": _SCHEMA_MANIFEST,
+            },
+            "citations": {"type": "array", "items": SCHEMA_CITATION},
+            "meta": _SCHEMA_META,
         },
-        "connectivity": _SCHEMA_CONNECTIVITY,
-        "manifest_context": {
-            "type": ["array", "null"],
-            "items": _SCHEMA_MANIFEST,
-        },
-        "citations": {"type": "array", "items": SCHEMA_CITATION},
-        "meta": _SCHEMA_META,
-    },
-    "required": [
-        "file",
-        "entities",
-        "entities_truncated",
-        "internal_edges",
-        "cross_file_refs",
-        "connectivity",
-        "manifest_context",
-        "citations",
-        "meta",
-    ],
-    "additionalProperties": True,
-})
-
-
-
-
+        "required": [
+            "file",
+            "entities",
+            "entities_truncated",
+            "internal_edges",
+            "cross_file_refs",
+            "connectivity",
+            "manifest_context",
+            "citations",
+            "meta",
+        ],
+        "additionalProperties": True,
+    }
+)
 
 
 def _file_artifacts(
@@ -232,11 +228,7 @@ def _file_artifacts(
         if table.num_rows == 0 or "file_id" not in table.schema.names:
             return []
         try:
-            return [
-                row
-                for row in table.to_pylist()
-                if row.get("file_id") == fid
-            ]
+            return [row for row in table.to_pylist() if row.get("file_id") == fid]
         except Exception:
             return []
 
@@ -260,9 +252,7 @@ def _manifest_context(reader: Any, file_path: str) -> list[dict[str, Any]] | Non
         )
         return None
     file_dir = (
-        normalize_repo_path(file_path.rsplit("/", 1)[0])
-        if "/" in file_path
-        else "."
+        normalize_repo_path(file_path.rsplit("/", 1)[0]) if "/" in file_path else "."
     )
     file_dir = file_dir or "."
     matches: list[dict[str, Any]] = []
@@ -270,9 +260,7 @@ def _manifest_context(reader: Any, file_path: str) -> list[dict[str, Any]] | Non
         if not isinstance(row, dict):
             continue
         raw_dir = row.get("manifest_dir")
-        manifest_dir = (
-            normalize_repo_path(str(raw_dir)) if raw_dir is not None else "."
-        )
+        manifest_dir = normalize_repo_path(str(raw_dir)) if raw_dir is not None else "."
         manifest_dir = manifest_dir or "."
         if (
             manifest_dir != "."
@@ -283,10 +271,7 @@ def _manifest_context(reader: Any, file_path: str) -> list[dict[str, Any]] | Non
         matches.append({key: row.get(key) for key in _MANIFEST_KEYS})
     matches.sort(
         key=lambda item: (
-            -len(
-                normalize_repo_path(str(item.get("manifest_dir") or "."))
-                or "."
-            ),
+            -len(normalize_repo_path(str(item.get("manifest_dir") or ".")) or "."),
             str(item.get("source_file") or ""),
             str(item.get("name") or ""),
             str(item.get("scope") or ""),
@@ -297,8 +282,6 @@ def _manifest_context(reader: Any, file_path: str) -> list[dict[str, Any]] | Non
         )
     )
     return matches
-
-
 
 
 def _collect_edges(
@@ -351,8 +334,13 @@ def _collect_edges(
             try:
                 if resolver.resolve(target).file_id == fid:
                     is_internal = True
-            except Exception:
-                pass
+            except Exception as exc:
+                LOGGER.debug(
+                    "merged_edge_target_resolve_failed",
+                    target=target,
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                )
         if is_internal:
             internal.append(edge)
         elif include_cross_file_refs and target_file and target_file != file_path:
@@ -516,9 +504,7 @@ def _render_markdown(
         lines.append("No entities.")
     else:
         limit = (
-            len(entities)
-            if response_format == "detailed"
-            else min(len(entities), 25)
+            len(entities) if response_format == "detailed" else min(len(entities), 25)
         )
         for node in entities[:limit]:
             name = node.get("name") or node.get("id") or ""
@@ -528,9 +514,7 @@ def _render_markdown(
             span = ""
             if start is not None:
                 span = f":{start}-{end}" if end is not None else f":{start}"
-            lines.append(
-                f"- {name} [{entity_type}] `{node.get('id', '')}`{span}"
-            )
+            lines.append(f"- {name} [{entity_type}] `{node.get('id', '')}`{span}")
             metadata = node.get("metadata") or {}
             if metadata:
                 rendered = json.dumps(
@@ -620,9 +604,7 @@ def _render_markdown(
         lines.append("No citations.")
     else:
         limit = (
-            len(citations)
-            if response_format == "detailed"
-            else min(len(citations), 25)
+            len(citations) if response_format == "detailed" else min(len(citations), 25)
         )
         for citation in citations[:limit]:
             lines.append(
@@ -668,9 +650,9 @@ def register(app: Any, ctx: Any) -> None:
     ) -> ToolResult:
         """Get a complete read-only dossier for one tracked file.
 
-        USE instead of chaining get_file_graph + file_connectivity when you need
-        a file's entities, internal edges, cross-file references, dependency
-        summary, manifest context, and citations in one call. Resolves exact
+        USE when you need a file's entities, internal edges, cross-file
+        references, dependency summary, manifest context, and citations in
+        one call. Resolves exact
         tracked paths after normalization (rejecting traversal/absolute paths);
         missing files return FILE_NOT_FOUND with deterministic top-5 suffix
         matches. Entities include all rows in the file (stubs and quarantined
@@ -711,7 +693,11 @@ def register(app: Any, ctx: Any) -> None:
                 error_type=CLIENT_ERROR,
                 hint="Use 'concise' (default) or 'detailed'.",
             )
-        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
+        if (
+            isinstance(max_tokens, bool)
+            or not isinstance(max_tokens, int)
+            or max_tokens < 1
+        ):
             return err(
                 "max_tokens must be a positive integer.",
                 error_type=CLIENT_ERROR,
@@ -727,9 +713,7 @@ def register(app: Any, ctx: Any) -> None:
                 error_type=CLIENT_ERROR,
                 hint=f"Use e.g. max_source_chars=4000 (max {limits_obj.max_source_chars}).",
             )
-        _role_mask, direction_err = validate_rel_filters(
-            None, None, relation_direction
-        )
+        _role_mask, direction_err = validate_rel_filters(None, None, relation_direction)
         if direction_err is not None:
             return direction_err
         if min_confidence is not None:
@@ -788,7 +772,7 @@ def register(app: Any, ctx: Any) -> None:
             return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
-                hint="Call list_repos to see available repos.",
+                hint="Call batho_repos(action='list') to see available repos.",
             )
 
         registry = getattr(ctx, "registry", None)

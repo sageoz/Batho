@@ -7,7 +7,6 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-
 SCHEMA_VERSIONS: dict[str, str] = {
     "config": "batho-config.v1",
     "bsg": "bsg.v1",
@@ -82,6 +81,7 @@ class LoggingConfig(_ConfigModel):
 
 class ProgressConfig(_ConfigModel):
     """Progress display for long-running commands (`batho build` / `batho patch`)."""
+
     enabled: bool = Field(default=True)
     style: Literal["progress", "classic"] = Field(default="progress")
     mininterval_s: float = Field(default=0.2, ge=0)
@@ -236,8 +236,16 @@ class CommunityDetectionConfig(_ConfigModel):
     # Directory names too generic to label a community (labeling tier 1).
     generic_dir_blocklist: list[str] = Field(
         default_factory=lambda: [
-            "src", "lib", "app", "core", "utils", "common",
-            "shared", "helpers", "test", "tests",
+            "src",
+            "lib",
+            "app",
+            "core",
+            "utils",
+            "common",
+            "shared",
+            "helpers",
+            "test",
+            "tests",
         ]
     )
     # graph_overview shows the top-N communities by entity count.
@@ -336,12 +344,14 @@ class McpToolsConfig(_ConfigModel):
     disabled: blocklist of tool names not registered on the MCP app.
               None = unset — the server resolves mcp.toolsets or its
               secure-by-default set (batho_build, batho_export, batho_load,
-              batho_gc). Set to [] to expose all 29 default-profile tools (42 with merged profiles: all)
+              batho_gc). Set to [] to expose all 29 default-profile tools
+              (the harness profile exposes its own 20-tool merged surface)
               (25 exposed by default; 27/23 when mcp.sessions.enabled=false;
               see batho://schema).
     enabled:  optional allowlist. If set, ONLY these tools are registered
               (disabled is ignored). None = no allowlist filtering.
     """
+
     disabled: list[str] | None = Field(default=None)
     enabled: list[str] | None = Field(default=None)
 
@@ -355,6 +365,7 @@ class McpToolsConfig(_ConfigModel):
 
 class McpLimitsConfig(_ConfigModel):
     """Payload and filter caps for the MCP server (Spec 01 PR-8)."""
+
     max_response_bytes: int = Field(default=1_048_576, ge=1)
     max_metadata_value_chars: int = Field(default=2_000, ge=0)
     max_source_chars: int = Field(default=100_000, ge=0)
@@ -363,6 +374,7 @@ class McpLimitsConfig(_ConfigModel):
 
 class McpSessionsConfig(_ConfigModel):
     """Durable MCP session store and lifecycle settings (Spec 01 SM-1..SM-3)."""
+
     enabled: bool = Field(default=True)
     store_path: str | None = Field(default=None)
     idle_ttl_seconds: int = Field(default=86_400, ge=1)
@@ -387,9 +399,10 @@ class McpSessionsConfig(_ConfigModel):
 
 class McpConfig(_ConfigModel):
     """MCP server configuration."""
+
     enabled: bool = Field(default=True)
-    profile: Literal["default", "harness", "harness-apply", "all"] = Field(
-        default="default"
+    profile: Literal["harness"] = Field(
+        default="harness"
     )
     tools: McpToolsConfig = Field(default_factory=McpToolsConfig)
     # Named tool groups resolved to a disabled set by the MCP server
@@ -538,10 +551,14 @@ class PersistenceConfig(_ConfigModel):
 
 class DependencyIntrospectionConfig(_ConfigModel):
     enabled: bool = Field(default=True)
-    mode: str = Field(default="shallow")   # "shallow" | "deep"
+    mode: str = Field(default="shallow")  # "shallow" | "deep"
     timeout_seconds: int = Field(default=5)
-    full_scan: bool = Field(default=False)  # True = introspect all declared deps; False = popular-packages DB filter
-    popular_packages_db_path: str | None = Field(default=None)  # Override bundled YAML; null = use default
+    full_scan: bool = Field(
+        default=False
+    )  # True = introspect all declared deps; False = popular-packages DB filter
+    popular_packages_db_path: str | None = Field(
+        default=None
+    )  # Override bundled YAML; null = use default
     # Skip introspection for deps whose environment (venv, node_modules,
     # vendor/, user package store, ...) cannot be found — no fallback
     # {name: [name]} stubs, no cache pollution. When false, missing envs fall
@@ -552,12 +569,14 @@ class DependencyIntrospectionConfig(_ConfigModel):
     # keys log a warning and are ignored. null = all managers enabled.
     managers: dict[str, bool] | None = Field(default=None)
 
+
 class DependencyStdlibConfig(_ConfigModel):
     enabled: bool = Field(default=True)
     # None = auto-detect from project manifests at index time. An explicit
     # list (config file) overrides detection — needed for polyglot repos
     # whose manifests don't cover every language they use.
     languages: list[str] | None = Field(default=None)
+
 
 class DependencyConfig(_ConfigModel):
     enabled: bool = Field(default=True)
@@ -573,11 +592,13 @@ class WorkspaceConfig(_ConfigModel):
     ``manifest_dirs``: allowlist ``[dir, ...]`` or ``{allow: [...], deny: [...]}``
     of repo-relative dir prefixes; deny wins. null = every discovered manifest.
     """
+
     manifest_dirs: list[str] | dict[str, list[str]] | None = Field(default=None)
 
 
 class PackageOverrideConfig(_ConfigModel):
     """Explicit ``project.package`` identity override (multi-repo-identity T6)."""
+
     manager: str = Field(default="pip")
     name: str
     version: str = Field(default="0.0.0")
@@ -585,6 +606,7 @@ class PackageOverrideConfig(_ConfigModel):
 
 class ProjectConfig(_ConfigModel):
     """Project-level overrides; consumed by ManifestParser._workspace_config."""
+
     package: PackageOverrideConfig | None = Field(default=None)
 
 
@@ -598,9 +620,7 @@ class ExtractionConfig(_ConfigModel):
     # a first-class COMMENT_BLOCK entity with a RATIONALE_FOR edge. An
     # explicit empty list disables the marker layer entirely; null/unset
     # keeps the defaults.
-    rationale_markers: list[str] = Field(
-        default_factory=lambda: ["WHY:", "NOTE:"]
-    )
+    rationale_markers: list[str] = Field(default_factory=lambda: ["WHY:", "NOTE:"])
     rationale_markers_case_sensitive: bool = Field(default=True)
 
 
@@ -653,7 +673,9 @@ class SkillsConfig(_ConfigModel):
 
 
 class Config(_ConfigModel):
-    schema_version: Literal["batho-config.v1"] = Field(default=SCHEMA_VERSIONS["config"])
+    schema_version: Literal["batho-config.v1"] = Field(
+        default=SCHEMA_VERSIONS["config"]
+    )
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     progress: ProgressConfig = Field(default_factory=ProgressConfig)
     paths: PathsConfig = Field(default_factory=PathsConfig)
@@ -675,7 +697,5 @@ class Config(_ConfigModel):
     community_detection: CommunityDetectionConfig = Field(
         default_factory=CommunityDetectionConfig
     )
-    refinement_loop: RefinementLoopConfig = Field(
-        default_factory=RefinementLoopConfig
-    )
+    refinement_loop: RefinementLoopConfig = Field(default_factory=RefinementLoopConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)

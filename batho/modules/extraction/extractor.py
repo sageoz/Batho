@@ -40,25 +40,24 @@ def get_pooled_parser(language: str) -> Any:
     return _TS_THREAD_LOCAL.parsers[language]
 
 
-from batho.utils.hash import compute_bytes_hash
-from batho.utils.logging import get_logger
-
 from batho.core.schemas import (
+    DescriptorSuffix,
     Entity,
     EntityMetadata,
     EntityType,
+    PackageMetadata,
     Relationship,
     RelationshipType,
-    PackageMetadata,
-    DescriptorSuffix,
-    generate_hierarchical_id,
     SymbolRole,
+    generate_hierarchical_id,
 )
+from batho.utils.hash import compute_bytes_hash
+from batho.utils.logging import get_logger
 
 
 def _sanitize_identifier(name: str) -> str:
     # Replace invalid characters with underscore
-    sanitized = re.sub(r'[^\w]', '_', name)
+    sanitized = re.sub(r"[^\w]", "_", name)
     if not sanitized:
         return "_"
     if sanitized[0].isdigit():
@@ -68,7 +67,9 @@ def _sanitize_identifier(name: str) -> str:
 
 def _file_to_descriptors(filepath: str) -> list[tuple[str, DescriptorSuffix]]:
     from pathlib import Path
+
     from batho.core.config import ConfigRootNotSetError, get_active_root
+
     path_obj = Path(filepath)
     try:
         path_obj = path_obj.relative_to(get_active_root())
@@ -132,8 +133,7 @@ class _NearestAncestorIndex:
     ) -> None:
         self._auxiliary_nodes = auxiliary_nodes
         self._decl_ids: dict[str, set[int]] = {
-            key: {node.id for node in nodes}
-            for key, nodes in decls_by_key.items()
+            key: {node.id for node in nodes} for key, nodes in decls_by_key.items()
         }
         self._resolved: dict[tuple[str, str], dict[int, Node]] = {}
 
@@ -144,9 +144,7 @@ class _NearestAncestorIndex:
             resolved = self._resolve(key, base_key)
             self._resolved[key] = resolved
         if decl_node.id not in self._decl_ids.get(base_key, ()):
-            return _nearest_ancestor_node(
-                self._auxiliary_nodes.get(key, []), decl_node
-            )
+            return _nearest_ancestor_node(self._auxiliary_nodes.get(key, []), decl_node)
         return resolved.get(decl_node.id)
 
     def _resolve(self, key: tuple[str, str], base_key: str) -> dict[int, Node]:
@@ -217,22 +215,24 @@ _CAPTURE_REL_MAP: dict[str, RelationshipType] = {
     "ref.inherit": RelationshipType.INHERITS,
     "ref.implement": RelationshipType.IMPLEMENTS,
     "ref.use": RelationshipType.USES,
-    "ref.read": RelationshipType.READS,   # T09: was REFERENCES
+    "ref.read": RelationshipType.READS,  # T09: was REFERENCES
     "ref.write": RelationshipType.WRITES,  # T09: was REFERENCES
     # T10/T11/T12: New capture types reuse existing relationship types
-    "ref.indirect_call": RelationshipType.CALLS,    # T10: indirect call detection
+    "ref.indirect_call": RelationshipType.CALLS,  # T10: indirect call detection
     "ref.dynamic_import": RelationshipType.IMPORTS,  # T11: dynamic import() detection
-    "ref.re_export": RelationshipType.IMPORTS,       # T12: re-export detection
+    "ref.re_export": RelationshipType.IMPORTS,  # T12: re-export detection
 }
 
 # Captures that provide type linkage for CONTAINS relationship synthesis.
 # These are not standard references — they link methods to their enclosing
 # struct/enum/trait types across disjoint AST nodes (e.g. Rust impl blocks,
 # Go receiver methods).
-_CONTAINS_HINT_CAPTURES: frozenset[str] = frozenset({
-    "ref.impl_type",
-    "ref.receiver_type",
-})
+_CONTAINS_HINT_CAPTURES: frozenset[str] = frozenset(
+    {
+        "ref.impl_type",
+        "ref.receiver_type",
+    }
+)
 
 # ---------------------------------------------------------------------------
 # T5 rationale layer — comment syntax per language
@@ -305,19 +305,190 @@ _BLOCK_COMMENT_PAIRS: dict[str, tuple[tuple[str, str], ...]] = {
 }
 
 # RATIONALE_FOR edges only point at the symbol kinds a comment can explain.
-_RATIONALE_TARGET_TYPES: frozenset[EntityType] = frozenset({
-    EntityType.FUNCTION,
-    EntityType.METHOD,
-    EntityType.CLASS,
-})
+_RATIONALE_TARGET_TYPES: frozenset[EntityType] = frozenset(
+    {
+        EntityType.FUNCTION,
+        EntityType.METHOD,
+        EntityType.CLASS,
+    }
+)
 
 
 _BUILTINS_BY_LANG: dict[str, set[str]] = {
-    "python": {"int", "str", "float", "bool", "dict", "list", "set", "tuple", "len", "range", "print", "self", "cls", "None", "True", "False", "object", "type", "open", "Exception", "ValueError", "TypeError", "KeyError", "IndexError", "any", "all", "sum", "min", "max", "zip", "enumerate", "map", "filter", "isinstance", "id", "hash", "super", "getattr", "setattr", "hasattr", "iter", "next"},
-    "javascript": {"console", "log", "Object", "Array", "String", "Number", "Boolean", "null", "undefined", "true", "false", "window", "document", "process", "require", "module", "exports", "Error", "Promise", "JSON", "Math", "setTimeout", "clearTimeout", "setInterval", "clearInterval"},
-    "typescript": {"console", "log", "Object", "Array", "String", "Number", "Boolean", "null", "undefined", "true", "false", "window", "document", "process", "require", "module", "exports", "Error", "Promise", "JSON", "Math", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "any", "string", "number", "boolean", "void", "never", "unknown"},
-    "go": {"int", "int32", "int64", "uint", "uint32", "uint64", "float32", "float64", "string", "bool", "byte", "rune", "error", "nil", "true", "false", "len", "cap", "make", "new", "append", "copy", "close", "delete", "panic", "recover", "print", "println"},
-    "rust": {"int", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32", "f64", "str", "String", "bool", "char", "Option", "Some", "None", "Result", "Ok", "Err", "Vec", "Box", "Rc", "Arc", "self", "Self", "true", "false", "println", "print", "format", "panic"}
+    "python": {
+        "int",
+        "str",
+        "float",
+        "bool",
+        "dict",
+        "list",
+        "set",
+        "tuple",
+        "len",
+        "range",
+        "print",
+        "self",
+        "cls",
+        "None",
+        "True",
+        "False",
+        "object",
+        "type",
+        "open",
+        "Exception",
+        "ValueError",
+        "TypeError",
+        "KeyError",
+        "IndexError",
+        "any",
+        "all",
+        "sum",
+        "min",
+        "max",
+        "zip",
+        "enumerate",
+        "map",
+        "filter",
+        "isinstance",
+        "id",
+        "hash",
+        "super",
+        "getattr",
+        "setattr",
+        "hasattr",
+        "iter",
+        "next",
+    },
+    "javascript": {
+        "console",
+        "log",
+        "Object",
+        "Array",
+        "String",
+        "Number",
+        "Boolean",
+        "null",
+        "undefined",
+        "true",
+        "false",
+        "window",
+        "document",
+        "process",
+        "require",
+        "module",
+        "exports",
+        "Error",
+        "Promise",
+        "JSON",
+        "Math",
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+    },
+    "typescript": {
+        "console",
+        "log",
+        "Object",
+        "Array",
+        "String",
+        "Number",
+        "Boolean",
+        "null",
+        "undefined",
+        "true",
+        "false",
+        "window",
+        "document",
+        "process",
+        "require",
+        "module",
+        "exports",
+        "Error",
+        "Promise",
+        "JSON",
+        "Math",
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+        "any",
+        "string",
+        "number",
+        "boolean",
+        "void",
+        "never",
+        "unknown",
+    },
+    "go": {
+        "int",
+        "int32",
+        "int64",
+        "uint",
+        "uint32",
+        "uint64",
+        "float32",
+        "float64",
+        "string",
+        "bool",
+        "byte",
+        "rune",
+        "error",
+        "nil",
+        "true",
+        "false",
+        "len",
+        "cap",
+        "make",
+        "new",
+        "append",
+        "copy",
+        "close",
+        "delete",
+        "panic",
+        "recover",
+        "print",
+        "println",
+    },
+    "rust": {
+        "int",
+        "u8",
+        "u16",
+        "u32",
+        "u64",
+        "u128",
+        "usize",
+        "i8",
+        "i16",
+        "i32",
+        "i64",
+        "i128",
+        "isize",
+        "f32",
+        "f64",
+        "str",
+        "String",
+        "bool",
+        "char",
+        "Option",
+        "Some",
+        "None",
+        "Result",
+        "Ok",
+        "Err",
+        "Vec",
+        "Box",
+        "Rc",
+        "Arc",
+        "self",
+        "Self",
+        "true",
+        "false",
+        "println",
+        "print",
+        "format",
+        "panic",
+    },
 }
 
 
@@ -345,8 +516,13 @@ def _prune_unresolved(
         host = None
     if host is None:
         return _should_prune_unresolved(
-            ref_text, rel_type, file_imports, language, filepath,
-            prune_enabled, imported_names,
+            ref_text,
+            rel_type,
+            file_imports,
+            language,
+            filepath,
+            prune_enabled,
+            imported_names,
         )
     # Pack sets are process-stable: cache per language (the delegate runs
     # ~100K+ times per build — C4 forbids per-call set merges).
@@ -393,7 +569,15 @@ def _stamp_fallback_language(entities: list, language_name: str | None) -> None:
             meta.setdefault("language", language_name)
 
 
-def _should_prune_unresolved(ref_text: str, rel_type: RelationshipType, file_imports: list, language: str, filepath: str, prune_enabled: bool = True, imported_names: "set[str] | None" = None) -> bool:
+def _should_prune_unresolved(
+    ref_text: str,
+    rel_type: RelationshipType,
+    file_imports: list,
+    language: str,
+    filepath: str,
+    prune_enabled: bool = True,
+    imported_names: "set[str] | None" = None,
+) -> bool:
     """Check if an unresolved reference should be pruned.
 
     Args:
@@ -423,7 +607,22 @@ def _should_prune_unresolved(ref_text: str, rel_type: RelationshipType, file_imp
         return True
 
     # 2. Prune common noise stubs
-    if name in {"self", "cls", "this", "err", "error", "nil", "null", "undefined", "true", "false", "args", "kwargs", "ctx", "context"}:
+    if name in {
+        "self",
+        "cls",
+        "this",
+        "err",
+        "error",
+        "nil",
+        "null",
+        "undefined",
+        "true",
+        "false",
+        "args",
+        "kwargs",
+        "ctx",
+        "context",
+    }:
         return True
 
     # 3. If it has dot, slash, or colon, it's likely a qualified name or path -> keep
@@ -441,12 +640,16 @@ def _should_prune_unresolved(ref_text: str, rel_type: RelationshipType, file_imp
                 return False
 
     # 5. If it's a CALLS or IMPORTS or INHERITS or IMPLEMENTS, keep (could be cross-file function/class)
-    if rel_type in (RelationshipType.CALLS, RelationshipType.IMPORTS, RelationshipType.INHERITS, RelationshipType.IMPLEMENTS):
+    if rel_type in (
+        RelationshipType.CALLS,
+        RelationshipType.IMPORTS,
+        RelationshipType.INHERITS,
+        RelationshipType.IMPLEMENTS,
+    ):
         return False
 
     # 6. Otherwise, if it's USES or REFERENCES or READS/WRITES, and not imported, and has no dots -> prune!
     return True
-
 
 
 # ---------------------------------------------------------------------------
@@ -534,35 +737,35 @@ def _stub_ref_key(ref_text: str) -> str:
 # call like ``svc.get_entity()`` — keyed by node type to the object-side
 # field names used across tree-sitter grammars.
 _RECEIVER_PARENT_FIELDS: dict[str, tuple[str, ...]] = {
-    "attribute": ("object",),                    # Python, Ruby
-    "member_expression": ("object",),            # JS/TS
-    "selector_expression": ("operand",),         # Go
-    "field_expression": ("value",),              # Rust, C++
-    "method_invocation": ("object",),            # Java
+    "attribute": ("object",),  # Python, Ruby
+    "member_expression": ("object",),  # JS/TS
+    "selector_expression": ("operand",),  # Go
+    "field_expression": ("value",),  # Rust, C++
+    "method_invocation": ("object",),  # Java
     "member_access_expression": ("expression", "object"),  # C#
-    "navigation_expression": ("expression",),    # Kotlin/Swift-ish
-    "field_access": ("object", "value"),         # fallback shapes
-    "call_expression": ("object", "value"),      # safety net
+    "navigation_expression": ("expression",),  # Kotlin/Swift-ish
+    "field_access": ("object", "value"),  # fallback shapes
+    "call_expression": ("object", "value"),  # safety net
 }
 
 # Ancestor node types where a call expression is bound to a name on the
 # left-hand side (``var = f()``, ``param: T = Depends(f)``, ``let x = f()``).
 _BINDING_ANCESTOR_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     # node_type: (name-ish fields, value-ish fields)
-    "assignment": (("left",), ("right",)),                    # Python, Go, JS
+    "assignment": (("left",), ("right",)),  # Python, Go, JS
     "augmented_assignment": (("left",), ("right",)),
-    "typed_default_parameter": (("name",), ("value",)),       # Python
+    "typed_default_parameter": (("name",), ("value",)),  # Python
     "typed_parameter": (("name",), ("value",)),
     "default_parameter": (("name", "pattern"), ("value",)),
     "required_parameter": (("pattern", "name"), ("value",)),  # TS
     "optional_parameter": (("pattern", "name"), ("value",)),  # TS
-    "variable_declarator": (("name",), ("value",)),           # JS/TS/Java
-    "short_var_declaration": (("left",), ("right",)),         # Go
-    "let_declaration": (("pattern",), ("value",)),            # Rust
+    "variable_declarator": (("name",), ("value",)),  # JS/TS/Java
+    "short_var_declaration": (("left",), ("right",)),  # Go
+    "let_declaration": (("pattern",), ("value",)),  # Rust
     "let_mut_declaration": (("pattern",), ("value",)),
     "field_declaration": (("declarator", "name"), ("value",)),
-    "public_field_definition": (("name",), ("value",)),       # TS class fields
-    "pair": (("key",), ("value",)),                           # object literals
+    "public_field_definition": (("name",), ("value",)),  # TS class fields
+    "pair": (("key",), ("value",)),  # object literals
 }
 
 _IDENT_RE = re.compile(r"[A-Za-z_]\w*\Z")
@@ -570,13 +773,15 @@ _IDENT_RE = re.compile(r"[A-Za-z_]\w*\Z")
 # Call-like node types across grammars — ``call`` is Python's shape; most
 # other tree-sitter grammars spell it differently, so binding walks and
 # inner-call scans must recognize the whole set.
-_CALL_NODE_TYPES = frozenset({
-    "call",                      # Python
-    "call_expression",           # JS/TS, Go, Rust, C/C++
-    "method_invocation",         # Java
-    "function_call_expression",  # PHP
-    "method_call_expression",    # PHP
-})
+_CALL_NODE_TYPES = frozenset(
+    {
+        "call",  # Python
+        "call_expression",  # JS/TS, Go, Rust, C/C++
+        "method_invocation",  # Java
+        "function_call_expression",  # PHP
+        "method_call_expression",  # PHP
+    }
+)
 
 # Known DI-wrapper callee names whose single argument is the *meaningful*
 # callee — ``Depends(f)``, ``Provide(f)``, ``inject(f)``. ``assigned_inner``
@@ -584,13 +789,15 @@ _CALL_NODE_TYPES = frozenset({
 # ``list(User)`` or ``sorted(users)`` must not record it, or the inner name
 # gets treated as a type producer downstream (``x = list(User)`` would type
 # ``x`` as ``User`` and fabricate ``x.foo()`` edges).
-_DI_WRAPPER_NAMES: frozenset[str] = frozenset({
-    "Depends",
-    "Provide",
-    "provide",
-    "Inject",
-    "inject",
-})
+_DI_WRAPPER_NAMES: frozenset[str] = frozenset(
+    {
+        "Depends",
+        "Provide",
+        "provide",
+        "Inject",
+        "inject",
+    }
+)
 
 
 def _receiver_object_text(node: Node, source: bytes) -> str | None:
@@ -617,7 +824,11 @@ def _receiver_object_text(node: Node, source: bytes) -> str | None:
     txt = _node_text(obj, source)
     # Only simple receiver expressions qualify (identifier / dotted chain);
     # complex receivers like ``get_svc().m()`` carry no usable var name.
-    if txt and len(txt) <= 128 and re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", txt):
+    if (
+        txt
+        and len(txt) <= 128
+        and re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", txt)
+    ):
         return txt
     return None
 
@@ -644,8 +855,13 @@ def _assigned_binding(node: Node, source: bytes) -> tuple[str | None, str | None
             return None, None
         # Stop at statement/block boundaries — capture isn't inside a call.
         if cur.parent.type in (
-            "block", "program", "module", "function_definition",
-            "class_definition", "source_file", "declaration_list",
+            "block",
+            "program",
+            "module",
+            "function_definition",
+            "class_definition",
+            "source_file",
+            "declaration_list",
         ):
             return None, None
         cur = cur.parent
@@ -692,14 +908,20 @@ def _assigned_binding(node: Node, source: bytes) -> tuple[str | None, str | None
     args = cur.child_by_field_name("arguments")
     if args is not None:
         inner_calls = [c for c in args.children if c.type in _CALL_NODE_TYPES]
-        non_punct = [c for c in args.children if c.type not in ("(", ")", ",", "comment")]
+        non_punct = [
+            c for c in args.children if c.type not in ("(", ")", ",", "comment")
+        ]
         if len(inner_calls) == 1 and len(non_punct) == 1:
             fn = inner_calls[0].child_by_field_name("function")
             if fn is not None:
                 inner_txt = _node_text(fn, source)
                 if re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", inner_txt or ""):
                     inner_callee = inner_txt
-        elif len(non_punct) == 1 and non_punct[0].type in ("identifier", "attribute", "member_expression"):
+        elif len(non_punct) == 1 and non_punct[0].type in (
+            "identifier",
+            "attribute",
+            "member_expression",
+        ):
             inner_txt = _node_text(non_punct[0], source)
             if re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", inner_txt or ""):
                 inner_callee = inner_txt
@@ -716,9 +938,7 @@ def _comment_node_at(root_node: Node, byte_offset: int) -> "Node | None":
     ancestors — a marker inside a string literal bottoms out in
     ``string``/``string_content`` nodes instead and returns None.
     """
-    node: Node | None = root_node.descendant_for_byte_range(
-        byte_offset, byte_offset
-    )
+    node: Node | None = root_node.descendant_for_byte_range(byte_offset, byte_offset)
     while node is not None:
         if "comment" in node.type:
             return node
@@ -959,7 +1179,7 @@ class ASTExtractor(abc.ABC):
                 self.logger.debug(
                     "query_compilation_failed",
                     error=str(exc),
-                    language=getattr(self, '_language_name', 'unknown'),
+                    language=getattr(self, "_language_name", "unknown"),
                 )
                 # Set the flag so future calls skip the lock entirely.
                 self._compile_failed = True
@@ -1054,8 +1274,9 @@ class ASTExtractor(abc.ABC):
                 filepath=filepath,
                 error=str(exc),
             )
-            
+
             from batho.modules.extraction import FallbackParser
+
             fallback_parser = FallbackParser()
             fallback_result = fallback_parser.parse_file(Path(filepath), content)
             _stamp_fallback_language(fallback_result.entities, self._language_name)
@@ -1091,12 +1312,29 @@ class ASTExtractor(abc.ABC):
             cursor = QueryCursor(query)
             raw_captures: dict[str, list[Node]] = cursor.captures(tree.root_node)
 
+            # Determinism (EXTR-DET): tree-sitter's captures() yields nodes
+            # within each capture key in match-execution order, which is not
+            # stable across processes in practice. Every downstream consumer
+            # (definition assembly, reference resolution, stub creation) emits
+            # entities in iteration order, so the node lists are canonicalized
+            # to document order here — same input must produce byte-identical
+            # output regardless of allocator or match-scheduling state.
+            for cap_key, cap_nodes in raw_captures.items():
+                if len(cap_nodes) > 1:
+                    cap_nodes.sort(
+                        key=lambda n: (n.start_byte, n.end_byte, n.type)
+                    )
+
             if skip_comments:
                 raw_captures = self._filter_comment_captures(raw_captures)
 
             entities, relationships = self._process_captures(
-                raw_captures, content, filepath, index_id=index_id,
-                package=package, root_node=tree.root_node,
+                raw_captures,
+                content,
+                filepath,
+                index_id=index_id,
+                package=package,
+                root_node=tree.root_node,
             )
             entities = self._enrich_bidirectional_attributes(entities, content)
         except Exception as exc:
@@ -1106,6 +1344,7 @@ class ASTExtractor(abc.ABC):
                 error=str(exc),
             )
             from batho.modules.extraction import FallbackParser
+
             fallback_parser = FallbackParser()
             fallback_result = fallback_parser.parse_file(Path(filepath), content)
             _stamp_fallback_language(fallback_result.entities, self._language_name)
@@ -1189,11 +1428,21 @@ class ASTExtractor(abc.ABC):
                 definition_nodes.setdefault(cap_name, []).extend(nodes)
 
         entities, def_name_bytes = self._build_entities(
-            definition_nodes, auxiliary_nodes, source, filepath, index_id=index_id, package=package
+            definition_nodes,
+            auxiliary_nodes,
+            source,
+            filepath,
+            index_id=index_id,
+            package=package,
         )
         unresolved_entities, relationships = self._build_relationships(
-            captures, entities, source, filepath, def_name_bytes,
-            package=package, root_node=root_node,
+            captures,
+            entities,
+            source,
+            filepath,
+            def_name_bytes,
+            package=package,
+            root_node=root_node,
         )
         entities.extend(unresolved_entities)
         return entities, relationships
@@ -1201,9 +1450,17 @@ class ASTExtractor(abc.ABC):
     def _find_import_parent(self, node: Node) -> Node:
         curr = node.parent
         while curr:
-            if "import" in curr.type or "include" in curr.type or curr.type in (
-                "use_declaration", "namespace_use_clause", "import_spec",
-                "preproc_include", "preproc_include_expression"
+            if (
+                "import" in curr.type
+                or "include" in curr.type
+                or curr.type
+                in (
+                    "use_declaration",
+                    "namespace_use_clause",
+                    "import_spec",
+                    "preproc_include",
+                    "preproc_include_expression",
+                )
             ):
                 return curr
             if curr.parent is None:
@@ -1239,7 +1496,9 @@ class ASTExtractor(abc.ABC):
             nonlocal _source_lines
             if _source_lines is None:
                 try:
-                    _source_lines = source.decode("utf-8", errors="replace").splitlines()
+                    _source_lines = source.decode(
+                        "utf-8", errors="replace"
+                    ).splitlines()
                 except Exception:
                     _source_lines = []
             return _source_lines
@@ -1251,7 +1510,9 @@ class ASTExtractor(abc.ABC):
         # 1. Collect flat list of all captured definitions with their node bounds
         # T02: Filter opt-in entity types based on config flags
         extract_parameters = self._parsing_config.get("extract_parameters", False)
-        extract_type_parameters = self._parsing_config.get("extract_type_parameters", False)
+        extract_type_parameters = self._parsing_config.get(
+            "extract_type_parameters", False
+        )
 
         # T02/T03: Track name-node byte offsets for higher-priority captures to
         # deduplicate with method captures. Python __init__ is captured as both
@@ -1309,7 +1570,9 @@ class ASTExtractor(abc.ABC):
                     continue
                 seen_def_captures.add((base_key, name_node.start_byte))
                 _def_name_bytes.add(name_node.start_byte)
-                decl_node = name_node.parent if name_node.parent is not None else name_node
+                decl_node = (
+                    name_node.parent if name_node.parent is not None else name_node
+                )
                 # T-fix (5c2e9b74): Kotlin classes, interfaces, and enum classes
                 # all parse as class_declaration; the leading anonymous token
                 # distinguishes them. Reclassify `interface X` to INTERFACE so
@@ -1327,15 +1590,17 @@ class ASTExtractor(abc.ABC):
                         if child.type == "interface":
                             captured_type = EntityType.INTERFACE
                         break
-                flat_definitions.append((
-                    decl_node.start_byte,
-                    -decl_node.end_byte,
-                    base_key,
-                    captured_type,
-                    name,
-                    name_node,
-                    decl_node
-                ))
+                flat_definitions.append(
+                    (
+                        decl_node.start_byte,
+                        -decl_node.end_byte,
+                        base_key,
+                        captured_type,
+                        name,
+                        name_node,
+                        decl_node,
+                    )
+                )
 
         # 2. Sort definitions by start_byte ascending, end_byte descending to process outer scopes first
         flat_definitions.sort(key=lambda x: (x[0], x[1]))
@@ -1355,8 +1620,18 @@ class ASTExtractor(abc.ABC):
         # 3. Process definitions using a monotonic stack to resolve nested scoping (FQN dot-notation)
         root_descriptors = _file_to_descriptors(filepath)
 
-        scope_stack: list[tuple[int, str, list[tuple[str, DescriptorSuffix]]]] = []  # Stack of (end_byte, parent_fqn, parent_descriptors)
-        for start_byte, neg_end_byte, base_key, entity_type, raw_name, name_node, decl_node in flat_definitions:
+        scope_stack: list[tuple[int, str, list[tuple[str, DescriptorSuffix]]]] = (
+            []
+        )  # Stack of (end_byte, parent_fqn, parent_descriptors)
+        for (
+            start_byte,
+            neg_end_byte,
+            base_key,
+            entity_type,
+            raw_name,
+            name_node,
+            decl_node,
+        ) in flat_definitions:
             end_byte = -neg_end_byte
 
             # Pop scopes that do not enclose the current definition node
@@ -1374,9 +1649,17 @@ class ASTExtractor(abc.ABC):
                 fqn_name = raw_name
 
             # Map entity_type to DescriptorSuffix
-            if entity_type in (EntityType.CLASS, EntityType.STRUCT, EntityType.INTERFACE):
+            if entity_type in (
+                EntityType.CLASS,
+                EntityType.STRUCT,
+                EntityType.INTERFACE,
+            ):
                 current_suffix = DescriptorSuffix.TYPE
-            elif entity_type in (EntityType.FUNCTION, EntityType.METHOD, EntityType.CONSTRUCTOR):
+            elif entity_type in (
+                EntityType.FUNCTION,
+                EntityType.METHOD,
+                EntityType.CONSTRUCTOR,
+            ):
                 current_suffix = DescriptorSuffix.METHOD
             elif entity_type in (EntityType.MODULE, EntityType.NAMESPACE):
                 current_suffix = DescriptorSuffix.NAMESPACE
@@ -1406,15 +1689,25 @@ class ASTExtractor(abc.ABC):
             # which keeps same-named closures in one file from colliding on
             # one entity id.
             if entity_type in (
-                EntityType.CLASS, EntityType.MODULE, EntityType.NAMESPACE,
-                EntityType.STRUCT, EntityType.ENUM, EntityType.INTERFACE,
-                EntityType.TRAIT, EntityType.FUNCTION, EntityType.METHOD,
+                EntityType.CLASS,
+                EntityType.MODULE,
+                EntityType.NAMESPACE,
+                EntityType.STRUCT,
+                EntityType.ENUM,
+                EntityType.INTERFACE,
+                EntityType.TRAIT,
+                EntityType.FUNCTION,
+                EntityType.METHOD,
                 EntityType.CONSTRUCTOR,
             ):
                 scope_stack.append((end_byte, fqn_name, descriptors))
 
             metadata = self._collect_metadata_with_source(
-                base_key, decl_node, nearest_index, source, source_lines=_get_source_lines()
+                base_key,
+                decl_node,
+                nearest_index,
+                source,
+                source_lines=_get_source_lines(),
             )
             signature = self._build_signature(
                 raw_name, base_key, decl_node, nearest_index, source
@@ -1425,7 +1718,7 @@ class ASTExtractor(abc.ABC):
             if entity_type == EntityType.PROPERTY:
                 # T17: access_type via the plugin hook when a host is active
                 # (byte-identical to the inline fallback below — parity in
-                # tests/sdk/test_hooks.py, incl. real tree-sitter trees).
+                # test-and-benchmark-suite/tests/unit/sdk/test_sdk_hooks.py, incl. real tree-sitter trees).
                 try:
                     from batho_plugin.runtime import get_active_plugin_host
 
@@ -1475,7 +1768,10 @@ class ASTExtractor(abc.ABC):
                                 metadata["access_type"] = "write"
                     if "access_type" not in metadata:
                         # C# fix (c3f5a7b9): inspect accessor_list for a "set" accessor.
-                        if self._language_name == "csharp" and decl_node.parent is not None:
+                        if (
+                            self._language_name == "csharp"
+                            and decl_node.parent is not None
+                        ):
                             for child in decl_node.parent.children:
                                 if child.type == "accessor_list":
                                     for acc in child.children:
@@ -1488,7 +1784,10 @@ class ASTExtractor(abc.ABC):
                     if "access_type" not in metadata:
                         # T03 (Kotlin): property_declaration's binding_pattern_kind
                         # holds the val/var keyword — var is mutable (write).
-                        if self._language_name == "kotlin" and decl_node.parent is not None:
+                        if (
+                            self._language_name == "kotlin"
+                            and decl_node.parent is not None
+                        ):
                             for child in decl_node.parent.children:
                                 if child.type == "binding_pattern_kind":
                                     if _node_text(child, source).strip() == "var":
@@ -1506,8 +1805,7 @@ class ASTExtractor(abc.ABC):
                 raw_snippet_value = metadata.get("invocation_snippet")
                 raw_snippet = (
                     str(raw_snippet_value)
-                    if isinstance(raw_snippet_value, str)
-                    and raw_snippet_value.strip()
+                    if isinstance(raw_snippet_value, str) and raw_snippet_value.strip()
                     else raw_name
                 )
                 if (
@@ -1517,7 +1815,7 @@ class ASTExtractor(abc.ABC):
                     metadata["invocation_snippet"] = raw_snippet
 
             # Decode with strict UTF-8, storing raw_bytes on error
-            raw_bytes_slice = source[decl_node.start_byte:decl_node.end_byte]
+            raw_bytes_slice = source[decl_node.start_byte : decl_node.end_byte]
             decoded_content, stored_raw_bytes = self._safe_decode(
                 raw_bytes_slice, filepath, context=f"entity {normalized_name}"
             )
@@ -1548,7 +1846,7 @@ class ASTExtractor(abc.ABC):
             # Extract docstring as a first-class COMMENT_BLOCK entity
             doc_node = nearest_index.nearest(base_key, "docstring", decl_node)
             if doc_node is not None:
-                doc_bytes_slice = source[doc_node.start_byte:doc_node.end_byte]
+                doc_bytes_slice = source[doc_node.start_byte : doc_node.end_byte]
                 decoded_doc, stored_doc_bytes = self._safe_decode(
                     doc_bytes_slice, filepath, context=f"docstring of {normalized_name}"
                 )
@@ -1646,14 +1944,22 @@ class ASTExtractor(abc.ABC):
 
         # Cache config lookup once per file to avoid O(n) config calls in hot loop (OPT-2C)
         from batho.core.config import get_config_cached
+
         try:
             cfg = get_config_cached()
-            prune_enabled = cfg.get("bsg", {}).get("symbol_resolution", {}).get("prune_unresolved", True)
+            prune_enabled = (
+                cfg.get("bsg", {})
+                .get("symbol_resolution", {})
+                .get("prune_unresolved", True)
+            )
         except Exception:
             prune_enabled = True
 
         def _make_contextual_stub(
-            ref_text: str, line: int, rel_type: RelationshipType, caller_scope: str,
+            ref_text: str,
+            line: int,
+            rel_type: RelationshipType,
+            caller_scope: str,
             receiver_aliases: dict | None = None,
             import_variants: tuple[str, ...] = (),
         ) -> Entity:
@@ -1669,7 +1975,9 @@ class ASTExtractor(abc.ABC):
             # Storing only the first segment (`self`) types the call by the
             # enclosing class and fabricates `Enclosing.execute`-style edges —
             # the deep-receiver guard needs the real chain (`self.db`).
-            receiver_var = ".".join(ref_text.split(".")[:-1]) if "." in ref_text else None
+            receiver_var = (
+                ".".join(ref_text.split(".")[:-1]) if "." in ref_text else None
+            )
             meta: dict[str, Any] = {
                 "reference_type": rel_type.name.lower(),
                 "resolution_reason": "contextual_stub",
@@ -1714,7 +2022,9 @@ class ASTExtractor(abc.ABC):
             roles: SymbolRole | int | None = None,
             confidence: float = 1.0,
         ) -> None:
-            ref_start_key = reference_start_byte if reference_start_byte is not None else -1
+            ref_start_key = (
+                reference_start_byte if reference_start_byte is not None else -1
+            )
             ref_end_key = reference_end_byte if reference_end_byte is not None else -1
             key = (src_id, tgt_id, str(rel_type), ref_start_key, ref_end_key, line)
             if key not in emitted:
@@ -1836,7 +2146,9 @@ class ASTExtractor(abc.ABC):
                     name_node = node.child_by_field_name("name")
                     alias_node = node.child_by_field_name("alias")
                     if name_node is not None and alias_node is not None:
-                        original = _normalize_import_target(_node_text(name_node, source))
+                        original = _normalize_import_target(
+                            _node_text(name_node, source)
+                        )
                         alias = _node_text(alias_node, source).strip()
                         if original and alias:
                             alias_specs.append((original, alias, not is_module_capture))
@@ -1844,7 +2156,9 @@ class ASTExtractor(abc.ABC):
                 module_path = _normalize_import_target(_node_text(parent, source))
             else:
                 module_path = _normalize_import_target(modules[0])
-            is_from_import = len(symbols_list) > 0 or "from" in _node_text(parent, source).lower()
+            is_from_import = (
+                len(symbols_list) > 0 or "from" in _node_text(parent, source).lower()
+            )
             file_imports.append((module_path, symbols_list, is_from_import))
             if alias_specs:
                 # Tree-sitter exposes each Python `x as y` clause separately.
@@ -1866,7 +2180,9 @@ class ASTExtractor(abc.ABC):
                     if is_from_import and symbols_list:
                         # `from pathlib import Path as p` — symbol alias: p IS the
                         # imported symbol's dotted path (pathlib.Path).
-                        target = f"{module_path}.{_normalize_import_target(symbols_list[0])}"
+                        target = (
+                            f"{module_path}.{_normalize_import_target(symbols_list[0])}"
+                        )
                     else:
                         # `import pyarrow as pa` — module alias: pa IS pyarrow.
                         target = module_path
@@ -1908,10 +2224,14 @@ class ASTExtractor(abc.ABC):
         # T10 fix (e66a376d): same-named callables are stored as a list and
         # disambiguated by caller scope at lookup time — first-wins could
         # resolve an indirect call to the wrong class's method.
-        _CALLABLE_TYPES = frozenset({
-            EntityType.FUNCTION, EntityType.METHOD,
-            EntityType.CONSTRUCTOR, EntityType.PROPERTY,
-        })
+        _CALLABLE_TYPES = frozenset(
+            {
+                EntityType.FUNCTION,
+                EntityType.METHOD,
+                EntityType.CONSTRUCTOR,
+                EntityType.PROPERTY,
+            }
+        )
         by_raw_name: dict[str, list[Entity]] = {}
         for e in entities:
             if e.type in _CALLABLE_TYPES:
@@ -1924,7 +2244,7 @@ class ASTExtractor(abc.ABC):
 
         def _find_enclosing(byte_offset: int) -> Entity | None:
             """Find the smallest entity enclosing the given byte offset using bisect.
-            
+
             Time complexity: O(log N) for bisect + O(k) for walking back,
             where k is small (usually 1-2) since nested scopes are limited.
             """
@@ -1932,7 +2252,7 @@ class ASTExtractor(abc.ABC):
             idx = bisect.bisect_right(sorted_starts, byte_offset) - 1
             if idx < 0:
                 return None
-            
+
             # Walk backwards to find the smallest enclosing entity
             best: Entity | None = None
             while idx >= 0:
@@ -1971,15 +2291,17 @@ class ASTExtractor(abc.ABC):
         #    parameter list, excluding type-annotation subtrees (so Python
         #    `def f(x: Handler)` and TS `function f(x: FnType)` do not leak
         #    annotation names into the shadow set).
-        _FUNCTION_NODE_TYPES = frozenset({
-            "function_definition",    # Python
-            "function_declaration",   # JS/TS/Kotlin/Go
-            "function_item",          # Rust
-            "method_definition",      # JS/TS
-            "method_declaration",     # Java/C#
-            "constructor_declaration",  # Java/C#
-            "arrow_function",         # JS/TS
-        })
+        _FUNCTION_NODE_TYPES = frozenset(
+            {
+                "function_definition",  # Python
+                "function_declaration",  # JS/TS/Kotlin/Go
+                "function_item",  # Rust
+                "method_definition",  # JS/TS
+                "method_declaration",  # Java/C#
+                "constructor_declaration",  # Java/C#
+                "arrow_function",  # JS/TS
+            }
+        )
         _TYPE_SUBTREE_TYPES = frozenset({"type", "type_annotation"})
 
         def _enclosing_function_params(node: Node) -> set[str]:
@@ -2041,10 +2363,15 @@ class ASTExtractor(abc.ABC):
         # These types and methods are disjoint AST nodes — the byte-range
         # CONTAINS logic above cannot detect the relationship.
         # ───────────────────────────────────────────────────────────────────
-        _CONTAINS_TYPE_ENTITIES = frozenset({
-            EntityType.STRUCT, EntityType.ENUM, EntityType.TRAIT,
-            EntityType.INTERFACE, EntityType.CLASS,
-        })
+        _CONTAINS_TYPE_ENTITIES = frozenset(
+            {
+                EntityType.STRUCT,
+                EntityType.ENUM,
+                EntityType.TRAIT,
+                EntityType.INTERFACE,
+                EntityType.CLASS,
+            }
+        )
         for cap_name, nodes in captures.items():
             if cap_name not in _CONTAINS_HINT_CAPTURES:
                 continue
@@ -2085,7 +2412,10 @@ class ASTExtractor(abc.ABC):
                                 method_ent.id,
                                 RelationshipType.CONTAINS,
                                 method_ent.start_line,
-                                extra_metadata={"synthesized": True, "capture": "ref.impl_type"},
+                                extra_metadata={
+                                    "synthesized": True,
+                                    "capture": "ref.impl_type",
+                                },
                                 definition_start_byte=method_ent.start_byte,
                                 definition_end_byte=method_ent.end_byte,
                             )
@@ -2102,7 +2432,10 @@ class ASTExtractor(abc.ABC):
                         method_ent.id,
                         RelationshipType.CONTAINS,
                         method_ent.start_line,
-                        extra_metadata={"synthesized": True, "capture": "ref.receiver_type"},
+                        extra_metadata={
+                            "synthesized": True,
+                            "capture": "ref.receiver_type",
+                        },
                         definition_start_byte=method_ent.start_byte,
                         definition_end_byte=method_ent.end_byte,
                     )
@@ -2163,14 +2496,21 @@ class ASTExtractor(abc.ABC):
                 elif cap_name.startswith("ref.re_export"):
                     rel_meta["re_export"] = True
                     export_stmt = node.parent
-                    if export_stmt is not None and export_stmt.type == "export_statement":
+                    if (
+                        export_stmt is not None
+                        and export_stmt.type == "export_statement"
+                    ):
                         child_types = [c.type for c in export_stmt.children]
                         if "*" in child_types:
                             rel_meta["re_export_all"] = True
                         if "type" in child_types:
                             rel_meta["re_export_type"] = True
                         clause = next(
-                            (c for c in export_stmt.children if c.type == "export_clause"),
+                            (
+                                c
+                                for c in export_stmt.children
+                                if c.type == "export_clause"
+                            ),
                             None,
                         )
                         if clause is not None:
@@ -2266,7 +2606,11 @@ class ASTExtractor(abc.ABC):
                                 ref_to_use = f"{mp}.{ref_text}"
                             else:
                                 for mp in non_from_modules:
-                                    if ref_text == mp or ref_text.startswith(mp + ".") or ref_text.startswith(mp + "/"):
+                                    if (
+                                        ref_text == mp
+                                        or ref_text.startswith(mp + ".")
+                                        or ref_text.startswith(mp + "/")
+                                    ):
                                         ref_to_use = ref_text
                                         break
 
@@ -2287,8 +2631,22 @@ class ASTExtractor(abc.ABC):
                             confidence=edge_confidence,
                         )
                     elif target_id is None:
-                        if not _prune_unresolved(ref_to_use, rel_type, file_imports, self._language_name, filepath, prune_enabled, imported_names):
-                            unres = _make_contextual_stub(ref_to_use, line_no, rel_type, caller_scope=source_id, receiver_aliases=file_aliases)
+                        if not _prune_unresolved(
+                            ref_to_use,
+                            rel_type,
+                            file_imports,
+                            self._language_name,
+                            filepath,
+                            prune_enabled,
+                            imported_names,
+                        ):
+                            unres = _make_contextual_stub(
+                                ref_to_use,
+                                line_no,
+                                rel_type,
+                                caller_scope=source_id,
+                                receiver_aliases=file_aliases,
+                            )
                             if unres.id not in unresolved_emitted:
                                 unresolved_emitted.add(unres.id)
                                 unresolved_entities.append(unres)
@@ -2311,11 +2669,12 @@ class ASTExtractor(abc.ABC):
                         )
                         source_id = module_id
                         if (
-                            (needs_entity or not entities)
-                            and module_id not in unresolved_emitted
-                        ):
+                            needs_entity or not entities
+                        ) and module_id not in unresolved_emitted:
                             unresolved_emitted.add(module_id)
-                            name_parts = module_path.split(".") if module_path else [module_id]
+                            name_parts = (
+                                module_path.split(".") if module_path else [module_id]
+                            )
                             unresolved_entities.append(
                                 Entity(
                                     type=EntityType.MODULE,
@@ -2339,7 +2698,9 @@ class ASTExtractor(abc.ABC):
                         continue
 
                     # T11/T12: Add import_path to metadata for dynamic imports and re-exports
-                    if cap_name.startswith("ref.dynamic_import") or cap_name.startswith("ref.re_export"):
+                    if cap_name.startswith("ref.dynamic_import") or cap_name.startswith(
+                        "ref.re_export"
+                    ):
                         rel_meta["import_path"] = _normalize_import_target(ref_text)
 
                     for target_ref, variant_targets in target_groups:
@@ -2358,7 +2719,9 @@ class ASTExtractor(abc.ABC):
                         target_ent = by_id.get(target_id) if target_id else None
                         target_meta = dict(rel_meta)
                         if variant_targets:
-                            target_meta["import_target_variants"] = list(variant_targets)
+                            target_meta["import_target_variants"] = list(
+                                variant_targets
+                            )
 
                         if target_id is not None and source_id != target_id:
                             _add(
@@ -2375,7 +2738,15 @@ class ASTExtractor(abc.ABC):
                                 confidence=1.0,
                             )
                         elif target_id is None:
-                            if not _prune_unresolved(target_ref, rel_type, file_imports, self._language_name, filepath, prune_enabled, imported_names):
+                            if not _prune_unresolved(
+                                target_ref,
+                                rel_type,
+                                file_imports,
+                                self._language_name,
+                                filepath,
+                                prune_enabled,
+                                imported_names,
+                            ):
                                 unres = _make_contextual_stub(
                                     target_ref,
                                     line_no,
@@ -2428,7 +2799,11 @@ class ASTExtractor(abc.ABC):
                             ref_to_use = f"{mp}.{ref_to_use}"
                         else:
                             for mp in non_from_modules:
-                                if ref_to_use == mp or ref_to_use.startswith(mp + ".") or ref_to_use.startswith(mp + "/"):
+                                if (
+                                    ref_to_use == mp
+                                    or ref_to_use.startswith(mp + ".")
+                                    or ref_to_use.startswith(mp + "/")
+                                ):
                                     break
 
                     target_ent = by_id.get(target_id) if target_id else None
@@ -2448,8 +2823,22 @@ class ASTExtractor(abc.ABC):
                             confidence=1.0,
                         )
                     else:
-                        if not _prune_unresolved(ref_to_use, rel_type, file_imports, self._language_name, filepath, prune_enabled, imported_names):
-                            unres = _make_contextual_stub(ref_to_use, line_no, rel_type, caller_scope=source_ent.id, receiver_aliases=file_aliases)
+                        if not _prune_unresolved(
+                            ref_to_use,
+                            rel_type,
+                            file_imports,
+                            self._language_name,
+                            filepath,
+                            prune_enabled,
+                            imported_names,
+                        ):
+                            unres = _make_contextual_stub(
+                                ref_to_use,
+                                line_no,
+                                rel_type,
+                                caller_scope=source_ent.id,
+                                receiver_aliases=file_aliases,
+                            )
                             if unres.id not in unresolved_emitted:
                                 unresolved_emitted.add(unres.id)
                                 unresolved_entities.append(unres)
@@ -2479,10 +2868,7 @@ class ASTExtractor(abc.ABC):
                 # parented to MODULE/FILE must still attribute, not point at
                 # the file container).
                 parent_ent = _ents_by_id.get(target_id)
-                if (
-                    parent_ent is None
-                    or parent_ent.type not in _RATIONALE_TARGET_TYPES
-                ):
+                if parent_ent is None or parent_ent.type not in _RATIONALE_TARGET_TYPES:
                     target_id = None
             if not target_id or target_id == ent.id:
                 target_id = self._rationale_target_id(
@@ -2513,9 +2899,7 @@ class ASTExtractor(abc.ABC):
                     # scan (no parse tree to verify the hit is a real comment)
                     # get 0.5 — the marker could sit inside a string.
                     confidence=(
-                        0.5
-                        if (ent.metadata or {}).get("line_scan_fallback")
-                        else 0.75
+                        0.5 if (ent.metadata or {}).get("line_scan_fallback") else 0.75
                     ),
                 )
 
@@ -2557,7 +2941,9 @@ class ASTExtractor(abc.ABC):
             if self._parsing_config.get("rationale_markers_case_sensitive", True)
             else re.IGNORECASE
         )
-        return re.compile(rb"(?:" + b"|".join(delims) + rb")\s*(" + marker_alt + rb")", flags)
+        return re.compile(
+            rb"(?:" + b"|".join(delims) + rb")\s*(" + marker_alt + rb")", flags
+        )
 
     def _extract_marker_comment_entities(
         self,
@@ -2666,7 +3052,7 @@ class ASTExtractor(abc.ABC):
                     end_line = lineno
                 # T16: classification via the plugin hook when a host is
                 # active (byte-identical to the inline fallback below —
-                # parity in tests/sdk/test_hooks.py).
+                # parity in test-and-benchmark-suite/tests/unit/sdk/test_sdk_hooks.py).
                 try:
                     from batho_plugin.runtime import get_active_plugin_host
 
@@ -2697,10 +3083,10 @@ class ASTExtractor(abc.ABC):
                 # the code prefix into the entity's identity.
                 if comment_node is not None:
                     comment_bytes = source[
-                        comment_node.start_byte:comment_node.end_byte
+                        comment_node.start_byte : comment_node.end_byte
                     ]
                 else:
-                    comment_bytes = raw_line[m.start():]
+                    comment_bytes = raw_line[m.start() :]
                 entities.append(
                     Entity(
                         type=EntityType.COMMENT_BLOCK,
@@ -2714,7 +3100,9 @@ class ASTExtractor(abc.ABC):
                         enclosing_end_byte=end_byte,
                         signature=None,
                         metadata=metadata,
-                        raw_content=comment_bytes.decode("utf-8", errors="replace").strip(),
+                        raw_content=comment_bytes.decode(
+                            "utf-8", errors="replace"
+                        ).strip(),
                         content_hash=compute_bytes_hash(comment_bytes),
                         is_documentation=True,
                         # One marker entity per line (first verified hit), so
@@ -2808,14 +3196,21 @@ class ASTExtractor(abc.ABC):
     def _determine_symbol_role(self, cap_name: str, node: Node) -> SymbolRole:
         """Process tree-sitter capture and return symbol role."""
         from batho.core.schemas import SymbolRole
+
         if cap_name.startswith("ref.write"):
             return SymbolRole.WriteAccess
         elif cap_name.startswith("ref.read"):
             # If it's a read capture, but the node is also in a write position of a standard assignment,
             # skip ReadAccess.
-            if node.parent and node.parent.type in ("assignment", "assignment_expression"):
+            if node.parent and node.parent.type in (
+                "assignment",
+                "assignment_expression",
+            ):
                 left_node = node.parent.child_by_field_name("left")
-                if left_node == node or (left_node and left_node.start_byte <= node.start_byte < left_node.end_byte):
+                if left_node == node or (
+                    left_node
+                    and left_node.start_byte <= node.start_byte < left_node.end_byte
+                ):
                     return SymbolRole(0)
             return SymbolRole.ReadAccess
         elif cap_name.startswith("ref.call"):
@@ -3165,7 +3560,7 @@ class ASTExtractor(abc.ABC):
             _add_gap(0, merged_intervals[0][0])
             # Inter-interval gaps
             for i in range(len(merged_intervals) - 1):
-                _add_gap(merged_intervals[i][1], merged_intervals[i+1][0])
+                _add_gap(merged_intervals[i][1], merged_intervals[i + 1][0])
             # Trailing gap
             _add_gap(merged_intervals[-1][1], file_size)
 
@@ -3214,7 +3609,7 @@ class ASTExtractor(abc.ABC):
         # Sort by end_byte to find the nearest previous entity ending before each entity starts.
         leading_ws_bytes: list[bytes] = [b""] * len(entities)
         sorted_by_end = sorted(semantic_indices, key=lambda idx: entities[idx].end_byte)
-        
+
         for idx in semantic_indices:
             e = entities[idx]
             # Find the entity with the highest end_byte that is <= e.start_byte
@@ -3231,11 +3626,11 @@ class ASTExtractor(abc.ABC):
             # lo is now the insertion point; the entity before it is the last one ending <= e.start_byte
             if lo > 0:
                 limit_left = entities[sorted_by_end[lo - 1]].end_byte
-            
+
             i = e.start_byte - 1
             while i >= limit_left and content[i] in ws_set:
                 i -= 1
-            leading_bytes = content[i + 1:e.start_byte]
+            leading_bytes = content[i + 1 : e.start_byte]
             leading_ws_bytes[idx] = leading_bytes
             leading_list[idx] = leading_bytes.decode("utf-8", errors="replace")
 
@@ -3243,14 +3638,16 @@ class ASTExtractor(abc.ABC):
         # For each entity, find the entity with the smallest start_byte that is >= e.end_byte,
         # then use its leading whitespace start as the limit.
         limit_right_arr: list[int] = [content_len] * len(entities)
-        sorted_by_start = sorted(semantic_indices, key=lambda idx: entities[idx].start_byte)
-        
+        sorted_by_start = sorted(
+            semantic_indices, key=lambda idx: entities[idx].start_byte
+        )
+
         # Precompute leading whitespace start positions
         leading_ws_start: dict[int, int] = {
             idx: entities[idx].start_byte - len(leading_ws_bytes[idx])
             for idx in semantic_indices
         }
-        
+
         for idx in semantic_indices:
             e = entities[idx]
             # Find the leftmost entity starting at or after e.end_byte
@@ -3266,14 +3663,16 @@ class ASTExtractor(abc.ABC):
             if lo < len(sorted_by_start):
                 other_idx = sorted_by_start[lo]
                 limit_right_arr[idx] = leading_ws_start[other_idx]
-        
+
         for idx in semantic_indices:
             e = entities[idx]
             j = e.end_byte
             limit_right = limit_right_arr[idx]
             while j < limit_right and content[j] in ws_set:
                 j += 1
-            trailing_list[idx] = content[e.end_byte:j].decode("utf-8", errors="replace")
+            trailing_list[idx] = content[e.end_byte : j].decode(
+                "utf-8", errors="replace"
+            )
 
         # ------------------------------------------------------------------
         # Step 2: Containment hierarchy via monotonic stack
@@ -3287,7 +3686,7 @@ class ASTExtractor(abc.ABC):
         )
 
         stack: list[int] = []  # indices into `entities`
-        parent_map: dict[str, str] = {}   # child entity.id -> parent entity.id
+        parent_map: dict[str, str] = {}  # child entity.id -> parent entity.id
         children_map: dict[str, list[str]] = {}  # parent entity.id -> [child ids]
 
         for idx in sorted_sem:
@@ -3449,12 +3848,18 @@ class MarkupConfigExtractor(ASTExtractor):
                         raw_bytes = stored_raw_bytes
 
                     # Only update if we computed new values
-                    if raw_content != entity.raw_content or content_hash != entity.content_hash or raw_bytes != entity.raw_bytes:
-                        entities[i] = entity.model_copy(update={
-                            "raw_content": raw_content,
-                            "content_hash": content_hash,
-                            "raw_bytes": raw_bytes,
-                        })
+                    if (
+                        raw_content != entity.raw_content
+                        or content_hash != entity.content_hash
+                        or raw_bytes != entity.raw_bytes
+                    ):
+                        entities[i] = entity.model_copy(
+                            update={
+                                "raw_content": raw_content,
+                                "content_hash": content_hash,
+                                "raw_bytes": raw_bytes,
+                            }
+                        )
 
             # Stamp entities with index_id in metadata using model_copy.
             if index_id:

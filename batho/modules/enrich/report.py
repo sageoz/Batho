@@ -22,8 +22,6 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path
 
-from batho.utils.logging import get_logger
-
 from batho.modules.enrich.community_review import (
     REVIEW_DIR,
     render_community_section,
@@ -33,6 +31,7 @@ from batho.modules.enrich.gap_report import (
     render_overview_md,
 )
 from batho.modules.enrich.scoring import render_fitness_section
+from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="enrich_report")
 
@@ -172,21 +171,23 @@ def _plugin_sections_md(plugin_report: dict) -> str:
 
         def _disp(pid: str) -> str:
             prefix = "batho_plugin.hooks."
-            return pid[len(prefix):] if pid.startswith(prefix) else pid
+            return pid[len(prefix) :] if pid.startswith(prefix) else pid
 
-        grouped = [(g, sorted(groups[g], key=lambda r: str(r.get("id") or "")))
-                   for g in order if groups.get(g)]
+        grouped = [
+            (g, sorted(groups[g], key=lambda r: str(r.get("id") or "")))
+            for g in order
+            if groups.get(g)
+        ]
         grouped += [
             (g, sorted(groups[g], key=lambda r: str(r.get("id") or "")))
-            for g in sorted(groups) if g not in order
+            for g in sorted(groups)
+            if g not in order
         ]
         for g, members in grouped:
             names = " · ".join(f"`{_disp(str(p.get('id') or ''))}`" for p in members)
             versions = sorted({str(p.get("version") or "?") for p in members})
             version = versions[0] if len(versions) == 1 else "/".join(versions)
-            lines.append(
-                f"| {g} ({len(members)}) | {names} | {version} |"
-            )
+            lines.append(f"| {g} ({len(members)}) | {names} | {version} |")
         lines.append("")
     hooks = (plugin_report.get("hook_telemetry") or {}).get("plugins") or {}
     if hooks:
@@ -243,13 +244,12 @@ def render_review_md(
         actionable.append(f"{len(profile['gaps'])} gaps")
     if score and score.get("rules"):
         verdict_counts = Counter(
-            r["verdict"] for r in score["rules"]
+            r["verdict"]
+            for r in score["rules"]
             if r["verdict"] in ("regenerate", "disable", "stale")
         )
         if verdict_counts:
-            detail = " · ".join(
-                f"{n} {v}" for v, n in sorted(verdict_counts.items())
-            )
+            detail = " · ".join(f"{n} {v}" for v, n in sorted(verdict_counts.items()))
             fragment = f"{detail} rules"
             if score.get("insufficient_history"):
                 fragment += " (insufficient history)"
@@ -326,9 +326,7 @@ def write_enrich_reports(
             overview_md = _OVERVIEW_STUB + _plugin_md
     else:
         overview_md = _OVERVIEW_STUB + _plugin_md
-    has_review_payload = any(
-        p is not None for p in (profile, score, community_review)
-    )
+    has_review_payload = any(p is not None for p in (profile, score, community_review))
     if has_review_payload:
         attempts: list[dict] = []
         try:
@@ -362,9 +360,7 @@ def write_enrich_reports(
         try:
             directory.mkdir(parents=True, exist_ok=True)
         except Exception as exc:
-            LOGGER.warning(
-                "enrich_report_write_failed", report=name, error=str(exc)
-            )
+            LOGGER.warning("enrich_report_write_failed", report=name, error=str(exc))
             continue
         p = directory / f"{name}.md"
         tmp = directory / f".{name}.md.tmp"
@@ -373,9 +369,7 @@ def write_enrich_reports(
             tmp.replace(p)
             written[name] = str(p)
         except Exception as exc:
-            LOGGER.warning(
-                "enrich_report_write_failed", report=name, error=str(exc)
-            )
+            LOGGER.warning("enrich_report_write_failed", report=name, error=str(exc))
     if "review" in written:
         for stale in (report_dir / "score.md", report_dir / "review.md"):
             try:

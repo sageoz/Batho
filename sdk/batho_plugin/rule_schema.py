@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-
 from batho_plugin.rule_actions import _CaptureReferenceError
 from batho_plugin.rule_compile import (
     _normalize_plugin_document,
@@ -24,9 +23,9 @@ from batho_plugin.rule_compile import (
 )
 from batho_plugin.rule_conflicts import _detect_rule_conflicts
 from batho_plugin.rule_models import (
+    _SCHEMA_VERSION,
     RuleDefinition,
     _RuleValidationError,
-    _SCHEMA_VERSION,
 )
 
 _PLUGIN_VALIDATORS: dict[str, Any] = {}
@@ -164,8 +163,7 @@ def _validate_plugin_document(
 ) -> None:
     if not isinstance(plugin_doc, dict):
         raise ValueError(
-            f"{source_name}: plugin document must be a mapping "
-            f"({_SCHEMA_VERSION})"
+            f"{source_name}: plugin document must be a mapping " f"({_SCHEMA_VERSION})"
         )
     declared = plugin_doc.get("schema_version")
     target_version = schema_version or (
@@ -205,11 +203,14 @@ def _load_plugin_document_raw(
     """Validate raw v2 plugin YAML first, then canonicalize it."""
     if not isinstance(raw_data, dict):
         raise ValueError(
-            f"{source_name}: plugin document must be a mapping "
-            f"({_SCHEMA_VERSION})"
+            f"{source_name}: plugin document must be a mapping " f"({_SCHEMA_VERSION})"
         )
     declared = raw_data.get("schema_version")
-    if isinstance(declared, str) and declared.strip() and declared.strip() != _SCHEMA_VERSION:
+    if (
+        isinstance(declared, str)
+        and declared.strip()
+        and declared.strip() != _SCHEMA_VERSION
+    ):
         raise ValueError(
             f"{source_name}: unsupported schema_version '{declared.strip()}'. "
             f"Expected '{_SCHEMA_VERSION}'."
@@ -218,7 +219,11 @@ def _load_plugin_document_raw(
         raw_data,
         source_name,
         source_text,
-        schema_version=(declared.strip() if isinstance(declared, str) and declared.strip() else _SCHEMA_VERSION),
+        schema_version=(
+            declared.strip()
+            if isinstance(declared, str) and declared.strip()
+            else _SCHEMA_VERSION
+        ),
     )
     return _normalize_plugin_document(raw_data, fallback_plugin_id, fallback_name)
 
@@ -258,7 +263,9 @@ def validate_plugin_content(
             raise ValueError("Plugin content must be YAML text or a mapping")
 
         plugin_stem = Path(source_name).stem or source_name
-        if isinstance(raw_data, dict) and isinstance(raw_data.get("schema_version"), str):
+        if isinstance(raw_data, dict) and isinstance(
+            raw_data.get("schema_version"), str
+        ):
             result["schema_version"] = raw_data.get("schema_version")
         plugin_doc = _load_plugin_document_raw(
             raw_data,

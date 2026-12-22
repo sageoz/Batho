@@ -15,10 +15,9 @@ from typing import TYPE_CHECKING
 
 from batho.core.config import get_config_cached
 from batho.core.schemas import EntityType, GraphConsistencyError
+from batho.modules.graph.builder.memory_graph import InMemoryGraph
 from batho.utils.file_io import read_file_bytes
 from batho.utils.logging import get_logger
-
-from batho.modules.graph.builder.memory_graph import InMemoryGraph
 
 if TYPE_CHECKING:
     from batho.modules.extraction.extractor import ASTExtractor
@@ -151,19 +150,25 @@ class IncrementalGraphUpdater:
         with graph._lock:
             # Use _by_file index for O(k) lookup instead of O(N) scan
             entities_to_remove = list(graph._by_file.get(file_path, set()))
- 
+
             # Collect all relationships to remove using _rels_by_endpoint index
             rel_ids_to_remove: set[str] = set()
             for eid in entities_to_remove:
                 for rel in graph._rels_by_endpoint.get(eid, []):
                     if rel.id in graph._rel_ids:
                         rel_ids_to_remove.add(rel.id)
- 
+
             # Build new relationships list (filtering out removed ones)
-            relationships_to_keep = [r for r in graph.relationships if r.id not in rel_ids_to_remove]
- 
+            relationships_to_keep = [
+                r for r in graph.relationships if r.id not in rel_ids_to_remove
+            ]
+
             # Snapshot for rollback in case of partial mutation failure (BUG-03)
-            original_entities = {eid: graph.entities[eid] for eid in entities_to_remove if eid in graph.entities}
+            original_entities = {
+                eid: graph.entities[eid]
+                for eid in entities_to_remove
+                if eid in graph.entities
+            }
             original_by_file = set(graph._by_file.get(file_path, set()))
             original_by_type = {
                 ent.type: set(graph._by_type.get(ent.type, set()))
@@ -171,10 +176,20 @@ class IncrementalGraphUpdater:
             }
             original_relationships = list(graph.relationships)
             original_rel_ids = set(graph._rel_ids)
-            original_rels_by_endpoint = {k: list(v) for k, v in graph._rels_by_endpoint.items()}
+            original_rels_by_endpoint = {
+                k: list(v) for k, v in graph._rels_by_endpoint.items()
+            }
             original_stale_relations_count = graph._stale_relations_count
-            original_adj_out = {k: list(v) for k, v in graph._adj_out.items()} if graph._adj_out is not None else None
-            original_adj_in = {k: list(v) for k, v in graph._adj_in.items()} if graph._adj_in is not None else None
+            original_adj_out = (
+                {k: list(v) for k, v in graph._adj_out.items()}
+                if graph._adj_out is not None
+                else None
+            )
+            original_adj_in = (
+                {k: list(v) for k, v in graph._adj_in.items()}
+                if graph._adj_in is not None
+                else None
+            )
 
             # Apply all changes atomically
             try:
@@ -186,29 +201,28 @@ class IncrementalGraphUpdater:
                         # Update secondary indexes
                         graph._by_file[entity.file].discard(eid)
                         graph._by_type[entity.type].discard(eid)
- 
+
                 # Update relationships and purge every secondary endpoint
                 # index entry (including counterparts outside the removed
                 # file) plus the adjacency caches.
                 graph.relationships = relationships_to_keep
                 graph._rel_ids = {r.id for r in relationships_to_keep}
                 removed_relationships = [
-                    r for r in original_relationships
-                    if r.id in rel_ids_to_remove
+                    r for r in original_relationships if r.id in rel_ids_to_remove
                 ]
                 graph._detach_relationship_ids(
                     rel_ids_to_remove, rels=removed_relationships
                 )
                 for eid in entities_to_remove:
                     graph._rels_by_endpoint.pop(eid, None)
- 
+
                 self.logger.debug(
                     "removed_entities_for_file",
                     file_path=file_path,
                     entity_count=len(entities_to_remove),
                     relationship_count=len(rel_ids_to_remove),
                 )
- 
+
             except Exception as e:
                 # Rollback mutations to ensure transactional atomicity
                 graph.entities.update(original_entities)
@@ -230,9 +244,13 @@ class IncrementalGraphUpdater:
                         entities_targeted=len(entities_to_remove),
                         relationships_targeted=len(rel_ids_to_remove),
                     )
-                    raise GraphConsistencyError(f"Failed to remove entities for {file_path}: {e}") from e
+                    raise GraphConsistencyError(
+                        f"Failed to remove entities for {file_path}: {e}"
+                    ) from e
                 else:
-                    self.logger.exception("Unexpected error in remove_entities_for_file")
+                    self.logger.exception(
+                        "Unexpected error in remove_entities_for_file"
+                    )
                     raise
 
     def add_entities_for_file(
@@ -261,8 +279,12 @@ class IncrementalGraphUpdater:
             file_path: Absolute path to the new file
             extractor: ASTExtractor instance for parsing the file
         """
-        from batho.modules.extraction.submodules.parser_factory.detector import default_detector
-        from batho.modules.extraction.submodules.parser_factory.registry import get_extractor as _registry_get_extractor
+        from batho.modules.extraction.submodules.parser_factory.detector import (
+            default_detector,
+        )
+        from batho.modules.extraction.submodules.parser_factory.registry import (
+            get_extractor as _registry_get_extractor,
+        )
 
         try:
             # Check if file exists and read content
@@ -271,7 +293,9 @@ class IncrementalGraphUpdater:
                 return
 
             content = read_file_bytes(
-                file_path, max_size_kb=get_config_cached()["indexer"]["max_file_size_kb"], detect_binary=True
+                file_path,
+                max_size_kb=get_config_cached()["indexer"]["max_file_size_kb"],
+                detect_binary=True,
             )
             if content is None:
                 self.logger.warning("file_read_failed", file_path=file_path)

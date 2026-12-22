@@ -69,9 +69,7 @@ class ReaderPool:
     def _artifact_key(self, artifact_dir: Path | str) -> str:
         return str(Path(artifact_dir).resolve())
 
-    def _get_or_create(
-        self, artifact_dir: Path | str, key: str
-    ) -> BathoBundleReader:
+    def _get_or_create(self, artifact_dir: Path | str, key: str) -> BathoBundleReader:
         with self._lock:
             reader = self._by_artifact_dir.get(key)
             if reader is None:
@@ -102,9 +100,7 @@ class ReaderPool:
             self._repo_to_dir[repo_name] = key
         return reader
 
-    def get_by_artifact_dir(
-        self, artifact_dir: Path | str
-    ) -> BathoBundleReader:
+    def get_by_artifact_dir(self, artifact_dir: Path | str) -> BathoBundleReader:
         """Get or create a reader for a concrete artifact directory."""
         key = self._artifact_key(artifact_dir)
         return self._get_or_create(artifact_dir, key)
@@ -142,9 +138,7 @@ class ReaderPool:
                 root_reader = self._root_readers.pop(resolved, None)
                 removed = removed or root_reader
                 try:
-                    keys_to_drop.add(
-                        self._artifact_key(resolve_bundle_dir(resolved))
-                    )
+                    keys_to_drop.add(self._artifact_key(resolve_bundle_dir(resolved)))
                 except Exception as exc:
                     LOGGER.warning(
                         "mcp_reader_invalidation_path_failed",
@@ -215,9 +209,7 @@ class McpAppContext:
     def resolve_target(self, repo: str | None) -> tuple[str, str]:
         return resolve_repo_target(repo, self.registry, self.default_root)
 
-    def resolve_repo(
-        self, repo: str | None
-    ) -> tuple[str, BathoBundleReader, str]:
+    def resolve_repo(self, repo: str | None) -> tuple[str, BathoBundleReader, str]:
         target, resolved_via = resolve_repo_target(
             repo, self.registry, self.default_root
         )
@@ -294,8 +286,9 @@ def _repo_ladder_error(registry: RepoRegistry | None) -> ValueError:
             state = "present" if RepoRegistry.has_artifact(entry) else "MISSING"
             lines.append(f"  - {entry.name} ({entry.path}) — artifact: {state}")
     lines.append(
-        'Fix: pass repo="<name>", call set_default_repo("<name>"), '
-        "or run `batho build` in a repo root and add_repo it."
+        'Fix: pass repo="<name>", set a default via '
+        "batho_repos(action='set_default'), or run `batho build` in a repo "
+        "root and register it via batho_repos(action='add')."
     )
     return ValueError("\n".join(lines))
 
@@ -330,7 +323,7 @@ def resolve_repo_target(
         return str(Path(default_root).resolve()), "root_fallback"
     raise ValueError(
         "No repo specified and no registry entries found. "
-        "Call list_repos to see registered repos or pass repo parameter."
+        "Call batho_repos(action='list') to see registered repos or pass repo parameter."
     )
 
 
@@ -408,9 +401,7 @@ def artifact_error_for_resolution(
     return None
 
 
-def artifact_preflight_error(
-    repo_name: str, entry: RepoEntry | None
-) -> Any | None:
+def artifact_preflight_error(repo_name: str, entry: RepoEntry | None) -> Any | None:
     """Shared merged-tool preflight: artifact and meta.json must exist."""
     if entry is not None:
         message = check_artifact_for_repo(entry)

@@ -13,6 +13,7 @@ from typing import Any
 from batho_plugin.rule_actions import _validate_capture_references
 from batho_plugin.rule_discovery import _normalize_edge_name
 from batho_plugin.rule_models import (
+    _SCHEMA_VERSION,
     ASTEdgeMatcher,
     MetadataCondition,
     RegexMatcher,
@@ -21,7 +22,6 @@ from batho_plugin.rule_models import (
     RuleMatch,
     WhenClause,
     _RuleValidationError,
-    _SCHEMA_VERSION,
     _validate_metadata_condition,
 )
 from batho_plugin.rule_regex import _is_safe_regex
@@ -189,7 +189,9 @@ def _normalize_matchers(raw_matchers: Any) -> dict[str, Any]:
 
     # Bidirectional matchers (v2 only)
     if raw_matchers.get("gap_entity_types") is not None:
-        result["gap_entity_types"] = _as_str_list(raw_matchers.get("gap_entity_types"), "gap_entity_types")
+        result["gap_entity_types"] = _as_str_list(
+            raw_matchers.get("gap_entity_types"), "gap_entity_types"
+        )
     if raw_matchers.get("has_raw_content") is not None:
         result["has_raw_content"] = raw_matchers.get("has_raw_content")
     if raw_matchers.get("has_coverage_gap") is not None:
@@ -279,9 +281,13 @@ def _normalize_actions(raw_actions: Any) -> dict[str, Any]:
     if raw_actions.get("verify_integrity") is not None:
         result["verify_integrity"] = bool(raw_actions.get("verify_integrity"))
     if raw_actions.get("add_reconstruction_metadata") is not None:
-        result["add_reconstruction_metadata"] = dict(raw_actions.get("add_reconstruction_metadata"))
+        result["add_reconstruction_metadata"] = dict(
+            raw_actions.get("add_reconstruction_metadata")
+        )
     if raw_actions.get("flag_for_reconstruction") is not None:
-        result["flag_for_reconstruction"] = bool(raw_actions.get("flag_for_reconstruction"))
+        result["flag_for_reconstruction"] = bool(
+            raw_actions.get("flag_for_reconstruction")
+        )
 
     # Preserve the `when` block only when declared so the normalised document
     # stays minimal for plugins that don't use action gates.
@@ -490,13 +496,16 @@ def _metadata_conditions_from_list(raw_list: Any) -> tuple[MetadataCondition, ..
 def _regex_matcher_from_dict(raw: dict[str, Any]) -> RegexMatcher:
     pattern = str(raw.get("pattern", ""))
     if not _is_safe_regex(pattern):
-        raise ValueError(f"Dangerous/complex regex pattern rejected to prevent ReDoS: {pattern!r}")
+        raise ValueError(
+            f"Dangerous/complex regex pattern rejected to prevent ReDoS: {pattern!r}"
+        )
     return RegexMatcher(
         pattern=pattern,
         target=str(raw.get("target", "name") or "name"),
         metadata_key=(
             str(raw.get("metadata_key")).strip()
-            if isinstance(raw.get("metadata_key"), str) and raw.get("metadata_key").strip()
+            if isinstance(raw.get("metadata_key"), str)
+            and raw.get("metadata_key").strip()
             else None
         ),
         case_insensitive=bool(raw.get("case_insensitive", True)),
@@ -621,8 +630,12 @@ def _rule_from_plugin_rule(
             # Bidirectional actions (v2)
             verify_coverage=bool(actions_raw.get("verify_coverage", False)),
             verify_integrity=bool(actions_raw.get("verify_integrity", False)),
-            add_reconstruction_metadata=dict(actions_raw.get("add_reconstruction_metadata", {})),
-            flag_for_reconstruction=bool(actions_raw.get("flag_for_reconstruction", False)),
+            add_reconstruction_metadata=dict(
+                actions_raw.get("add_reconstruction_metadata", {})
+            ),
+            flag_for_reconstruction=bool(
+                actions_raw.get("flag_for_reconstruction", False)
+            ),
         ),
     )
 

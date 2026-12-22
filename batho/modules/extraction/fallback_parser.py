@@ -79,6 +79,7 @@ class FallbackParser:
 
             def char_offset_to_byte(char_offset: int) -> int:
                 return min(char_offset, len(content))
+
         except UnicodeEncodeError:
             cumulative_bytes = [0] * (len(content) + 1)
             byte_pos = 0
@@ -105,7 +106,7 @@ class FallbackParser:
                     end_line=end_line,
                     start_byte=char_offset_to_byte(match.start()),
                     end_byte=char_offset_to_byte(end_idx),
-                    raw_content=content[match.start():end_idx],
+                    raw_content=content[match.start() : end_idx],
                 )
             )
 
@@ -124,7 +125,7 @@ class FallbackParser:
                     end_line=end_line,
                     start_byte=char_offset_to_byte(match.start()),
                     end_byte=char_offset_to_byte(end_idx),
-                    raw_content=content[match.start():end_idx],
+                    raw_content=content[match.start() : end_idx],
                 )
             )
 
@@ -143,7 +144,7 @@ class FallbackParser:
                     end_line=end_line,
                     start_byte=char_offset_to_byte(match.start()),
                     end_byte=char_offset_to_byte(end_idx),
-                    raw_content=content[match.start():end_idx],
+                    raw_content=content[match.start() : end_idx],
                 )
             )
 
@@ -161,7 +162,7 @@ class FallbackParser:
                     end_line=start_line,
                     start_byte=char_offset_to_byte(match.start()),
                     end_byte=char_offset_to_byte(end_idx),
-                    raw_content=content[match.start():end_idx],
+                    raw_content=content[match.start() : end_idx],
                 )
             )
 

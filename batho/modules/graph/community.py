@@ -56,8 +56,16 @@ _DEFAULT_EDGE_WEIGHTS: dict[str, float] = {
 }
 
 _DEFAULT_GENERIC_DIR_BLOCKLIST: tuple[str, ...] = (
-    "src", "lib", "app", "core", "utils",
-    "common", "shared", "helpers", "test", "tests",
+    "src",
+    "lib",
+    "app",
+    "core",
+    "utils",
+    "common",
+    "shared",
+    "helpers",
+    "test",
+    "tests",
 )
 
 
@@ -81,6 +89,7 @@ def _relationship_sort_key(rel: Any) -> tuple[str, str, str, float]:
 @dataclass
 class Community:
     """A detected community of code entities."""
+
     id: int
     name: str
     entity_count: int
@@ -140,7 +149,9 @@ class Community:
         }
 
 
-def _sample_graph_by_files(graph: "GraphBackend", sample_threshold: int) -> tuple[set[str], list[Any]]:
+def _sample_graph_by_files(
+    graph: "GraphBackend", sample_threshold: int
+) -> tuple[set[str], list[Any]]:
     """Sample graph by retaining whole files until entity count <= sample_threshold.
 
     Files are greedily kept in descending order of entity count, which preserves
@@ -173,7 +184,8 @@ def _sample_graph_by_files(graph: "GraphBackend", sample_threshold: int) -> tupl
 
     filtered_rels = sorted(
         (
-            rel for rel in graph.relationships
+            rel
+            for rel in graph.relationships
             if rel.type in _CLUSTERING_RELATIONS
             and rel.source_id in kept_ids
             and rel.target_id in kept_ids
@@ -183,7 +195,9 @@ def _sample_graph_by_files(graph: "GraphBackend", sample_threshold: int) -> tupl
     return kept_ids, filtered_rels
 
 
-def detect_communities(graph: "GraphBackend", config: dict[str, Any] | None = None) -> list[Community]:
+def detect_communities(
+    graph: "GraphBackend", config: dict[str, Any] | None = None
+) -> list[Community]:
     """Detect communities in the code graph using seeded clustering.
 
     Args:
@@ -255,7 +269,8 @@ def detect_communities(graph: "GraphBackend", config: dict[str, Any] | None = No
         kept_ids, whitelisted = _sample_graph_by_files(graph, sample_threshold)
         kept_ids &= entity_ids_all
         whitelisted = [
-            rel for rel in whitelisted
+            rel
+            for rel in whitelisted
             if rel.source_id in kept_ids and rel.target_id in kept_ids
         ]
         LOGGER.info(
@@ -265,7 +280,8 @@ def detect_communities(graph: "GraphBackend", config: dict[str, Any] | None = No
         )
     else:
         whitelisted = [
-            rel for rel in graph.relationships
+            rel
+            for rel in graph.relationships
             if rel.type in _CLUSTERING_RELATIONS
             and rel.source_id in entity_ids_all
             and rel.target_id in entity_ids_all
@@ -301,9 +317,7 @@ def detect_communities(graph: "GraphBackend", config: dict[str, Any] | None = No
         # per-partition atoms then fragment the tree. Surface the tear;
         # hoisting atom construction above partitioning is the deferred
         # structural fix if entity-level tagging becomes used.
-        partition_of = {
-            eid: tag for tag, members in groups.items() for eid in members
-        }
+        partition_of = {eid: tag for tag, members in groups.items() for eid in members}
         cross_partition_ownership = sum(
             1
             for r in whitelisted
@@ -320,8 +334,7 @@ def detect_communities(graph: "GraphBackend", config: dict[str, Any] | None = No
         for tag in sorted(groups):
             gset = set(groups[tag])
             grels = [
-                r for r in whitelisted
-                if r.source_id in gset and r.target_id in gset
+                r for r in whitelisted if r.source_id in gset and r.target_id in gset
             ]
             partitions.append((tag, gset, grels))
     else:
@@ -332,7 +345,11 @@ def detect_communities(graph: "GraphBackend", config: dict[str, Any] | None = No
     degree_lookup: dict[str, int] = {}
     for domain_tag, group_ids, group_rels in partitions:
         result = _cluster_partition(
-            group_ids, group_rels, config, graph, nx,
+            group_ids,
+            group_rels,
+            config,
+            graph,
+            nx,
             collapse_on_edgeless=domain_tag is not None,
         )
         if result is None:
@@ -490,6 +507,7 @@ class _ClusterResult:
         for clustered members; owning leaf of the absorbing set for merged
         smalls / attached isolates+superhubs).
     """
+
     nodes: list[tuple[set[str], int, "int | None"]]
     final_sets: list[set[str]]
     leaf_final: dict[int, int]
@@ -897,9 +915,7 @@ def _cluster_partition(
     edge_weights = dict(_DEFAULT_EDGE_WEIGHTS)
     cfg_weights = config.get("edge_weights")
     if isinstance(cfg_weights, dict):
-        edge_weights.update(
-            {str(k).upper(): float(v) for k, v in cfg_weights.items()}
-        )
+        edge_weights.update({str(k).upper(): float(v) for k, v in cfg_weights.items()})
 
     # Spec-04 ownership coarsening: collapse every ownership tree (outermost
     # staple-eligible CONTAINS root plus its transitive members) into one
@@ -937,16 +953,19 @@ def _cluster_partition(
             continue  # explicit zero-confidence edge — no clustering weight
         key = (a, b) if a < b else (b, a)
         pair_weight[key] = pair_weight.get(key, 0.0) + kind_w * conf
-        adjacency.setdefault(a, {})[b] = adjacency.get(a, {}).get(b, 0.0) + kind_w * conf
-        adjacency.setdefault(b, {})[a] = adjacency.get(b, {}).get(a, 0.0) + kind_w * conf
+        adjacency.setdefault(a, {})[b] = (
+            adjacency.get(a, {}).get(b, 0.0) + kind_w * conf
+        )
+        adjacency.setdefault(b, {})[a] = (
+            adjacency.get(b, {}).get(a, 0.0) + kind_w * conf
+        )
 
     # Canonical insertion order for every downstream consumer: networkx
     # edge insertion, clustering edges, reattachment, absorption, and
     # adjacency-driven graph walks all read these dicts in order.
     pair_weight = dict(sorted(pair_weight.items()))
     adjacency = {
-        node: dict(sorted(nbrs.items()))
-        for node, nbrs in sorted(adjacency.items())
+        node: dict(sorted(nbrs.items())) for node, nbrs in sorted(adjacency.items())
     }
 
     # COM-01 (restored for the domain tier): a partition with NO clusterable
@@ -964,9 +983,7 @@ def _cluster_partition(
     # key entities through atom_of or every non-root member would masquerade
     # as an isolate. `input_entities`/`input_atoms` report both resolutions.
     connected_ids = set(adjacency)
-    keyed_ids = (
-        {atom_of.get(e, e) for e in kept_ids} if coarsen else kept_ids
-    )
+    keyed_ids = {atom_of.get(e, e) for e in kept_ids} if coarsen else kept_ids
     isolate_ids = sorted(eid for eid in keyed_ids if eid not in connected_ids)
     comp_sizes = _component_sizes(connected_ids, adjacency)
     LOGGER.info(
@@ -988,7 +1005,8 @@ def _cluster_partition(
     cutoff_idx = min(len(degrees) - 1, int((superhub_pct / 100.0) * len(degrees)))
     degree_cutoff = degrees[max(cutoff_idx, 0)] if degrees else 0
     superhubs = sorted(
-        eid for eid in connected_ids
+        eid
+        for eid in connected_ids
         if len(adjacency[eid]) > degree_cutoff and degree_cutoff > 0
     )
     superhub_set = set(superhubs)
@@ -1077,7 +1095,9 @@ def _cluster_partition(
 
     nodes: list[tuple[set[str], int, "int | None"]] = []
 
-    def _split_recursive(members: set[str], depth: int, parent_idx: "int | None") -> int:
+    def _split_recursive(
+        members: set[str], depth: int, parent_idx: "int | None"
+    ) -> int:
         node_idx = len(nodes)
         nodes.append((members, depth, parent_idx))
         if _weighted_size(members) <= max_cluster_size or depth >= 2:
@@ -1152,11 +1172,7 @@ def _cluster_partition(
             idx = member_of.get(nbr)
             if idx is None or w <= 0.0:
                 continue
-            if (
-                best_idx < 0
-                or w > best_w
-                or (w == best_w and nbr < best_nbr)
-            ):
+            if best_idx < 0 or w > best_w or (w == best_w and nbr < best_nbr):
                 best_w, best_idx, best_nbr = w, idx, nbr
         if best_idx < 0:
             return False
@@ -1184,8 +1200,7 @@ def _cluster_partition(
     # superhub/stranded connected components as residual leaf communities so
     # every keyed atom lands in exactly one output row.
     unplaced = sorted(
-        eid for eid in (superhub_set | set(stranded_ids))
-        if eid not in member_of
+        eid for eid in (superhub_set | set(stranded_ids)) if eid not in member_of
     )
     if unplaced:
         residual_set = set(unplaced)
@@ -1343,12 +1358,8 @@ def _cluster_partition(
 
     # Coverage telemetry for ALL keyed atoms (not only multi-member ones):
     # every keyed atom must appear in exactly one final community.
-    expected_atoms = (
-        {atom_of.get(e, e) for e in kept_ids} if coarsen else set(kept_ids)
-    )
-    missing_atoms = sorted(
-        atom for atom in expected_atoms if atom not in member_of
-    )
+    expected_atoms = {atom_of.get(e, e) for e in kept_ids} if coarsen else set(kept_ids)
+    missing_atoms = sorted(atom for atom in expected_atoms if atom not in member_of)
     if missing_atoms:
         LOGGER.warning(
             "community_coverage_missing",
@@ -1421,9 +1432,7 @@ def _build_community(
         key=lambda e: (-degree_map.get(e, 0), e),
     )
     top_names = [
-        graph.entities[eid].name
-        for eid in top_sorted[:10]
-        if eid in graph.entities
+        graph.entities[eid].name for eid in top_sorted[:10] if eid in graph.entities
     ]
 
     comm_name = name_override or (top_names[0] if top_names else f"Community {comm_id}")
@@ -1484,9 +1493,7 @@ def _size_histogram(sizes: list[int]) -> dict[str, int]:
     return buckets
 
 
-def _is_connected(
-    members: set[str], adjacency: dict[str, dict[str, float]]
-) -> bool:
+def _is_connected(members: set[str], adjacency: dict[str, dict[str, float]]) -> bool:
     """True when the member set forms one component over whitelisted edges."""
     if not members:
         return False

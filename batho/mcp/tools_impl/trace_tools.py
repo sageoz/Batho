@@ -1,4 +1,4 @@
-"""batho/mcp/tools_impl/trace_tools.py — legacy registration for trace_path"""
+"""batho/mcp/tools_impl/trace_tools.py — registration for batho_path"""
 
 from __future__ import annotations
 
@@ -49,9 +49,8 @@ from batho.mcp.tools_impl.common import (
     _resolve_entity_id,
 )
 from batho.mcp.tools_impl.runtime import ToolRuntime
-from batho.mcp.traversal import get_traversal_index
 from batho.mcp.tools_impl.schemas import TRACE_PATH_OUTPUT_SCHEMA
-
+from batho.mcp.traversal import get_traversal_index
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="mcp.tools.trace_tools")
@@ -69,12 +68,17 @@ def register_trace_tools(app: FastMCP, rt: ToolRuntime) -> None:
     _inject_banner = rt.inject_banner
 
     @app.tool(
-        title="Trace Path",
+        title="Batho Path",
         output_schema=tool_output_schema(TRACE_PATH_OUTPUT_SCHEMA),
         meta=tool_meta("retrieval", True),
-        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False, destructiveHint=False, idempotentHint=True),
+        annotations=ToolAnnotations(
+            readOnlyHint=True,
+            openWorldHint=False,
+            destructiveHint=False,
+            idempotentHint=True,
+        ),
     )
-    async def trace_path(
+    async def batho_path(
         source_entity_id: str,
         target_entity_id: str,
         repo: str | None = None,
@@ -94,8 +98,8 @@ def register_trace_tools(app: FastMCP, rt: ToolRuntime) -> None:
         USE for multi-hop 'how does A reach B' or 'what is the call chain from
         A to B' — BFS over the pre-built graph with relation types at each hop.
         DO NOT USE grep to trace call chains, and do NOT use this for
-        single-hop caller lookup (use get_entity) or name search (use
-        search_entities first to resolve entity_ids). Returns the ordered path
+        single-hop caller lookup (use batho_entity) or name search (use
+        batho_query first to resolve entity_ids). Returns the ordered path
         with depth and per-hop relation types.
 
         Traversal is default-deny: only whitelisted structural edge kinds are
@@ -135,18 +139,28 @@ def register_trace_tools(app: FastMCP, rt: ToolRuntime) -> None:
         """
         try:
             metadata_keys = validate_metadata_keys(metadata_keys)
-            projection, eff_include_metadata, eff_metadata_keys = resolve_field_projection(
-                fields, include_metadata, metadata_keys
+            projection, eff_include_metadata, eff_metadata_keys = (
+                resolve_field_projection(fields, include_metadata, metadata_keys)
             )
         except (ValueError, MetadataFilterError) as e:
-            return err(str(e), error_type=CLIENT_ERROR, hint="metadata_keys must be a list of strings; fields must be valid node fields or metadata.<key>.")
-        role_mask, validation_err = validate_rel_filters(symbol_roles, confidence_threshold, relation_direction)
+            return err(
+                str(e),
+                error_type=CLIENT_ERROR,
+                hint="metadata_keys must be a list of strings; fields must be valid node fields or metadata.<key>.",
+            )
+        role_mask, validation_err = validate_rel_filters(
+            symbol_roles, confidence_threshold, relation_direction
+        )
         if validation_err is not None:
             return validation_err
         fmt_err = validate_response_format(response_format)
         if fmt_err is not None:
             return fmt_err
-        if isinstance(max_depth, bool) or not isinstance(max_depth, int) or not (1 <= max_depth <= 20):
+        if (
+            isinstance(max_depth, bool)
+            or not isinstance(max_depth, int)
+            or not (1 <= max_depth <= 20)
+        ):
             return err(
                 f"max_depth must be an integer between 1 and 20 (got {max_depth}).",
                 error_type=CLIENT_ERROR,
@@ -155,7 +169,11 @@ def register_trace_tools(app: FastMCP, rt: ToolRuntime) -> None:
         try:
             repo_name, reader, resolved_via = app_context.resolve_repo(repo)
         except ValueError as e:
-            return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+            return err(
+                str(e),
+                error_type=CLIENT_ERROR,
+                hint="Call batho_repos(action='list') to see available repos.",
+            )
         _artifact_entry = registry.get(repo_name) if registry else None
         artifact_error = artifact_error_for_resolution(repo_name, _artifact_entry)
         if artifact_error is not None:
@@ -181,22 +199,28 @@ def register_trace_tools(app: FastMCP, rt: ToolRuntime) -> None:
             if not relation_types:
                 return err(
                     f"None of the requested relation_types are traversable structural edges: "
-                    f"{non_traversable_types}. trace_path only expands structural relations; "
-                    "use graph_query(relation_types=...) for annotation/inferred edges.",
+                    f"{non_traversable_types}. batho_path only expands structural relations; "
+                    "use batho_query(relation_types=...) for annotation/inferred edges.",
                     error_type=CLIENT_ERROR,
-                    hint="Drop the non-structural types, or query them via graph_query.",
+                    hint="Drop the non-structural types, or query them via batho_query.",
                 )
 
         agent_table = reader.read_table("agent_views")
-        for _field, _val in [("source", source_entity_id), ("target", target_entity_id)]:
+        for _field, _val in [
+            ("source", source_entity_id),
+            ("target", target_entity_id),
+        ]:
             _mask = pc.equal(agent_table.column("entity_id"), _val)
             if agent_table.filter(_mask).num_rows > 0:
                 continue
             resolved = _resolve_entity_id(_val, reader)
             if isinstance(resolved, list):
                 if len(resolved) == 0:
-                    return err(f"Entity not found: {_val}",
-                                 error_type=CLIENT_ERROR, hint="Use search_entities to find the correct entity_id.")
+                    return err(
+                        f"Entity not found: {_val}",
+                        error_type=CLIENT_ERROR,
+                        hint="Use batho_query to find the correct entity_id.",
+                    )
                 else:
                     candidates = "\n".join(
                         f"  - {c['name']} [{c['type']}] {c['file']} — `{c['entity_id']}`"
@@ -215,8 +239,11 @@ def register_trace_tools(app: FastMCP, rt: ToolRuntime) -> None:
 
         rels_table = reader.read_table("rels_views")
         if rels_table.num_rows == 0:
-            return err("No relationships found in artifact.",
-                         error_type=EXTERNAL_ERROR, hint="Run 'batho build' to populate the artifact with relationships.")
+            return err(
+                "No relationships found in artifact.",
+                error_type=EXTERNAL_ERROR,
+                hint="Run 'batho build' to populate the artifact with relationships.",
+            )
 
         # Cached per-generation normalized edge projection + memoized adjacency:
         # avoids re-materializing and re-normalizing the whole rels table on
@@ -235,11 +262,15 @@ def register_trace_tools(app: FastMCP, rt: ToolRuntime) -> None:
         )
 
         if source_entity_id not in adjacency and source_entity_id != target_entity_id:
-            _dir_label = {"outgoing": "outgoing", "incoming": "incoming", "both": "connected"}
+            _dir_label = {
+                "outgoing": "outgoing",
+                "incoming": "incoming",
+                "both": "connected",
+            }
             return err(
                 f"Source entity not found or has no {_dir_label.get(relation_direction, 'outgoing')} edges: {source_entity_id}",
                 error_type=CLIENT_ERROR,
-                hint="Use search_entities to find the correct entity_id, or check if the entity exists via get_entity.",
+                hint="Use batho_query to find the correct entity_id, or check if the entity exists via batho_entity.",
             )
 
         from collections import deque
@@ -277,8 +308,12 @@ def register_trace_tools(app: FastMCP, rt: ToolRuntime) -> None:
             path.reverse()
 
         if path is None:
-            return err(f"No path found from {source_entity_id} to {target_entity_id} within depth {max_depth}.",
-                         error_type=CLIENT_ERROR, retryable=True, hint="Try increasing max_depth, or verify both entity_ids using search_entities.")
+            return err(
+                f"No path found from {source_entity_id} to {target_entity_id} within depth {max_depth}.",
+                error_type=CLIENT_ERROR,
+                retryable=True,
+                hint="Try increasing max_depth, or verify both entity_ids using batho_query.",
+            )
 
         name_by_id: dict[str, str] = {}
         row_by_id: dict[str, dict] = {}
@@ -371,9 +406,16 @@ def register_trace_tools(app: FastMCP, rt: ToolRuntime) -> None:
             "meta": {
                 "artifact_generation": manifest_gen(reader),
                 "edge_priority": edge_priority_meta,
-                **({"applied_filters": trace_applied_filters} if trace_applied_filters else {}),
+                **(
+                    {"applied_filters": trace_applied_filters}
+                    if trace_applied_filters
+                    else {}
+                ),
                 "resolved_via": resolved_via,
             },
         }
-        res = ToolResult(content=[TextContent(type="text", text="\n".join(lines))], structured_content=structured)
+        res = ToolResult(
+            content=[TextContent(type="text", text="\n".join(lines))],
+            structured_content=structured,
+        )
         return _inject_banner(res, repo_name)

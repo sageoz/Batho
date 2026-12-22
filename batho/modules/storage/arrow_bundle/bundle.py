@@ -25,20 +25,21 @@ import pyarrow.compute as pc
 import pyarrow.ipc as ipc
 
 from batho.utils.logging import get_logger
-from .schemas import (
-    BUNDLE_SCHEMA_VERSION,
-    RUNS_SCHEMA,
-    FILE_TRACKING_SCHEMA,
-    FILE_CHANGELOG_SCHEMA,
-    RUN_ARTIFACTS_SCHEMA,
+
+from .helpers import (
+    accumulate_scratch_rows,
 )
 from .manager import BathoBundleManager
 from .paths import batho_lock_path, resolve_bundle_dir
 from .reader import BathoBundleReader
-from .writer import BathoBundleWriter, write_simple_ipc, read_ipc_table
-from .helpers import (
-    accumulate_scratch_rows,
+from .schemas import (
+    BUNDLE_SCHEMA_VERSION,
+    FILE_CHANGELOG_SCHEMA,
+    FILE_TRACKING_SCHEMA,
+    RUN_ARTIFACTS_SCHEMA,
+    RUNS_SCHEMA,
 )
+from .writer import BathoBundleWriter, read_ipc_table, write_simple_ipc
 
 LOGGER = get_logger(__name__, component="arrow_bundle")
 
@@ -47,7 +48,9 @@ LOGGER = get_logger(__name__, component="arrow_bundle")
 # streams but not yet committed its "running" run row.
 _TMP_SWEEP_MIN_AGE_S: float = 300.0
 
-_BUNDLE_CACHE: weakref.WeakValueDictionary[str, "BathoBundle"] = weakref.WeakValueDictionary()
+_BUNDLE_CACHE: weakref.WeakValueDictionary[str, "BathoBundle"] = (
+    weakref.WeakValueDictionary()
+)
 _BUNDLE_CACHE_LOCK = threading.RLock()
 
 
@@ -137,6 +140,7 @@ class BathoBundle:
         if table.num_rows == 0 or "file_id" not in table.schema.names:
             return 1
         import pyarrow.compute as pc
+
         max_id = pc.max(table.column("file_id")).as_py()
         if max_id is None:
             return 1
@@ -195,7 +199,9 @@ class BathoBundle:
 
     def _flush_file_tracking(self, run_uuid: str) -> None:
         existing_table = read_ipc_table(self._active_or_empty("file_tracking"))
-        existing_rows = existing_table.to_pylist() if existing_table.num_rows > 0 else []
+        existing_rows = (
+            existing_table.to_pylist() if existing_table.num_rows > 0 else []
+        )
         merged: dict[str, dict] = {r["file_path"]: r for r in existing_rows}
 
         # Apply explicit tracking rows first
@@ -234,7 +240,9 @@ class BathoBundle:
         if not self._changelog_rows:
             return
         existing_table = read_ipc_table(self._active_or_empty("file_changelog"))
-        all_rows = (existing_table.to_pylist() if existing_table.num_rows > 0 else []) + self._changelog_rows
+        all_rows = (
+            existing_table.to_pylist() if existing_table.num_rows > 0 else []
+        ) + self._changelog_rows
         self._ensure_layout()
         tmp = self._artifact_dir / "file_changelog.tmp.ipc"
         write_simple_ipc(all_rows, FILE_CHANGELOG_SCHEMA, tmp)
@@ -296,7 +304,9 @@ class BathoBundle:
             internal_id = persisted_count + len(self._run_rows)
             self._run_uuid_by_internal_id[internal_id] = run_uuid
             self._current_run_internal_id = internal_id
-            self._writers[internal_id] = BathoBundleWriter(self._artifact_dir, internal_id)
+            self._writers[internal_id] = BathoBundleWriter(
+                self._artifact_dir, internal_id
+            )
             self._flush_runs(run_uuid)
         return internal_id
 
@@ -490,6 +500,7 @@ class BathoBundle:
             if table.num_rows == 0:
                 return
             import pyarrow.compute as pc
+
             mask = pc.invert(pc.equal(table.column("run_uuid"), run_uuid))
             filtered = table.filter(mask)
             self._ensure_layout()
@@ -543,11 +554,19 @@ class BathoBundle:
 
         new_by_key: dict[tuple[str, str, int], str] = {}
         for row in new_changed.to_pylist():
-            key = (row.get("name", ""), row.get("entity_type", ""), int(row.get("start_line", 0)))
+            key = (
+                row.get("name", ""),
+                row.get("entity_type", ""),
+                int(row.get("start_line", 0)),
+            )
             new_by_key[key] = row.get("entity_id", "")
 
         for row in base_changed.to_pylist():
-            key = (row.get("name", ""), row.get("entity_type", ""), int(row.get("start_line", 0)))
+            key = (
+                row.get("name", ""),
+                row.get("entity_type", ""),
+                int(row.get("start_line", 0)),
+            )
             old_id = row.get("entity_id", "")
             new_id = new_by_key.get(key)
             if new_id and old_id and new_id != old_id:
@@ -578,7 +597,9 @@ class BathoBundle:
                 return new_path
             keep = pc.and_(
                 pc.is_in(base_table["file_id"], pa.array(list(valid_file_ids))),
-                pc.invert(pc.is_in(base_table["file_id"], pa.array(list(replaced_file_ids)))),
+                pc.invert(
+                    pc.is_in(base_table["file_id"], pa.array(list(replaced_file_ids)))
+                ),
             )
             merged = base_table.filter(keep)
         elif base_table.num_rows == 0 or not base_table.column_names:
@@ -586,7 +607,9 @@ class BathoBundle:
         else:
             keep = pc.and_(
                 pc.is_in(base_table["file_id"], pa.array(list(valid_file_ids))),
-                pc.invert(pc.is_in(base_table["file_id"], pa.array(list(replaced_file_ids)))),
+                pc.invert(
+                    pc.is_in(base_table["file_id"], pa.array(list(replaced_file_ids)))
+                ),
             )
             base_kept = base_table.filter(keep)
             # Backfill missing columns on base_kept so schemas match for concat.
@@ -611,7 +634,9 @@ class BathoBundle:
 
         if logical_name == "rels_views" and entity_id_remap and merged.num_rows > 0:
             columns = merged.to_pydict()
-            columns["target_id"] = [entity_id_remap.get(t, t) for t in columns["target_id"]]
+            columns["target_id"] = [
+                entity_id_remap.get(t, t) for t in columns["target_id"]
+            ]
             merged = pa.Table.from_pydict(columns, schema=merged.schema)
 
         if merged.num_rows > 0:
@@ -641,12 +666,15 @@ class BathoBundle:
         view tables produced by the patch, and remaps dangling target IDs.
         """
         merged: dict[str, Path] = dict(streams)
-        LOGGER.info("patch_view_merge_started", run_uuid=run_uuid, streams=list(streams.keys()))
+        LOGGER.info(
+            "patch_view_merge_started", run_uuid=run_uuid, streams=list(streams.keys())
+        )
 
         tracking = self._reader.get_all_file_tracking()
         valid_file_ids = {info["file_id"] for info in tracking.values()}
         replaced_file_ids = {
-            info["file_id"] for info in tracking.values()
+            info["file_id"]
+            for info in tracking.values()
             if info.get("last_run_uuid") == run_uuid
         }
 
@@ -655,7 +683,11 @@ class BathoBundle:
         base_rels_path = self._manager.active_path("rels_views")
 
         entity_id_remap: dict[str, str] = {}
-        if "agent_views" in streams and base_agent_path is not None and base_agent_path.exists():
+        if (
+            "agent_views" in streams
+            and base_agent_path is not None
+            and base_agent_path.exists()
+        ):
             entity_id_remap = self._build_entity_id_remap(
                 base_agent_path,
                 streams["agent_views"],
@@ -670,7 +702,9 @@ class BathoBundle:
             new_path = streams.get(logical_name)
             if new_path is None:
                 if base_path is not None and base_path.exists():
-                    dummy = self._artifact_dir / f"{logical_name}.empty.{run_uuid}.tmp.ipc"
+                    dummy = (
+                        self._artifact_dir / f"{logical_name}.empty.{run_uuid}.tmp.ipc"
+                    )
                     merged[logical_name] = self._merge_view_table(
                         logical_name,
                         base_path,
@@ -773,9 +807,7 @@ class BathoBundle:
                             ],
                         }
                 elif file_path not in ("", "."):
-                    covered = self._externals_written.setdefault(
-                        run_internal_id, set()
-                    )
+                    covered = self._externals_written.setdefault(run_internal_id, set())
                     for _e in agent_view.get("entities", []):
                         _eid = str(_e.get("id") or "")
                         if (
@@ -872,11 +904,7 @@ class BathoBundle:
         """
         requested_uuid = self._resolve_run_uuid(run_internal_id)
         latest_uuid = self._reader.get_latest_run_id()
-        if (
-            requested_uuid
-            and latest_uuid
-            and requested_uuid != latest_uuid
-        ):
+        if requested_uuid and latest_uuid and requested_uuid != latest_uuid:
             LOGGER.warning(
                 "file_artifacts_non_active_run",
                 requested_run=requested_uuid,
@@ -923,6 +951,7 @@ class BathoBundle:
                 if ent_meta_json:
                     try:
                         import json as _json
+
                         ent["metadata"] = _json.loads(ent_meta_json)
                     except (TypeError, ValueError) as exc:
                         LOGGER.debug(
@@ -962,6 +991,7 @@ class BathoBundle:
                 if meta_json:
                     try:
                         import json as _json
+
                         rel["metadata"] = _json.loads(meta_json)
                     except (TypeError, ValueError) as exc:
                         LOGGER.debug(
@@ -971,14 +1001,16 @@ class BathoBundle:
                         )
                 rels_expanded.append(rel)
 
-            results.append({
-                "file_path": file_path,
-                "content_hash": content_hash,
-                "graph": {
-                    "entities": entities,
-                    "relationships": rels_expanded,
-                },
-            })
+            results.append(
+                {
+                    "file_path": file_path,
+                    "content_hash": content_hash,
+                    "graph": {
+                        "entities": entities,
+                        "relationships": rels_expanded,
+                    },
+                }
+            )
 
         return results
 
@@ -1036,18 +1068,20 @@ class BathoBundle:
                                 error=str(exc),
                             )
                             mtime_ns = None
-                self._file_tracking_rows.append({
-                    "file_id": file_id,
-                    "file_path": file_path,
-                    "content_hash": r.get("content_hash", ""),
-                    "mtime_ns": mtime_ns,
-                    "inode": r.get("inode"),
-                    "size": int(r.get("size", 0)),
-                    "is_indexed": bool(r.get("is_indexed", False)),
-                    "last_run_uuid": r.get("last_run_id"),
-                    "updated_at": now,
-                    "encoding": r.get("encoding", "utf-8"),
-                })
+                self._file_tracking_rows.append(
+                    {
+                        "file_id": file_id,
+                        "file_path": file_path,
+                        "content_hash": r.get("content_hash", ""),
+                        "mtime_ns": mtime_ns,
+                        "inode": r.get("inode"),
+                        "size": int(r.get("size", 0)),
+                        "is_indexed": bool(r.get("is_indexed", False)),
+                        "last_run_uuid": r.get("last_run_id"),
+                        "updated_at": now,
+                        "encoding": r.get("encoding", "utf-8"),
+                    }
+                )
             if not self._writers:
                 self._flush_file_tracking(self._cache_flush_run_uuid())
         return len(records)
@@ -1082,6 +1116,7 @@ class BathoBundle:
             if table.num_rows == 0:
                 return
             import pyarrow.compute as pc
+
             mask = pc.invert(pc.equal(table.column("file_path"), file_path))
             filtered = table.filter(mask)
             self._ensure_layout()
@@ -1103,6 +1138,7 @@ class BathoBundle:
             if table.num_rows == 0:
                 return 0
             import pyarrow.compute as pc
+
             existing = table.column("file_path").to_pylist()
             mask = pa.array([p not in path_set for p in existing])
             filtered = table.filter(mask)
@@ -1152,6 +1188,7 @@ class BathoBundle:
         base_run_uuid = self._resolve_run_uuid(base_run_id)
 
         now = datetime.now(timezone.utc).isoformat()
+
         def _gv(obj: Any, key: str, default: Any = "") -> Any:
             if isinstance(obj, dict):
                 return obj.get(key, default)
@@ -1170,19 +1207,23 @@ class BathoBundle:
             for d in diffs:
                 file_path = _gv(d, "file_path", "") or ""
                 file_id = self._get_or_create_file_id(file_path)
-                self._changelog_rows.append({
-                    "run_uuid": run_uuid or str(run_id),
-                    "base_run_uuid": base_run_uuid or str(base_run_id) or None,
-                    "file_id": file_id,
-                    "file_path": file_path,
-                    "entity_id": _gv(d, "entity_id", ""),
-                    "entity_name": _gv(d, "entity_name", ""),
-                    "entity_type": _gv(d, "entity_type", ""),
-                    "change_kind": _gv(d, "change_kind", ""),
-                    "changed_fields": _normalize_changed_fields(_gv(d, "changed_fields", [])),
-                    "old_hash": _gv(d, "old_hash", None),
-                    "new_hash": _gv(d, "new_hash", None),
-                })
+                self._changelog_rows.append(
+                    {
+                        "run_uuid": run_uuid or str(run_id),
+                        "base_run_uuid": base_run_uuid or str(base_run_id) or None,
+                        "file_id": file_id,
+                        "file_path": file_path,
+                        "entity_id": _gv(d, "entity_id", ""),
+                        "entity_name": _gv(d, "entity_name", ""),
+                        "entity_type": _gv(d, "entity_type", ""),
+                        "change_kind": _gv(d, "change_kind", ""),
+                        "changed_fields": _normalize_changed_fields(
+                            _gv(d, "changed_fields", [])
+                        ),
+                        "old_hash": _gv(d, "old_hash", None),
+                        "new_hash": _gv(d, "new_hash", None),
+                    }
+                )
 
     def get_file_node_history(
         self,
@@ -1192,11 +1233,13 @@ class BathoBundle:
         since_completed_at: str | None = None,
         since_run_uuid: str | None = None,
     ) -> list[dict[str, Any]]:
-        return self._changelog_with_paths(self._reader.get_file_node_history(
-            entity_id,
-            since_run_uuid=since_run_uuid,
-            since_completed_at=since_completed_at,
-        )[:limit])
+        return self._changelog_with_paths(
+            self._reader.get_file_node_history(
+                entity_id,
+                since_run_uuid=since_run_uuid,
+                since_completed_at=since_completed_at,
+            )[:limit]
+        )
 
     def _changelog_with_paths(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Ensure ``file_path`` on changelog rows — stored on new rows,
@@ -1226,7 +1269,11 @@ class BathoBundle:
         rel_path: str,
         since: str | None = None,
     ) -> list[dict[str, Any]]:
-        return self._changelog_with_paths(self._reader.get_file_changelog_raw(rel_path=str(rel_path).replace("\\", "/"), since_run_uuid=since))
+        return self._changelog_with_paths(
+            self._reader.get_file_changelog_raw(
+                rel_path=str(rel_path).replace("\\", "/"), since_run_uuid=since
+            )
+        )
 
     def prune_file_changelog(self, max_runs: int) -> None:
         """Cap per-file changelog history at the newest ``max_runs`` runs.
@@ -1263,7 +1310,8 @@ class BathoBundle:
                 fid: set(seen[-max_runs:]) for fid, seen in runs_by_file.items()
             }
             kept = [
-                r for r in rows
+                r
+                for r in rows
                 if r.get("run_uuid") in keep_runs.get(int(r["file_id"]), set())
             ]
             if len(kept) < len(rows):
@@ -1345,21 +1393,45 @@ class BathoBundle:
         now = datetime.now(timezone.utc).isoformat()
         with self._lock:
             existing = self._reader.get_run_artifacts(run_uuid) or {}
-            self._run_artifact_rows.append({
-                "run_uuid": run_uuid,
-                "context_overview_json": _merge("context_overview", artifacts.get("context_overview")),
-                "telemetry_json": _merge("telemetry_metrics", artifacts.get("telemetry_metrics")),
-                "structural_json": _merge("structural_metrics", artifacts.get("structural_metrics")),
-                "security_audit_json": _merge("security_audit", artifacts.get("security_audit")),
-                "artifact_payload_json": _merge("artifact_payload", artifacts.get("artifact_payload")),
-                "delta_stats_json": _merge("delta_stats", artifacts.get("delta_stats")),
-                "rule_stats_json": _merge("rule_stats", artifacts.get("rule_stats")),
-                "enrich_profile_json": _merge("enrich_profile", artifacts.get("enrich_profile")),
-                "enrich_score_json": _merge("enrich_score", artifacts.get("enrich_score")),
-                "community_review_json": _merge("community_review", artifacts.get("community_review")),
-                "plugin_report_json": _merge("plugin_report", artifacts.get("plugin_report")),
-                "created_at": now,
-            })
+            self._run_artifact_rows.append(
+                {
+                    "run_uuid": run_uuid,
+                    "context_overview_json": _merge(
+                        "context_overview", artifacts.get("context_overview")
+                    ),
+                    "telemetry_json": _merge(
+                        "telemetry_metrics", artifacts.get("telemetry_metrics")
+                    ),
+                    "structural_json": _merge(
+                        "structural_metrics", artifacts.get("structural_metrics")
+                    ),
+                    "security_audit_json": _merge(
+                        "security_audit", artifacts.get("security_audit")
+                    ),
+                    "artifact_payload_json": _merge(
+                        "artifact_payload", artifacts.get("artifact_payload")
+                    ),
+                    "delta_stats_json": _merge(
+                        "delta_stats", artifacts.get("delta_stats")
+                    ),
+                    "rule_stats_json": _merge(
+                        "rule_stats", artifacts.get("rule_stats")
+                    ),
+                    "enrich_profile_json": _merge(
+                        "enrich_profile", artifacts.get("enrich_profile")
+                    ),
+                    "enrich_score_json": _merge(
+                        "enrich_score", artifacts.get("enrich_score")
+                    ),
+                    "community_review_json": _merge(
+                        "community_review", artifacts.get("community_review")
+                    ),
+                    "plugin_report_json": _merge(
+                        "plugin_report", artifacts.get("plugin_report")
+                    ),
+                    "created_at": now,
+                }
+            )
             self._flush_run_artifacts(run_uuid)
 
     def get_run_artifacts(self, run_internal_id: int) -> dict[str, Any] | None:

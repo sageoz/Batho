@@ -60,8 +60,6 @@ _NEAREST_CUTOFF = 0.45
 _TOKEN_SPLIT_RE = re.compile(r"[^A-Za-z0-9_]+")
 
 
-
-
 _SCHEMA_COMMUNITY: dict[str, Any] = {
     "type": ["object", "null"],
     "properties": {
@@ -101,30 +99,32 @@ _SCHEMA_META: dict[str, Any] = {
     "additionalProperties": True,
 }
 
-SCHEMA: dict[str, Any] = mark_schema({
-    "type": "object",
-    "properties": {
-        "node": SCHEMA_NODE,
-        "edges": {"type": "array", "items": SCHEMA_EDGE},
-        "edges_truncated": {"type": "boolean"},
-        "community": _SCHEMA_COMMUNITY,
-        "history": {"type": "array", "items": {"type": "object"}},
-        "delta": {"type": "array", "items": {"type": "object"}},
-        "citations": {"type": "array", "items": SCHEMA_CITATION},
-        "meta": _SCHEMA_META,
-    },
-    "required": [
-        "node",
-        "edges",
-        "edges_truncated",
-        "community",
-        "history",
-        "delta",
-        "citations",
-        "meta",
-    ],
-    "additionalProperties": True,
-})
+SCHEMA: dict[str, Any] = mark_schema(
+    {
+        "type": "object",
+        "properties": {
+            "node": SCHEMA_NODE,
+            "edges": {"type": "array", "items": SCHEMA_EDGE},
+            "edges_truncated": {"type": "boolean"},
+            "community": _SCHEMA_COMMUNITY,
+            "history": {"type": "array", "items": {"type": "object"}},
+            "delta": {"type": "array", "items": {"type": "object"}},
+            "citations": {"type": "array", "items": SCHEMA_CITATION},
+            "meta": _SCHEMA_META,
+        },
+        "required": [
+            "node",
+            "edges",
+            "edges_truncated",
+            "community",
+            "history",
+            "delta",
+            "citations",
+            "meta",
+        ],
+        "additionalProperties": True,
+    }
+)
 
 
 def _rank_nearest(
@@ -149,8 +149,12 @@ def _rank_nearest(
             base = base.filter(
                 pc.invert(pc.starts_with(base.column("entity_id"), "unresolved:"))
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            LOGGER.debug(
+                "merged_stub_filter_skipped",
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
     if base.num_rows == 0:
         return []
 
@@ -190,15 +194,15 @@ def _rank_nearest(
             all_rows = base.to_pylist()
         except Exception:
             return []
-        unique_names = sorted({str(r.get("name") or "") for r in all_rows if r.get("name")})
+        unique_names = sorted(
+            {str(r.get("name") or "") for r in all_rows if r.get("name")}
+        )
         close = difflib.get_close_matches(
             rank_query, unique_names, n=20, cutoff=_NEAREST_CUTOFF
         )
         close_lower = {name.lower() for name in close}
         candidate_rows = [
-            row
-            for row in all_rows
-            if str(row.get("name") or "").lower() in close_lower
+            row for row in all_rows if str(row.get("name") or "").lower() in close_lower
         ]
         if not candidate_rows:
             return []
@@ -273,13 +277,11 @@ def _resolve_entity_row(
             matched = []
         if matched:
             return matched[0], None
-        nearest = _rank_nearest(
-            agent_table, entity_id, file_paths, is_id=True
-        )
+        nearest = _rank_nearest(agent_table, entity_id, file_paths, is_id=True)
         return None, err(
             f"ENTITY_NOT_FOUND: no entity with id '{entity_id}'.",
             error_type=CLIENT_ERROR,
-            hint="Use search_entities or graph_query to find a valid entity_id.",
+            hint="Use batho_query to find a valid entity_id.",
             details={
                 "code": "ENTITY_NOT_FOUND",
                 "error_code": "ENTITY_NOT_FOUND",
@@ -300,8 +302,7 @@ def _resolve_entity_row(
         exact = [
             row
             for row in exact
-            if normalize_file_path(file_paths.get(row.get("file_id", -1), ""))
-            == scope
+            if normalize_file_path(file_paths.get(row.get("file_id", -1), "")) == scope
         ]
 
     real = [
@@ -331,7 +332,7 @@ def _resolve_entity_row(
     return None, err(
         f"ENTITY_NOT_FOUND: no entity named '{name}' found.",
         error_type=CLIENT_ERROR,
-        hint="Use search_entities or graph_query to find the correct entity name or id.",
+        hint="Use batho_query to find the correct entity name or id.",
         details={
             "code": "ENTITY_NOT_FOUND",
             "error_code": "ENTITY_NOT_FOUND",
@@ -378,8 +379,12 @@ def _collect_edges(
                     value_set=pa.array(stub_refs, type=pa.large_utf8()),
                 ),
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            LOGGER.debug(
+                "merged_stub_ref_filter_skipped",
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
 
     rows = rels_table.filter(combined).to_pylist()
     rows = normalize_legacy_rel_rows(rows)
@@ -638,7 +643,9 @@ def _render_markdown(
                 f"`{edge.get('source', '')}` -> `{edge.get('target', '')}`"
             )
         if limit < len(edges):
-            lines.append(f"- ... {len(edges) - limit} more (structured payload carries all)")
+            lines.append(
+                f"- ... {len(edges) - limit} more (structured payload carries all)"
+            )
     if edges_truncated:
         lines.append(f"- Truncated at {MAX_EDGES} relations.")
 
@@ -684,8 +691,6 @@ def _render_markdown(
     return "\n".join(lines)
 
 
-
-
 def register(app: Any, ctx: Any) -> None:
     if "batho_entity" not in ctx.allowed_names:
         return
@@ -721,8 +726,9 @@ def register(app: Any, ctx: Any) -> None:
     ) -> ToolResult:
         """Get a complete read-only dossier for one entity by exact id or unique name.
 
-        USE instead of chaining get_entity + file_connectivity + get_communities +
-        batho_history/get_delta for docs, specs, reviews, and QA. Resolves by
+        USE for docs, specs, reviews, and QA — one call assembles what would
+        otherwise require separate file, community, and change-history queries.
+        Resolves by
         exact entity_id (including unresolved: stubs) or unique exact name with
         optional file_path scope; ambiguous names return AMBIGUOUS_ENTITY with
         ranked candidates and missing entities return ENTITY_NOT_FOUND with
@@ -756,11 +762,13 @@ def register(app: Any, ctx: Any) -> None:
                 error_type=CLIENT_ERROR,
                 hint="Pass entity_id for an exact id, or name for unique exact-name resolution.",
             )
-        if entity_id is not None and (not isinstance(entity_id, str) or not entity_id.strip()):
+        if entity_id is not None and (
+            not isinstance(entity_id, str) or not entity_id.strip()
+        ):
             return err(
                 "entity_id must be a non-empty string.",
                 error_type=CLIENT_ERROR,
-                hint="Pass the exact entity id from search_entities/graph_query.",
+                hint="Pass the exact entity id from batho_query.",
             )
         if name is not None and (not isinstance(name, str) or not name.strip()):
             return err(
@@ -774,13 +782,21 @@ def register(app: Any, ctx: Any) -> None:
                 error_type=CLIENT_ERROR,
                 hint="Use 'detailed' (default) or 'concise'.",
             )
-        if isinstance(max_source_chars, bool) or not isinstance(max_source_chars, int) or max_source_chars < 0:
+        if (
+            isinstance(max_source_chars, bool)
+            or not isinstance(max_source_chars, int)
+            or max_source_chars < 0
+        ):
             return err(
                 "max_source_chars must be a non-negative integer.",
                 error_type=CLIENT_ERROR,
                 hint=f"Use e.g. max_source_chars=4000 (max {limits_obj.max_source_chars}).",
             )
-        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
+        if (
+            isinstance(max_tokens, bool)
+            or not isinstance(max_tokens, int)
+            or max_tokens < 1
+        ):
             return err(
                 "max_tokens must be a positive integer.",
                 error_type=CLIENT_ERROR,
@@ -809,7 +825,7 @@ def register(app: Any, ctx: Any) -> None:
             return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
-                hint="Call list_repos to see available repos.",
+                hint="Call batho_repos(action='list') to see available repos.",
             )
 
         registry = getattr(ctx, "registry", None)
@@ -873,8 +889,12 @@ def register(app: Any, ctx: Any) -> None:
         else:
             edges, edges_truncated, edges_total = [], False, 0
 
-        community = _lookup_community(reader, resolved_id) if include_community else None
-        history = _history_rows(reader, resolved_id, file_paths) if include_history else []
+        community = (
+            _lookup_community(reader, resolved_id) if include_community else None
+        )
+        history = (
+            _history_rows(reader, resolved_id, file_paths) if include_history else []
+        )
         delta = _delta_rows(reader, resolved_id, file_paths) if include_delta else []
 
         citations = [

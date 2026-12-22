@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import concurrent.futures
+import hashlib
+import json
 import time
 import uuid
-import json
-import hashlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-import concurrent.futures
 
-from batho.modules.storage.arrow_bundle.bundle import BathoBundle as BathoDatabase, get_bundle as get_database
+from batho.modules.storage.arrow_bundle.bundle import BathoBundle as BathoDatabase
+from batho.modules.storage.arrow_bundle.bundle import get_bundle as get_database
 from batho.utils.logging import get_logger
+
 from .models import (
     CheckReport,
     CheckStatus,
@@ -27,9 +29,7 @@ LOGGER = get_logger(__name__, component="integrity")
 
 AUDIT_LOG_FILENAME: str = "audit.jsonl"
 TARGET_ALIASES: dict[str, str] = {"db": "bundle"}
-VALID_TARGETS: frozenset[str] = frozenset(
-    {"all", "bundle", "state", "blobs", "graph"}
-)
+VALID_TARGETS: frozenset[str] = frozenset({"all", "bundle", "state", "blobs", "graph"})
 VALID_PHASES: frozenset[int] = frozenset({1, 2, 3, 4})
 
 
@@ -46,7 +46,7 @@ class FixContext:
     _previous_hash: str = field(init=False)
 
     def __post_init__(self):
-        self._previous_hash = hashlib.sha256(b'genesis').hexdigest()
+        self._previous_hash = hashlib.sha256(b"genesis").hexdigest()
 
     # Cached data (lazy loaded)
     _index_runs: list[dict] | None = None
@@ -76,9 +76,11 @@ class FixContext:
             "action": action,
             "details": details,
         }
-        entry['previous_hash'] = self._previous_hash
-        entry['hash'] = hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
-        self._previous_hash = entry['hash']
+        entry["previous_hash"] = self._previous_hash
+        entry["hash"] = hashlib.sha256(
+            json.dumps(entry, sort_keys=True).encode()
+        ).hexdigest()
+        self._previous_hash = entry["hash"]
         self.audit_log.append(entry)
 
     def _audit_log_path(self) -> Path | None:
@@ -106,8 +108,7 @@ class FixContext:
             return
 
         payload = "\n".join(
-            json.dumps(entry, sort_keys=True, default=str)
-            for entry in self.audit_log
+            json.dumps(entry, sort_keys=True, default=str) for entry in self.audit_log
         )
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -146,7 +147,12 @@ class FixSummary:
 
     @property
     def total_checks(self) -> int:
-        return self.checks_passed + self.checks_failed + self.checks_fixed + self.checks_skipped
+        return (
+            self.checks_passed
+            + self.checks_failed
+            + self.checks_fixed
+            + self.checks_skipped
+        )
 
     @property
     def total_findings(self) -> int:
@@ -162,7 +168,9 @@ class FixSummary:
         """Exit code: 0 = all good/fixed, 1 = unresolved errors, 2 = unresolved critical."""
         unresolved_critical = self.unresolved_critical
         if unresolved_critical is None:
-            unresolved_critical = max(0, self.findings_critical - self.repairs_successful)
+            unresolved_critical = max(
+                0, self.findings_critical - self.repairs_successful
+            )
         if unresolved_critical > 0:
             return 2
         unresolved_error = self.unresolved_error
@@ -198,8 +206,8 @@ class FixEngine:
         root: Path,
         deep_mode: bool = False,
         dry_run: bool = False,
-        target: str = "all",      # db, state, blobs, graph, all
-        phase: int | None = None, # 1-4
+        target: str = "all",  # db, state, blobs, graph, all
+        phase: int | None = None,  # 1-4
         parallel: bool = False,
         verbose: bool = False,
     ):
@@ -278,6 +286,7 @@ class FixEngine:
 
         # Check bundle exists
         from batho.modules.storage.arrow_bundle import resolve_bundle_dir
+
         bundle_dir = resolve_bundle_dir(self.root)
         if not (bundle_dir / "meta.json").exists():
             raise FileNotFoundError(f"No artifact bundle found in {self.root}")
@@ -290,10 +299,10 @@ class FixEngine:
         )
 
         # Instantiate checkers
-        from .checkers.bundle_checker import BundleHealthChecker
-        from .checkers.state_checker import StateConsistencyChecker
         from .checkers.blob_checker import BlobIntegrityChecker
+        from .checkers.bundle_checker import BundleHealthChecker
         from .checkers.graph_checker import GraphSyncChecker
+        from .checkers.state_checker import StateConsistencyChecker
 
         c_db = BundleHealthChecker(self.db, self.dry_run)
         c_state = StateConsistencyChecker(self.db, self.dry_run)
@@ -319,7 +328,7 @@ class FixEngine:
             else:
                 if target == "all" or target == p_name:
                     run_this = True
-            
+
             if run_this:
                 scheduled[p_num] = (p_name, checker)
 
@@ -369,7 +378,7 @@ class FixEngine:
                 check_reports.append(report)
                 if report.status == CheckStatus.FAILED:
                     p1_passed = False
-            
+
             # 2. StateConsistencyChecker (only if Phase 1 passes)
             p2_passed = True
             if 2 in scheduled:
@@ -379,7 +388,9 @@ class FixEngine:
                     if report.status == CheckStatus.FAILED:
                         p2_passed = False
                 else:
-                    check_reports.append(CheckReport(phase="state", status=CheckStatus.SKIPPED))
+                    check_reports.append(
+                        CheckReport(phase="state", status=CheckStatus.SKIPPED)
+                    )
                     p2_passed = False
 
             # 3. BlobIntegrityChecker (only if Phase 1 and 2 pass)
@@ -391,19 +402,25 @@ class FixEngine:
                     if report.status == CheckStatus.FAILED:
                         p3_passed = False
                 else:
-                    check_reports.append(CheckReport(phase="blobs", status=CheckStatus.SKIPPED))
+                    check_reports.append(
+                        CheckReport(phase="blobs", status=CheckStatus.SKIPPED)
+                    )
                     p3_passed = False
 
             # 4. GraphSyncChecker (only if Phase 3 passes)
             if 4 in scheduled:
                 # If phase 3 is scheduled, check if it passed.
                 # If phase 3 wasn't scheduled, but phase 1/2 passed, we can run it.
-                phase_3_ok = p3_passed if (3 in scheduled) else (p1_passed and p2_passed)
+                phase_3_ok = (
+                    p3_passed if (3 in scheduled) else (p1_passed and p2_passed)
+                )
                 if phase_3_ok:
                     report = self._run_checker(c_graph, "graph")
                     check_reports.append(report)
                 else:
-                    check_reports.append(CheckReport(phase="graph", status=CheckStatus.SKIPPED))
+                    check_reports.append(
+                        CheckReport(phase="graph", status=CheckStatus.SKIPPED)
+                    )
 
         # Log audit logs for completed checks and repairs
         for report in check_reports:
@@ -423,10 +440,12 @@ class FixEngine:
                         "severity": res.issue.severity.value,
                         "message": res.issue.description,
                         "success": res.success,
-                        "details_json": json.dumps({
-                            "error": res.error,
-                            "rows_affected": res.rows_affected,
-                        }),
+                        "details_json": json.dumps(
+                            {
+                                "error": res.error,
+                                "rows_affected": res.rows_affected,
+                            }
+                        ),
                     },
                 )
 

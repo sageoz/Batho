@@ -37,6 +37,7 @@ KNOWN_BSG_KEYS: tuple[str, ...] = (
     "bsg.usn",
 )
 
+
 def _is_missing_table(table: Any) -> bool:
     if table is None:
         return True
@@ -56,9 +57,7 @@ def read_table_or_none(reader: Any, table_name: str) -> tuple[Any | None, str | 
     try:
         table = getter(table_name)
     except Exception as exc:
-        LOGGER.warning(
-            "status_table_unreadable", table=table_name, error=str(exc)
-        )
+        LOGGER.warning("status_table_unreadable", table=table_name, error=str(exc))
         return None, f"{table_name}: unreadable"
     if _is_missing_table(table):
         return None, f"{table_name}: missing"
@@ -108,9 +107,7 @@ def active_tables(reader: Any) -> list[dict[str, Any]]:
     manifest = safe_manifest(reader)
     active_files = manifest.get("active_files")
     manifest_names = (
-        set(str(k) for k in active_files)
-        if isinstance(active_files, dict)
-        else set()
+        set(str(k) for k in active_files) if isinstance(active_files, dict) else set()
     )
     candidate_names = sorted(set(ALL_SCHEMAS) | manifest_names)
     out: list[dict[str, Any]] = []
@@ -118,10 +115,12 @@ def active_tables(reader: Any) -> list[dict[str, Any]]:
         table, error = read_table_or_none(reader, table_name)
         if error is not None:
             if table_name in manifest_names:
-                out.append({
-                    "table": table_name,
-                    "error": "unreadable" if "unreadable" in error else "missing",
-                })
+                out.append(
+                    {
+                        "table": table_name,
+                        "error": "unreadable" if "unreadable" in error else "missing",
+                    }
+                )
             continue
         out.append({"table": table_name, "rows": int(table.num_rows)})
     return out
@@ -146,7 +145,8 @@ def _unique_entity_count(table: Any) -> int:
     except Exception:
         try:
             seen = {
-                value for value in table.column("entity_id").to_pylist()
+                value
+                for value in table.column("entity_id").to_pylist()
                 if value is not None
             }
             return len(seen)
@@ -214,8 +214,7 @@ def reconcile_counts(reader: Any) -> dict[str, Any]:
         schema_names = list(getattr(runs_table.schema, "names", ()) or ())
         if "status" in schema_names:
             completed = [
-                row for row in rows
-                if str(row.get("status") or "") == "completed"
+                row for row in rows if str(row.get("status") or "") == "completed"
             ]
         else:
             completed = rows
@@ -345,7 +344,7 @@ def file_paths_by_id(reader: Any, root: str | Path | None) -> dict[int, str]:
             if path == normalized_root:
                 path = ""
             elif path.startswith(normalized_root + "/"):
-                path = path[len(normalized_root) + 1:]
+                path = path[len(normalized_root) + 1 :]
         try:
             file_id = int(row.get("file_id", -1))
         except (TypeError, ValueError):
@@ -357,6 +356,7 @@ def file_paths_by_id(reader: Any, root: str | Path | None) -> dict[int, str]:
 def _noise_matchers() -> tuple[tuple[str, ...], tuple[str, ...]]:
     try:
         from batho.modules.enrich.gap_report import noise_sets
+
         markers, suffixes = noise_sets()
         return tuple(sorted(markers)), tuple(sorted(suffixes))
     except Exception as exc:
@@ -416,12 +416,9 @@ def metadata_coverage(
         quarantined = metadata_is_quarantined(meta)
         entity_type = str(row.get("entity_type") or "").upper()
         entity_id = str(row.get("entity_id") or "")
-        is_pending_stub = (
-            meta.get("stub_resolution_state") == "pending"
-            and (
-                entity_id.startswith("unresolved:")
-                or entity_type in {"EXTERNAL_SYMBOL", "UNRESOLVED"}
-            )
+        is_pending_stub = meta.get("stub_resolution_state") == "pending" and (
+            entity_id.startswith("unresolved:")
+            or entity_type in {"EXTERNAL_SYMBOL", "UNRESOLVED"}
         )
         if is_pending_stub:
             pending_stubs += 1
@@ -506,8 +503,7 @@ def refinement_status(root: str | Path | None) -> dict[str, Any]:
             from batho.modules.agent_layer.journal import read_journal
 
             journal_head = sum(
-                1 for entry in read_journal(Path(root))
-                if entry.get("op") == ATTEMPT_OP
+                1 for entry in read_journal(Path(root)) if entry.get("op") == ATTEMPT_OP
             )
         except Exception as exc:
             LOGGER.debug("status_journal_unavailable", root=str(root), error=str(exc))

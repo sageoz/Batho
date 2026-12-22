@@ -17,7 +17,7 @@ from batho.utils.logging import get_logger
 logger = get_logger(__name__, component="scope_manager")
 
 # Pre-compiled regex for removing parameter hash suffixes from symbol names
-_PARAM_HASH_PATTERN = re.compile(r'_\[[a-fA-F0-9]+\]')
+_PARAM_HASH_PATTERN = re.compile(r"_\[[a-fA-F0-9]+\]")
 
 # Languages sharing one stdlib/dep surface — a namespaced lookup for one
 # falls back to its sibling before the flat key (npm covers both JS and TS;
@@ -46,6 +46,7 @@ def _namespaced_keys(name: str, lang_hint: str) -> list[str]:
 @dataclass(frozen=True, slots=True)
 class SymbolInfo:
     """Information about a symbol in scope."""
+
     symbol_id: str
     symbol_type: str  # class, function, variable, etc.
     scope_path: str
@@ -61,6 +62,7 @@ class ReadWriteLock:
     Multiple readers can hold the lock simultaneously, but only one writer.
     Uses a FIFO queue to ensure fairness and prevent writer starvation.
     """
+
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._readers_ok = threading.Condition(self._lock)
@@ -125,9 +127,6 @@ class ReadWriteLock:
             self.release_write()
 
 
-
-
-
 class ScopeManager:
     """
     Manages hierarchical scopes for symbol resolution.
@@ -137,9 +136,7 @@ class ScopeManager:
     """
 
     def __init__(self, root: Path | str | None = None) -> None:
-        self._root: Path | None = (
-            Path(root).resolve() if root is not None else None
-        )
+        self._root: Path | None = Path(root).resolve() if root is not None else None
         self._local_data = threading.local()
 
         # Partitioned locks and data stores
@@ -187,7 +184,7 @@ class ScopeManager:
             parts = name.split()
             if len(parts) >= 3:
                 return parts[2]
-        
+
         # Fallback: first component of dot-path or slash-path
         clean_name = name.replace("/", ".").replace("#", ".").replace("().", "")
         parts = clean_name.split(".")
@@ -242,13 +239,13 @@ class ScopeManager:
             scope_path = scope_name
 
         stack.append(scope_path)
-        
+
         # Initialize local scope map for the new path
         partition = self._get_partition_key(scope_path)
         lock = self._get_partition_lock(partition)
         with lock.write_lock():
             self._partitioned_local[partition].setdefault(scope_path, {})
-            
+
         return scope_path
 
     def pop_scope(self) -> str | None:
@@ -269,7 +266,9 @@ class ScopeManager:
         sentinel cache is NOT cleared here (it would defeat the cache)."""
         self._batho_module_suffix_index = None
 
-    def define_symbol(self, name: str, symbol_id: str, symbol_type: str, is_global: bool = False) -> bool:
+    def define_symbol(
+        self, name: str, symbol_id: str, symbol_type: str, is_global: bool = False
+    ) -> bool:
         """Define a symbol in the current scope or the global table.
 
         Returns True when the symbol table changed (new candidate), False
@@ -281,7 +280,8 @@ class ScopeManager:
             # resolve stubs to stubs (or to themselves).
             logger.warning(
                 "stub_symbol_registration_rejected",
-                name=name, symbol_id=symbol_id,
+                name=name,
+                symbol_id=symbol_id,
             )
             return False
         # Module-suffix index contract: the lazily-built index maps dotted
@@ -296,15 +296,17 @@ class ScopeManager:
             symbol_id=symbol_id,
             symbol_type=symbol_type,
             scope_path=current_scope,
-            is_external=False
+            is_external=False,
         )
 
-        clean_name = _PARAM_HASH_PATTERN.sub('', name)
+        clean_name = _PARAM_HASH_PATTERN.sub("", name)
 
         if is_global or not current_scope:
             changed = self._store_global_candidate(name, symbol_info)
             if clean_name != name:
-                changed = self._store_global_candidate(clean_name, symbol_info) or changed
+                changed = (
+                    self._store_global_candidate(clean_name, symbol_info) or changed
+                )
             return changed
         partition = self._get_partition_key(current_scope)
         lock = self._get_partition_lock(partition)
@@ -400,7 +402,14 @@ class ScopeManager:
                 variants.append(dv)
         return [(".".join(parts), "/".join(parts)) for parts in variants]
 
-    def define_global_symbol_qualified(self, name: str, symbol_id: str, symbol_type: str, filepath: str, is_global: bool = False) -> None:
+    def define_global_symbol_qualified(
+        self,
+        name: str,
+        symbol_id: str,
+        symbol_type: str,
+        filepath: str,
+        is_global: bool = False,
+    ) -> None:
         """
         Define a symbol in the scope manager under its local name,
         as well as its qualified names relative to the package root.
@@ -412,8 +421,15 @@ class ScopeManager:
         if is_global:
             for module_dot, module_slash in self._qualified_name_pairs(filepath):
                 # Define qualified variants
-                self.define_symbol(f"{module_dot}.{name}", symbol_id, symbol_type, is_global=is_global)
-                self.define_symbol(f"{module_slash}/{name}", symbol_id, symbol_type, is_global=is_global)
+                self.define_symbol(
+                    f"{module_dot}.{name}", symbol_id, symbol_type, is_global=is_global
+                )
+                self.define_symbol(
+                    f"{module_slash}/{name}",
+                    symbol_id,
+                    symbol_type,
+                    is_global=is_global,
+                )
 
     def define_global_symbols_qualified_bulk(
         self,
@@ -511,7 +527,8 @@ class ScopeManager:
                 if name in self._stdlib_flat_keys:
                     logger.debug(
                         "external_shadow_rejected",
-                        name=name, symbol_id=symbol_id,
+                        name=name,
+                        symbol_id=symbol_id,
                     )
                     return
         else:
@@ -541,7 +558,8 @@ class ScopeManager:
                 # external candidates while project (non-external) candidates
                 # stay intact and outrank externals at resolution time.
                 for existing_id in [
-                    sid for sid, cand in cands.items()
+                    sid
+                    for sid, cand in cands.items()
                     if cand.is_external and sid != symbol_id
                 ]:
                     del cands[existing_id]
@@ -564,9 +582,7 @@ class ScopeManager:
             partitions = sorted(self._partitioned_global)
         for part in partitions:
             with self._global_lock:
-                items = sorted(
-                    self._partitioned_global.get(part, {}).items()
-                )
+                items = sorted(self._partitioned_global.get(part, {}).items())
             for name, info in items:
                 if getattr(info, "is_ambiguous", False):
                     continue
@@ -578,9 +594,7 @@ class ScopeManager:
         lock = self._get_partition_lock(partition)
         with lock.read_lock():
             cands = (
-                self._local_candidates.get(partition, {})
-                .get(scope, {})
-                .get(name, {})
+                self._local_candidates.get(partition, {}).get(scope, {}).get(name, {})
             )
             return sorted(cands.values(), key=lambda i: (i.symbol_id, i.symbol_type))
 
@@ -626,7 +640,9 @@ class ScopeManager:
             return verified or flat
         return []
 
-    def resolve_symbol(self, name: str, lang_hint: str | None = None) -> SymbolInfo | None:
+    def resolve_symbol(
+        self, name: str, lang_hint: str | None = None
+    ) -> SymbolInfo | None:
         """
         Resolve symbol by searching from the current scope stack outward,
         then check the exact global partition matching the name.
@@ -661,12 +677,11 @@ class ScopeManager:
         candidates = self._global_symbol_candidates(name)
         if not candidates:
             return None
-        return self._candidate_view(
-            {c.symbol_id: c for c in candidates}
-        )
+        return self._candidate_view({c.symbol_id: c for c in candidates})
 
-
-    def resolve_symbol_strict(self, name: str, lang_hint: str | None = None) -> SymbolInfo | None:
+    def resolve_symbol_strict(
+        self, name: str, lang_hint: str | None = None
+    ) -> SymbolInfo | None:
         """
         Resolve symbol with exact match only, with sentinel caching.
 
@@ -741,11 +756,7 @@ class ScopeManager:
                     # no trailing delimiter — without the guard the member
                     # append corrupts to `pyarrow/computeequal` depending on
                     # registration order.
-                    sep = (
-                        ""
-                        if prefix_info.symbol_id.endswith(("/", "."))
-                        else "."
-                    )
+                    sep = "" if prefix_info.symbol_id.endswith(("/", ".")) else "."
                     return SymbolInfo(
                         symbol_id=f"{prefix_info.symbol_id}{sep}{'.'.join(parts[i:])}",
                         symbol_type="external",
@@ -795,7 +806,11 @@ class ScopeManager:
                     and variant_info.is_external
                 ):
                     return SymbolInfo(
-                        symbol_id=f"{variant_info.symbol_id}{rest}" if rest else variant_info.symbol_id,
+                        symbol_id=(
+                            f"{variant_info.symbol_id}{rest}"
+                            if rest
+                            else variant_info.symbol_id
+                        ),
                         symbol_type="external",
                         scope_path=variant_info.scope_path,
                         is_external=True,
@@ -837,7 +852,7 @@ class ScopeManager:
         """Serialize global symbol partitions."""
         with self._global_lock:
             partitions = list(self._partitioned_global.keys())
-            
+
         serialized = {}
         for part in partitions:
             lock = self._get_partition_lock(part)
@@ -888,14 +903,10 @@ class ScopeManager:
                                 for sid in sym_info.ambiguous_candidates
                             }
                         else:
-                            loaded_cands[name] = {
-                                sym_info.symbol_id: sym_info
-                            }
+                            loaded_cands[name] = {sym_info.symbol_id: sym_info}
                     self._partitioned_global[part] = loaded
                     self._global_candidates[part] = loaded_cands
         self._invalidate_resolution_indexes()
-
-
 
     def merge_global_symbols_from(self, source: "ScopeManager") -> None:
         """Merge global partitions from ``source`` without serialize/reload.

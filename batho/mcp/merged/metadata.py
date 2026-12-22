@@ -8,6 +8,7 @@ shared metadata predicate filtering, and profile-style grouping/sampling.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -61,10 +62,36 @@ GROUP_KEYS = (
     "file",
 )
 
+def _metadata_value_schema(description: str) -> dict[str, Any]:
+    """Schema for a raw JSON metadata value (scalar, list, object, or null)."""
+    item_schema: dict[str, Any] = {
+        "anyOf": [
+            {"type": "string"},
+            {"type": "number"},
+            {"type": "boolean"},
+            {"type": "null"},
+            {"type": "object", "additionalProperties": True},
+        ]
+    }
+    return {
+        "description": description,
+        "anyOf": [
+            {"type": "string"},
+            {"type": "number"},
+            {"type": "boolean"},
+            {"type": "null"},
+            {"type": "array", "items": item_schema},
+            {"type": "object", "additionalProperties": True},
+        ],
+    }
+
+
 _KEY_TOP_VALUE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "value": {"description": "Whole metadata value per record (lists counted as one value)."},
+        "value": _metadata_value_schema(
+            "Whole metadata value per record (lists counted as one value)."
+        ),
         "count": {"type": "integer"},
     },
     "required": ["value", "count"],
@@ -80,7 +107,7 @@ _KEY_SAMPLE_SCHEMA: dict[str, Any] = {
         "file": {"type": ["string", "null"]},
         "start_line": {"type": ["integer", "null"]},
         "end_line": {"type": ["integer", "null"]},
-        "value": {"description": "Raw metadata value for the sampled entity."},
+        "value": _metadata_value_schema("Raw metadata value for the sampled entity."),
     },
     "required": [
         "entity_id",
@@ -210,6 +237,66 @@ SCHEMA: dict[str, Any] = {
 }
 
 
+def _glob_variants(pattern: str) -> list[str]:
+    lowered = pattern.lower()
+    if "**" in lowered:
+        return [
+            lowered,
+            lowered.replace("**/", ""),
+            lowered.replace("**/", "*/"),
+        ]
+    return [lowered]
+
+
+def _matches_globs(value: str, patterns: list[str] | None) -> bool:
+    if not patterns:
+        return True
+    lowered = value.lower()
+    return any(
+        fnmatch.fnmatch(lowered, variant)
+        for pattern in patterns
+        for variant in _glob_variants(pattern)
+    )
+
+
+def _preset_specs(preset: str) -> list[dict[str, Any]]:
+    if preset == "stub_disposition":
+        pending = [{"key": "stub_resolution_state", "op": "eq", "value": "pending"}]
+        return [
+            {"label": "pending_by_name_last_segment", "entity_types": ["EXTERNAL_SYMBOL"], "metadata_filters": pending, "group_by": "name_last_segment", "top_n": 30},
+            {"label": "pending_by_dir", "entity_types": ["EXTERNAL_SYMBOL"], "metadata_filters": pending, "group_by": "dir", "top_n": 15},
+            {"label": "pending_by_resolution_state", "entity_types": ["EXTERNAL_SYMBOL"], "group_by": "metadata:stub_resolution_state", "top_n": 10},
+            {"label": "first_party_collision_check", "entity_types": ["EXTERNAL_SYMBOL"], "metadata_filters": pending, "name_globs": None, "group_by": "name", "top_n": 30},
+        ]
+    if preset == "domain_coverage":
+        missing = [{"key": "bsg.domain", "op": "missing"}]
+        return [
+            {"label": "missing_domain_by_top_dir", "metadata_filters": missing, "group_by": "dir", "top_n": 30},
+            {"label": "missing_domain_by_parent_dir", "metadata_filters": missing, "group_by": "parent_dir", "top_n": 30},
+            {"label": "missing_domain_by_type", "metadata_filters": missing, "group_by": "type", "top_n": 15},
+        ]
+    if preset == "category_coverage":
+        missing = [{"key": "bsg.category", "op": "missing"}]
+        return [
+            {"label": "missing_category_by_dir", "metadata_filters": missing, "group_by": "dir", "top_n": 30},
+            {"label": "missing_category_by_type", "metadata_filters": missing, "group_by": "type", "top_n": 15},
+        ]
+    if preset == "noise_paths":
+        try:
+            from batho.modules.enrich.gap_report import noise_sets
+
+            markers, suffixes = noise_sets()
+        except Exception:
+            markers, suffixes = (), ()
+        patterns = [f"*{m}*" if m.endswith("/") else f"*{m}" for m in markers]
+        patterns += [f"*{s}" for s in suffixes]
+        return [
+            {"label": "noise_unquarantined_by_dir", "file_patterns": patterns, "group_by": "dir", "top_n": 15},
+            {"label": "noise_unquarantined_by_type", "file_patterns": patterns, "group_by": "type", "top_n": 10},
+        ]
+    raise ValueError(f"Unknown preset '{preset}'.")
+
+
 def _key_sort_key(key: str) -> tuple[int, str]:
     return (0, key) if key.startswith("bsg.") else (1, key)
 
@@ -219,10 +306,6 @@ def _json_identity(value: Any) -> str:
         return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
     except (TypeError, ValueError):
         return str(value)
-
-
-
-
 
 
 def _group_value(group_key: str, record: dict[str, Any]) -> str:
@@ -249,8 +332,11 @@ def _group_value(group_key: str, record: dict[str, Any]) -> str:
     return "(unknown)"
 
 
-def _group_sample(record: dict[str, Any]) -> dict[str, Any]:
-    return {
+def _group_sample(
+    record: dict[str, Any],
+    sample_metadata_keys: list[str] | None = None,
+) -> dict[str, Any]:
+    sample = {
         "entity_id": record["entity_id"],
         "name": record["name"],
         "entity_type": record["entity_type"],
@@ -258,6 +344,13 @@ def _group_sample(record: dict[str, Any]) -> dict[str, Any]:
         "start_line": record["start_line"],
         "end_line": record["end_line"],
     }
+    if sample_metadata_keys is not None:
+        sample["metadata"] = {
+            key: record["metadata"][key]
+            for key in sample_metadata_keys
+            if key in record["metadata"]
+        }
+    return sample
 
 
 def _build_section(
@@ -269,6 +362,7 @@ def _build_section(
     offset: int,
     filters_applied: dict[str, Any] | None = None,
     include_pagination: bool = True,
+    sample_metadata_keys: list[str] | None = None,
 ) -> dict[str, Any]:
     counts: dict[str, int] = {}
     sample_buckets: dict[str, list[dict[str, Any]]] = {}
@@ -278,7 +372,7 @@ def _build_section(
         if samples > 0:
             bucket = sample_buckets.setdefault(value, [])
             if len(bucket) < samples:
-                bucket.append(_group_sample(record))
+                bucket.append(_group_sample(record, sample_metadata_keys))
     ordered = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
     distinct_groups = len(ordered)
     page = ordered[offset : offset + limit]
@@ -380,6 +474,12 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         limit: int = 100,
         offset: int = 0,
         key_top_values: int = 10,
+        preset: str | None = None,
+        entity_types: list[str] | None = None,
+        file_patterns: list[str] | None = None,
+        name_globs: list[str] | None = None,
+        top_n: int | None = None,
+        sample_metadata_keys: list[str] | None = None,
     ) -> ToolResult:
         """Explore persisted entity metadata: key catalog, coverage, groups, and samples.
 
@@ -387,11 +487,17 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         and how complete they are before browsing or refining. Returns a
         deterministic key catalog (counts, coverage, value types, distinct and
         top values, optional samples), filtered by shared metadata predicates
-        and optionally grouped by profile-style entity keys. DO NOT use for
-        raw table reads (read_artifact_table), single-entity lookup
-        (get_entity), or graph traversal (graph_query).
+        and optionally grouped by profile-style entity keys. Presets:
+        stub_disposition, domain_coverage, noise_paths, category_coverage.
+        DO NOT use for raw table reads (batho_table), single-entity lookup
+        (batho_entity), or graph traversal (batho_query).
         """
-        if isinstance(samples, bool) or not isinstance(samples, int) or samples < 0 or samples > MAX_SAMPLES:
+        if (
+            isinstance(samples, bool)
+            or not isinstance(samples, int)
+            or samples < 0
+            or samples > MAX_SAMPLES
+        ):
             return err(
                 "samples must be an integer between 0 and 25.",
                 error_type=CLIENT_ERROR,
@@ -420,6 +526,47 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
                 "offset must be a non-negative integer.",
                 error_type=CLIENT_ERROR,
                 hint="Use offset=0 for the first page.",
+            )
+        if top_n is not None:
+            if isinstance(top_n, bool) or not isinstance(top_n, int) or top_n < 1:
+                return err(
+                    "top_n must be a positive integer.",
+                    error_type=CLIENT_ERROR,
+                    hint="Use top_n=30 or omit it.",
+                )
+            limit = min(top_n, MAX_LIMIT)
+        if preset is not None:
+            if preset not in (
+                "stub_disposition",
+                "domain_coverage",
+                "noise_paths",
+                "category_coverage",
+            ):
+                return err(
+                    f"Unknown preset '{preset}'.",
+                    error_type=CLIENT_ERROR,
+                    hint="Allowed presets: stub_disposition, domain_coverage, noise_paths, category_coverage.",
+                )
+            if (
+                any(
+                    p is not None
+                    for p in (entity_types, file_patterns, name_globs, metadata_filters)
+                )
+                or group_by is not None
+                or keys is not None
+            ):
+                return err(
+                    "preset is mutually exclusive with entity_types/file_patterns/name_globs/metadata_filters/group_by/keys.",
+                    error_type=CLIENT_ERROR,
+                    hint="Pass either a preset OR raw filter parameters — not both.",
+                )
+        try:
+            sample_metadata_keys = validate_metadata_keys(sample_metadata_keys)
+        except ValueError as exc:
+            return err(
+                str(exc),
+                error_type=CLIENT_ERROR,
+                hint="sample_metadata_keys must be a list of strings.",
             )
 
         try:
@@ -497,7 +644,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
-                hint="Call list_repos to see available repos.",
+                hint="Call batho_repos(action='list') to see available repos.",
             )
         entry = registry.get(repo_name) if registry else None
         artifact_err = artifact_preflight_error(repo_name, entry)
@@ -518,9 +665,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             artifact_generation = 0
 
         root_path = (
-            str(Path(entry.path).resolve())
-            if entry
-            else str(Path(repo_name).resolve())
+            str(Path(entry.path).resolve()) if entry else str(Path(repo_name).resolve())
         )
         file_by_id = file_paths_by_id(reader, root_path)
         quarantined_ids = (
@@ -528,24 +673,35 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         )
 
         wanted_keys = set(keys) if keys is not None else None
+        entity_type_filter = (
+            {str(t).upper() for t in entity_types} if entity_types else None
+        )
         records: list[dict[str, Any]] = []
         for row in table.to_pylist():
             entity_id = str(row.get("entity_id") or "")
             if entity_id in quarantined_ids:
                 continue
-            metadata = parse_metadata(row.get("metadata_json"))
-            if not metadata_matches(metadata, metadata_filters):
+            entity_type = str(row.get("entity_type") or "(unknown)")
+            if entity_type_filter and entity_type.upper() not in entity_type_filter:
+                continue
+            name = str(row.get("name") or "")
+            if not _matches_globs(name, name_globs):
                 continue
             file_id = row.get("file_id", -1)
             try:
                 file_path = file_by_id.get(int(file_id))
             except (TypeError, ValueError):
                 file_path = None
+            if not _matches_globs(file_path or "", file_patterns):
+                continue
+            metadata = parse_metadata(row.get("metadata_json"))
+            if not metadata_matches(metadata, metadata_filters):
+                continue
             records.append(
                 {
                     "entity_id": entity_id,
-                    "name": str(row.get("name") or ""),
-                    "entity_type": str(row.get("entity_type") or "(unknown)"),
+                    "name": name,
+                    "entity_type": entity_type,
                     "file": file_path,
                     "start_line": row.get("start_line"),
                     "end_line": row.get("end_line"),
@@ -561,6 +717,83 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
                 rec["end_line"] if isinstance(rec["end_line"], int) else -1,
             )
         )
+
+        if preset is not None:
+            preset_sections: list[dict[str, Any]] = []
+            first_party_globs: list[str] | None = None
+            first_party_segs: list[str] = []
+            if preset == "stub_disposition":
+                from batho.modules.enrich.gap_report import (
+                    first_party_segments_from_files,
+                )
+
+                # Derive from the COMPLETE file inventory (file_tracking)
+                # rather than the filtered records — quarantined/generated
+                # dirs still define the repo's namespace layout, and
+                # under-derivation is the dangerous direction (first-party
+                # stubs invisible in the collision table).
+                segs = first_party_segments_from_files(file_by_id.values())
+                first_party_segs = sorted(segs)
+                # Receiver/relative shapes are internal by construction in
+                # every repo — never derivable from the file layout.
+                first_party_globs = sorted(
+                    {f"{seg}.*" for seg in segs}
+                    | {"self.*", "this.*", "super.*", ".*", "..*"}
+                )
+            for spec in _preset_specs(preset):
+                if spec.get("name_globs") is None and spec["label"] == "first_party_collision_check":
+                    spec = {**spec, "name_globs": first_party_globs or []}
+                spec_types = spec.get("entity_types")
+                spec_type_filter = (
+                    {str(t).upper() for t in spec_types} if spec_types else None
+                )
+                spec_records = [
+                    rec
+                    for rec in records
+                    if (
+                        not spec_type_filter
+                        or rec["entity_type"].upper() in spec_type_filter
+                    )
+                    and _matches_globs(rec["name"], spec.get("name_globs"))
+                    and _matches_globs(rec["file"] or "", spec.get("file_patterns"))
+                    and metadata_matches(
+                        rec["metadata"], spec.get("metadata_filters") or []
+                    )
+                ]
+                section = _build_section(
+                    spec["group_by"],
+                    spec_records,
+                    samples=samples,
+                    limit=int(spec.get("top_n", limit)),
+                    offset=offset,
+                    sample_metadata_keys=sample_metadata_keys,
+                )
+                section["label"] = spec["label"]
+                if spec["label"] == "first_party_collision_check":
+                    section["first_party_segments"] = first_party_segs
+                preset_sections.append(section)
+            structured = {
+                "artifact_generation": artifact_generation,
+                "rows_total": rows_total,
+                "rows_scanned": rows_scanned,
+                "sections": preset_sections,
+                "meta": {
+                    "repo": repo_name,
+                    "resolved_via": resolved_via,
+                    "artifact_generation": artifact_generation,
+                    "preset": preset,
+                },
+            }
+            return ToolResult(
+                content=[
+                    TextContent(
+                        type="text",
+                        text=_markdown_summary(structured),
+                    )
+                ],
+                structured_content=structured,
+                meta=result_meta(structured),
+            )
 
         key_stats: dict[str, dict[str, Any]] = {}
 
@@ -607,9 +840,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         for key in sorted(key_stats, key=_key_sort_key):
             stats = key_stats[key]
             count = stats["count"]
-            coverage_pct = (
-                round(count / rows_scanned * 100, 1) if rows_scanned else 0.0
-            )
+            coverage_pct = round(count / rows_scanned * 100, 1) if rows_scanned else 0.0
             distinct_count = len(stats["top"])
             entry_out: dict[str, Any] = {
                 "key": key,
@@ -640,6 +871,9 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         filters_applied: dict[str, Any] = {
             "keys": keys,
             "metadata_filters": metadata_filters,
+            "entity_types": entity_types,
+            "file_patterns": file_patterns,
+            "name_globs": name_globs,
             "include_quarantined": include_quarantined,
             "key_top_values": key_top_values,
         }
@@ -680,6 +914,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
                 offset=offset,
                 filters_applied=filters_applied,
                 include_pagination=False,
+                sample_metadata_keys=sample_metadata_keys,
             )
             pagination = pagination_block(
                 limit=limit,
@@ -708,6 +943,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
                     offset=offset,
                     filters_applied=filters_applied,
                     include_pagination=True,
+                    sample_metadata_keys=sample_metadata_keys,
                 )
                 sections.append(section)
                 meta_sections.append(

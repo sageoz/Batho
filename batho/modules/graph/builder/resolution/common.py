@@ -17,6 +17,7 @@ from batho.modules.extraction.scope_manager import ScopeManager
 if TYPE_CHECKING:
     from batho.core.schemas import Entity
 
+
 def merge_external_scope(target: ScopeManager, source: ScopeManager) -> None:
     """Bulk-merge all global symbols from source into target (write-once, no lock per symbol)."""
     target.merge_global_symbols_from(source)
@@ -25,21 +26,68 @@ def merge_external_scope(target: ScopeManager, source: ScopeManager) -> None:
 # Common stdlib module names across supported languages (Python, Go, Rust, C++).
 # Used by the stdlib-prefix fast-path in resolve_contextual_stubs to quickly
 # resolve stubs that reference well-known standard library modules.
-_STDLIB_MODULE_PREFIXES = frozenset({
-    # Python
-    "std", "os", "re", "sys", "json", "math", "time",
-    "fmt", "io", "net", "sync", "strings", "context",
-    "collections", "pathlib", "datetime", "threading",
-    "subprocess", "logging", "typing", "itertools",
-    "functools", "abc", "copy", "hashlib", "pickle",
-    "sqlite3", "csv", "xml", "html", "urllib",
-    # Node.js / JavaScript / TypeScript
-    "fs", "path", "http", "https", "crypto", "stream",
-    "events", "util", "process", "console", "buffer",
-    "url", "querystring", "tls", "dgram", "dns",
-    "cluster", "readline", "repl", "vm", "zlib", "assert",
-    "timers", "worker_threads", "child_process",
-})
+_STDLIB_MODULE_PREFIXES = frozenset(
+    {
+        # Python
+        "std",
+        "os",
+        "re",
+        "sys",
+        "json",
+        "math",
+        "time",
+        "fmt",
+        "io",
+        "net",
+        "sync",
+        "strings",
+        "context",
+        "collections",
+        "pathlib",
+        "datetime",
+        "threading",
+        "subprocess",
+        "logging",
+        "typing",
+        "itertools",
+        "functools",
+        "abc",
+        "copy",
+        "hashlib",
+        "pickle",
+        "sqlite3",
+        "csv",
+        "xml",
+        "html",
+        "urllib",
+        # Node.js / JavaScript / TypeScript
+        "fs",
+        "path",
+        "http",
+        "https",
+        "crypto",
+        "stream",
+        "events",
+        "util",
+        "process",
+        "console",
+        "buffer",
+        "url",
+        "querystring",
+        "tls",
+        "dgram",
+        "dns",
+        "cluster",
+        "readline",
+        "repl",
+        "vm",
+        "zlib",
+        "assert",
+        "timers",
+        "worker_threads",
+        "child_process",
+    }
+)
 
 
 # ---------------------------------------------------------------------------
@@ -50,26 +98,26 @@ _STDLIB_MODULE_PREFIXES = frozenset({
 # Tagged on every resolved stub so downstream consumers (queries, visualizations,
 # exports) can filter by confidence level.
 _RESOLUTION_CONFIDENCE: dict[str, float] = {
-    "exact_match": 0.95,        # Tier 1: Direct dotpath lookup
-    "stdlib_method": 0.90,      # Tier 2: Stdlib method / module prefix match
-    "package_alias": 0.85,      # Tier 3b: Derived import-namespace alignment (T11)
-    "external_prefix": 0.55,    # Tier 3c: unverified external-prefix member synthesis
-    "parent_chain": 0.75,       # Tier 4: Parent stub chain building
-    "sibling_module": 0.75,     # Tier 4b: Sibling-stub module join (split attribute refs)
-    "relative_path": 0.85,      # T12: importer-relative file specifier ('./', '../', '/');
-                                # T33: Python dotted-relative import ('.writer', '..models')
-    "scope_qualified": 0.70,    # Tier 5: Caller-scope qualified path
-    "receiver_param": 0.90,     # T1: receiver type from annotated parameter (`svc: GraphService`)
-    "receiver_alias": 0.90,     # Receiver-typing layer: import alias from stub metadata (`pa = pyarrow`)
+    "exact_match": 0.95,  # Tier 1: Direct dotpath lookup
+    "stdlib_method": 0.90,  # Tier 2: Stdlib method / module prefix match
+    "package_alias": 0.85,  # Tier 3b: Derived import-namespace alignment (T11)
+    "external_prefix": 0.55,  # Tier 3c: unverified external-prefix member synthesis
+    "parent_chain": 0.75,  # Tier 4: Parent stub chain building
+    "sibling_module": 0.75,  # Tier 4b: Sibling-stub module join (split attribute refs)
+    "relative_path": 0.85,  # T12: importer-relative file specifier ('./', '../', '/');
+    # T33: Python dotted-relative import ('.writer', '..models')
+    "scope_qualified": 0.70,  # Tier 5: Caller-scope qualified path
+    "receiver_param": 0.90,  # T1: receiver type from annotated parameter (`svc: GraphService`)
+    "receiver_alias": 0.90,  # Receiver-typing layer: import alias from stub metadata (`pa = pyarrow`)
     "receiver_assignment": 0.75,  # T1: receiver type from assignment/DI-default flow (`svc = get_svc()`)
-    "receiver_type": 0.65,      # Tier 6: Receiver-type inference (hints, self, static)
+    "receiver_type": 0.65,  # Tier 6: Receiver-type inference (hints, self, static)
     "enclosing_class_method": 0.85,  # T34: intra-class `self.<name>` member on the
-                                     # enclosing class (then its INHERITS chain)
+    # enclosing class (then its INHERITS chain)
     "module_attribute_bounded": 0.70,  # T34: module-bounded constant read — the dotted
-                                       # chain resolves to a first-party module and the
-                                       # trailing attribute has no symbol-level entity
-    "ambiguous": 0.50,          # Tier 6.5: Multiple equally-plausible candidates
-    "unresolved": 0.0,          # Tier 7: No match
+    # chain resolves to a first-party module and the
+    # trailing attribute has no symbol-level entity
+    "ambiguous": 0.50,  # Tier 6.5: Multiple equally-plausible candidates
+    "unresolved": 0.0,  # Tier 7: No match
 }
 
 
@@ -78,16 +126,26 @@ _RESOLUTION_CONFIDENCE: dict[str, float] = {
 # ---------------------------------------------------------------------------
 
 # Entity types a receiver variable's type can resolve to for member lookup.
-_TYPE_LIKE_ENTITY_TYPES = frozenset({
-    EntityType.CLASS, EntityType.STRUCT, EntityType.TRAIT,
-    EntityType.INTERFACE, EntityType.ENUM, EntityType.TYPE_ALIAS,
-})
+_TYPE_LIKE_ENTITY_TYPES = frozenset(
+    {
+        EntityType.CLASS,
+        EntityType.STRUCT,
+        EntityType.TRAIT,
+        EntityType.INTERFACE,
+        EntityType.ENUM,
+        EntityType.TYPE_ALIAS,
+    }
+)
 # Entity types that can be the target of a `var.method()` call.
 
-_CALLABLE_MEMBER_TYPES = frozenset({
-    EntityType.FUNCTION, EntityType.METHOD,
-    EntityType.CONSTRUCTOR, EntityType.PROPERTY,
-})
+_CALLABLE_MEMBER_TYPES = frozenset(
+    {
+        EntityType.FUNCTION,
+        EntityType.METHOD,
+        EntityType.CONSTRUCTOR,
+        EntityType.PROPERTY,
+    }
+)
 
 # T33: entity types a Python relative-import member (`from .writer import f`,
 # `from ..models import RepairResult`) may resolve to — the importing symbol
@@ -122,32 +180,98 @@ _BOUNDED_REL_TYPES = frozenset({RelationshipType.READS, RelationshipType.IMPORTS
 # - _TYPE_NON_TYPE_NAMES: annotation positions carrying no resolvable type
 #   (`-> None`, primitives) — skipped so they yield nothing instead of a
 #   bogus "None"/"int" receiver type.
-_TYPE_CONTAINER_NAMES = frozenset({
-    "list", "dict", "set", "tuple", "frozenset",
-    "List", "Dict", "Tuple", "Set", "FrozenSet",
-    "Sequence", "Mapping", "MutableMapping", "Iterable", "Iterator",
-    "Callable", "Awaitable", "Coroutine",
-    "Promise", "Array", "ReadonlyArray", "Record",
-    "Vec", "HashMap", "HashSet", "Option", "Result", "Maybe",
-    "Literal",
-})
+_TYPE_CONTAINER_NAMES = frozenset(
+    {
+        "list",
+        "dict",
+        "set",
+        "tuple",
+        "frozenset",
+        "List",
+        "Dict",
+        "Tuple",
+        "Set",
+        "FrozenSet",
+        "Sequence",
+        "Mapping",
+        "MutableMapping",
+        "Iterable",
+        "Iterator",
+        "Callable",
+        "Awaitable",
+        "Coroutine",
+        "Promise",
+        "Array",
+        "ReadonlyArray",
+        "Record",
+        "Vec",
+        "HashMap",
+        "HashSet",
+        "Option",
+        "Result",
+        "Maybe",
+        "Literal",
+    }
+)
 
-_TYPE_WRAPPER_NAMES = frozenset({
-    "Optional", "Union", "Annotated", "Type", "type",
-    "Partial", "Required", "NotRequired", "ClassVar", "Final",
-    "Box",
-})
+_TYPE_WRAPPER_NAMES = frozenset(
+    {
+        "Optional",
+        "Union",
+        "Annotated",
+        "Type",
+        "type",
+        "Partial",
+        "Required",
+        "NotRequired",
+        "ClassVar",
+        "Final",
+        "Box",
+    }
+)
 
-_TYPE_NON_TYPE_NAMES = frozenset({
-    "None", "NoneType", "null", "undefined", "void", "Any",
-    "unknown", "never", "Self",
-    # primitives — `x: int`/`-> str` carry no project/std member type
-    "int", "str", "float", "bool", "bytes", "complex",
-    "string", "number", "boolean", "object", "symbol", "bigint",
-    "char", "i8", "i16", "i32", "i64", "i128",
-    "u8", "u16", "u32", "u64", "u128", "usize", "isize",
-    "f16", "f32", "f64",
-})
+_TYPE_NON_TYPE_NAMES = frozenset(
+    {
+        "None",
+        "NoneType",
+        "null",
+        "undefined",
+        "void",
+        "Any",
+        "unknown",
+        "never",
+        "Self",
+        # primitives — `x: int`/`-> str` carry no project/std member type
+        "int",
+        "str",
+        "float",
+        "bool",
+        "bytes",
+        "complex",
+        "string",
+        "number",
+        "boolean",
+        "object",
+        "symbol",
+        "bigint",
+        "char",
+        "i8",
+        "i16",
+        "i32",
+        "i64",
+        "i128",
+        "u8",
+        "u16",
+        "u32",
+        "u64",
+        "u128",
+        "usize",
+        "isize",
+        "f16",
+        "f32",
+        "f64",
+    }
+)
 
 _TYPE_IDENT_RE = re.compile(r"[A-Za-z_]\w*")
 _MEMBER_NAME_SUFFIX_RE_TEMPLATE = r"(?:_\[[0-9a-fA-F]+\])?\Z"
@@ -205,7 +329,7 @@ def _single_call_arg_ident(text: str, arg_start: int) -> str | None:
     m = re.match(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", arg)
     if not m:
         return None
-    rest = arg[m.end():].lstrip()
+    rest = arg[m.end() :].lstrip()
     if not rest:
         return m.group(0)
     if rest.startswith("("):
@@ -217,7 +341,7 @@ def _single_call_arg_ident(text: str, arg_start: int) -> str | None:
             elif ch == ")":
                 d -= 1
                 if d == 0:
-                    return m.group(0) if not rest[j + 1:].strip() else None
+                    return m.group(0) if not rest[j + 1 :].strip() else None
         return None
     return None
 
@@ -255,7 +379,7 @@ def _signature_param_map(signature: str) -> dict[str, tuple[str | None, str | No
             in_default = False
     if rpar < 0:
         return out
-    params_text = signature[lpar + 1:rpar]
+    params_text = signature[lpar + 1 : rpar]
 
     # Split on top-level commas (respecting nested brackets). Same rule as
     # the rpar scan: `<`/`>` count only outside `= …` default regions.
@@ -305,7 +429,7 @@ def _signature_param_map(signature: str) -> dict[str, tuple[str | None, str | No
                     break
             ann = ann_buf[:cut].strip() or None
             if cut < len(ann_buf):
-                default = ann_buf[cut + 1:].strip() or None
+                default = ann_buf[cut + 1 :].strip() or None
         elif rest.startswith("="):
             default = rest[1:].strip() or None
         out[name] = (ann, default)
@@ -330,10 +454,13 @@ def _return_type_name(signature: str | None) -> str | None:
 
 def _member_name_matches(entity_name: str, expected: str) -> bool:
     """``GraphService.get_entity_[800748]`` matches expected ``GraphService.get_entity``."""
-    return re.fullmatch(
-        re.escape(expected) + _MEMBER_NAME_SUFFIX_RE_TEMPLATE,
-        entity_name or "",
-    ) is not None
+    return (
+        re.fullmatch(
+            re.escape(expected) + _MEMBER_NAME_SUFFIX_RE_TEMPLATE,
+            entity_name or "",
+        )
+        is not None
+    )
 
 
 def _external_qualified_name(entity_id: str) -> str | None:
@@ -357,6 +484,7 @@ def _external_qualified_name(entity_id: str) -> str | None:
     tail = tail.rstrip("/")
     return tail.replace("/", ".") or None
 
+
 # targets per document, and docs larger than this are not read for mention
 # tokens.
 _DOC_LINK_MAX_TARGETS = 5
@@ -371,29 +499,140 @@ _DOC_LINK_MAX_BYTES = 1_000_000
 # These are stdlib methods that appear on many types — resolving them to a
 # specific type is not meaningful, and leaving them as unresolved stubs
 # clutters the graph with false "gaps."
-_PRUNABLE_METHOD_NAMES: frozenset[str] = frozenset({
-    # Rust — Option/Result/Iterator/Vec/String/convert methods
-    "unwrap", "unwrap_or", "unwrap_or_else", "expect", "clone", "into", "as_ref",
-    "as_mut", "to_owned", "to_string", "map", "map_err", "and_then", "or", "ok",
-    "err", "is_some", "is_none", "is_ok", "is_err", "iter", "into_iter", "next",
-    "collect", "filter", "fold", "for_each", "enumerate", "zip", "len", "is_empty",
-    "get", "push", "pop", "insert", "remove", "contains", "clear", "extend",
-    "copied", "cloned", "take", "skip", "rev", "chain", "flat_map", "filter_map",
-    "any", "all", "count", "sum", "min", "max", "peekable", "dedup",
-    # JavaScript — Array/String/Promise methods
-    "then", "catch", "finally", "reduce", "forEach", "slice", "splice", "concat",
-    "join", "split", "replace", "trim", "includes", "indexOf", "find", "findIndex",
-    "some", "every", "flat", "flatMap", "sort", "reverse", "fill", "keys", "values",
-    "entries", "charAt", "charCodeAt", "substring", "toLowerCase", "toUpperCase",
-    "padStart", "padEnd", "repeat", "startsWith", "endsWith", "normalize",
-    # Python — list/dict/set/str methods
-    "append", "copy", "index", "items", "update",
-    "setdefault", "popitem", "fromkeys", "add", "discard", "union", "intersection",
-    "difference", "symmetric_difference", "issubset", "issuperset", "format",
-    "encode", "decode", "strip", "lstrip", "rstrip", "partition", "rpartition",
-    "rsplit", "splitlines", "swapcase", "title", "zfill", "isalpha", "isdigit",
-    "isalnum", "isupper", "islower", "isspace",
-})
+_PRUNABLE_METHOD_NAMES: frozenset[str] = frozenset(
+    {
+        # Rust — Option/Result/Iterator/Vec/String/convert methods
+        "unwrap",
+        "unwrap_or",
+        "unwrap_or_else",
+        "expect",
+        "clone",
+        "into",
+        "as_ref",
+        "as_mut",
+        "to_owned",
+        "to_string",
+        "map",
+        "map_err",
+        "and_then",
+        "or",
+        "ok",
+        "err",
+        "is_some",
+        "is_none",
+        "is_ok",
+        "is_err",
+        "iter",
+        "into_iter",
+        "next",
+        "collect",
+        "filter",
+        "fold",
+        "for_each",
+        "enumerate",
+        "zip",
+        "len",
+        "is_empty",
+        "get",
+        "push",
+        "pop",
+        "insert",
+        "remove",
+        "contains",
+        "clear",
+        "extend",
+        "copied",
+        "cloned",
+        "take",
+        "skip",
+        "rev",
+        "chain",
+        "flat_map",
+        "filter_map",
+        "any",
+        "all",
+        "count",
+        "sum",
+        "min",
+        "max",
+        "peekable",
+        "dedup",
+        # JavaScript — Array/String/Promise methods
+        "then",
+        "catch",
+        "finally",
+        "reduce",
+        "forEach",
+        "slice",
+        "splice",
+        "concat",
+        "join",
+        "split",
+        "replace",
+        "trim",
+        "includes",
+        "indexOf",
+        "find",
+        "findIndex",
+        "some",
+        "every",
+        "flat",
+        "flatMap",
+        "sort",
+        "reverse",
+        "fill",
+        "keys",
+        "values",
+        "entries",
+        "charAt",
+        "charCodeAt",
+        "substring",
+        "toLowerCase",
+        "toUpperCase",
+        "padStart",
+        "padEnd",
+        "repeat",
+        "startsWith",
+        "endsWith",
+        "normalize",
+        # Python — list/dict/set/str methods
+        "append",
+        "copy",
+        "index",
+        "items",
+        "update",
+        "setdefault",
+        "popitem",
+        "fromkeys",
+        "add",
+        "discard",
+        "union",
+        "intersection",
+        "difference",
+        "symmetric_difference",
+        "issubset",
+        "issuperset",
+        "format",
+        "encode",
+        "decode",
+        "strip",
+        "lstrip",
+        "rstrip",
+        "partition",
+        "rpartition",
+        "rsplit",
+        "splitlines",
+        "swapcase",
+        "title",
+        "zfill",
+        "isalpha",
+        "isdigit",
+        "isalnum",
+        "isupper",
+        "islower",
+        "isspace",
+    }
+)
 
 
 def _relative_path_key(file_path: Path, fallback: str, root_path: Path) -> str:
@@ -404,6 +643,7 @@ def _relative_path_key(file_path: Path, fallback: str, root_path: Path) -> str:
             return file_path.resolve().relative_to(root_path).as_posix()
         except (ValueError, OSError):
             return fallback.replace("\\", "/")
+
 
 # Public names for cross-package consumers (engine builder modules); the
 # underscore names remain the in-package internal spellings.

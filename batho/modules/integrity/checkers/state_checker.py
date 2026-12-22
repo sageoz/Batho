@@ -79,14 +79,16 @@ class StateConsistencyChecker:
                 started_at = threshold - timedelta(seconds=1)
 
             if started_at < threshold or not workspace_locked:
-                issues.append(Issue(
-                    type="stuck_run",
-                    severity=Severity.WARNING,
-                    table="runs",
-                    identifier={"run_uuid": run.get("run_uuid")},
-                    description=f"Run {run.get('run_uuid')} has been 'running' since {started_at_str}.",
-                    repair_strategy="fail_stuck_run",
-                ))
+                issues.append(
+                    Issue(
+                        type="stuck_run",
+                        severity=Severity.WARNING,
+                        table="runs",
+                        identifier={"run_uuid": run.get("run_uuid")},
+                        description=f"Run {run.get('run_uuid')} has been 'running' since {started_at_str}.",
+                        repair_strategy="fail_stuck_run",
+                    )
+                )
         return issues
 
     def check_file_tracking_consistency(self) -> list[Issue]:
@@ -100,9 +102,7 @@ class StateConsistencyChecker:
         issues = []
         runs = self.db._reader.get_all_runs()
         known_run_ids = {
-            row.get("run_uuid")
-            for row in (runs or [])
-            if isinstance(row, dict)
+            row.get("run_uuid") for row in (runs or []) if isinstance(row, dict)
         }
         tracking = self.db.get_all_file_tracking()
         for file_path, row in tracking.items():
@@ -112,16 +112,18 @@ class StateConsistencyChecker:
                 and last_run_uuid
                 and last_run_uuid not in known_run_ids
             ):
-                issues.append(Issue(
-                    type="tracking_stale_run_ref",
-                    severity=Severity.INFO,
-                    table="file_tracking",
-                    identifier={"file_path": file_path},
-                    description=(
-                        f"File '{file_path}' references unknown run "
-                        f"{last_run_uuid!r} in file_tracking"
-                    ),
-                ))
+                issues.append(
+                    Issue(
+                        type="tracking_stale_run_ref",
+                        severity=Severity.INFO,
+                        table="file_tracking",
+                        identifier={"file_path": file_path},
+                        description=(
+                            f"File '{file_path}' references unknown run "
+                            f"{last_run_uuid!r} in file_tracking"
+                        ),
+                    )
+                )
         return issues
 
     def run(self) -> CheckReport:
@@ -133,13 +135,15 @@ class StateConsistencyChecker:
             issues.extend(self.check_stuck_runs())
             issues.extend(self.check_file_tracking_consistency())
         except Exception as e:
-            issues.append(Issue(
-                type="state_check_error",
-                severity=Severity.ERROR,
-                table="arrow_bundle",
-                identifier={},
-                description=f"Error executing state consistency checks: {e}",
-            ))
+            issues.append(
+                Issue(
+                    type="state_check_error",
+                    severity=Severity.ERROR,
+                    table="arrow_bundle",
+                    identifier={},
+                    description=f"Error executing state consistency checks: {e}",
+                )
+            )
 
         repairs = []
         if not self.dry_run:
@@ -150,12 +154,15 @@ class StateConsistencyChecker:
 
         status = CheckStatus.PASSED
         if issues:
-            status = CheckStatus.FIXED if any(r.success for r in repairs) else CheckStatus.FAILED
+            status = (
+                CheckStatus.FIXED
+                if any(r.success for r in repairs)
+                else CheckStatus.FAILED
+            )
 
         # If any unresolved critical or error issues remain, mark failed
         unresolved = [
-            i for i in issues
-            if not any(r.issue == i and r.success for r in repairs)
+            i for i in issues if not any(r.issue == i and r.success for r in repairs)
         ]
         if any(ui.severity in (Severity.CRITICAL, Severity.ERROR) for ui in unresolved):
             status = CheckStatus.FAILED

@@ -76,7 +76,10 @@ def _download(url: str, dest: Path, timeout: float) -> None:
     deadline = time.monotonic() + MAX_DOWNLOAD_SECONDS
     written = 0
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp, dest.open("wb") as fh:
+        with (
+            urllib.request.urlopen(url, timeout=timeout) as resp,
+            dest.open("wb") as fh,
+        ):
             while chunk := resp.read(1 << 20):
                 written += len(chunk)
                 if written > MAX_PACK_BYTES:
@@ -199,9 +202,7 @@ def fetch_pack(
         if p.is_file() and not p.is_symlink():
             total_bytes += p.stat().st_size
         if member_count > MAX_EXTRACT_MEMBERS:
-            raise SkillsError(
-                f"pack archive exceeds {MAX_EXTRACT_MEMBERS}-member cap"
-            )
+            raise SkillsError(f"pack archive exceeds {MAX_EXTRACT_MEMBERS}-member cap")
         if total_bytes > MAX_EXTRACT_BYTES:
             raise SkillsError(
                 f"pack archive exceeds {MAX_EXTRACT_BYTES}-byte extracted cap"

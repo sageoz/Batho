@@ -1,4 +1,4 @@
-"""batho/mcp/tools_impl/refine_apply_tools.py — legacy registration for refine_trial, refine_apply"""
+"""batho/mcp/tools_impl/refine_apply_tools.py — registration for batho_refine_trial/batho_refine_apply"""
 
 from __future__ import annotations
 
@@ -30,9 +30,8 @@ from batho.mcp.tools_impl.schemas_admin import (
     REFINE_TRIAL_OUTPUT_SCHEMA,
 )
 from batho.modules.storage.arrow_bundle.paths import plugin_files
-from batho.utils.path_sanitizer import PathSecurityError
-
 from batho.utils.logging import get_logger
+from batho.utils.path_sanitizer import PathSecurityError
 
 LOGGER = get_logger(__name__, component="mcp.tools.refine_apply_tools")
 
@@ -52,9 +51,14 @@ def register_refine_apply_tools(app: FastMCP, rt: ToolRuntime) -> None:
         title="Refine Trial",
         output_schema=tool_output_schema(REFINE_TRIAL_OUTPUT_SCHEMA),
         meta=tool_meta("refinement", False),
-        annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True, idempotentHint=False),
+        annotations=ToolAnnotations(
+            readOnlyHint=False,
+            openWorldHint=False,
+            destructiveHint=True,
+            idempotentHint=False,
+        ),
     )
-    def refine_trial(
+    def batho_refine_trial(
         repo: str | None = None,
         mode: str = "shadow",
         budget_minutes: float | None = None,
@@ -69,7 +73,7 @@ def register_refine_apply_tools(app: FastMCP, rt: ToolRuntime) -> None:
         (baseline eval + scratch apply + score). mode="apply" publishes
         accepted candidates immediately but requires
         refinement_loop.unattended_enabled in the repo's batho.yaml.
-        DO NOT USE for publication without evaluation (use refine_apply) or for loop state (use refine_report). Returns the typed outcome with
+        DO NOT USE for publication without evaluation (use batho_refine_apply) or for loop state (use batho_refine_plan). Returns the typed outcome with
         val_bpb before/after, declared target, deltas, and any RB-1 flipped
         files (rejected candidates leave the ruleset automatically).
 
@@ -81,7 +85,11 @@ def register_refine_apply_tools(app: FastMCP, rt: ToolRuntime) -> None:
         try:
             repo_name, reader, resolved_via = app_context.resolve_repo(repo)
         except ValueError as e:
-            return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+            return err(
+                str(e),
+                error_type=CLIENT_ERROR,
+                hint="Call batho_repos(action='list') to see available repos.",
+            )
         _artifact_entry = registry.get(repo_name) if registry else None
         artifact_error = artifact_error_for_resolution(repo_name, _artifact_entry)
         if artifact_error is not None:
@@ -90,7 +98,11 @@ def register_refine_apply_tools(app: FastMCP, rt: ToolRuntime) -> None:
         if entry:
             artifact_err = check_artifact_for_repo(entry)
             if artifact_err:
-                return err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
+                return err(
+                    artifact_err,
+                    error_type=EXTERNAL_ERROR,
+                    hint="Run 'batho build' first to create the artifact.",
+                )
         root = Path(entry.path).resolve() if entry else Path(repo_name).resolve()
 
         from batho.orchestrator.refine_loop import (
@@ -100,6 +112,7 @@ def register_refine_apply_tools(app: FastMCP, rt: ToolRuntime) -> None:
 
         states_before: dict[str, str] = {}
         from batho.orchestrator.plugin_service import plugin_file_state
+
         for p in plugin_files(root):
             states_before[p.name] = plugin_file_state(p)
 
@@ -113,7 +126,8 @@ def register_refine_apply_tools(app: FastMCP, rt: ToolRuntime) -> None:
         )
         if not result.success:
             return err(
-                result.message or f"refine_trial failed (outcome={result.outcome or 'refused'}).",
+                result.message
+                or f"refine_trial failed (outcome={result.outcome or 'refused'}).",
                 error_type=CLIENT_ERROR,
                 hint="Check refinement_loop config (mode/unattended_enabled/budget_minutes); shadow mode is the safe default.",
             )
@@ -122,7 +136,8 @@ def register_refine_apply_tools(app: FastMCP, rt: ToolRuntime) -> None:
         for p in plugin_files(root):
             states_after[p.name] = plugin_file_state(p)
         flipped_files = sorted(
-            name for name, state in states_after.items()
+            name
+            for name, state in states_after.items()
             if state == "discarded" and states_before.get(name) != "discarded"
         )
 
@@ -146,28 +161,45 @@ def register_refine_apply_tools(app: FastMCP, rt: ToolRuntime) -> None:
         ]
         if result.val_bpb_before is not None:
             if result.val_bpb_after is not None:
-                delta = round(float(result.val_bpb_after) - float(result.val_bpb_before), 4)
+                delta = round(
+                    float(result.val_bpb_after) - float(result.val_bpb_before), 4
+                )
                 lines.append(
-                    f"- val_bpb: {result.val_bpb_before} → {result.val_bpb_after} (Δ {delta:+.4f})")
+                    f"- val_bpb: {result.val_bpb_before} → {result.val_bpb_after} (Δ {delta:+.4f})"
+                )
             else:
-                lines.append(f"- val_bpb: {result.val_bpb_before} → (baseline anchored)")
-        lines.append(f"- declared target: {details.get('declared_target') or '—'}"
-                     + (f" (Δ {(details.get('deltas') or {})[details['declared_target']]})"
-                        if details.get("declared_target")
-                        and details.get("declared_target") in (details.get("deltas") or {})
-                        else ""))
+                lines.append(
+                    f"- val_bpb: {result.val_bpb_before} → (baseline anchored)"
+                )
+        lines.append(
+            f"- declared target: {details.get('declared_target') or '—'}"
+            + (
+                f" (Δ {(details.get('deltas') or {})[details['declared_target']]})"
+                if details.get("declared_target")
+                and details.get("declared_target") in (details.get("deltas") or {})
+                else ""
+            )
+        )
         if flipped_files:
             lines.append(f"- RB-1 flipped to discarded: {flipped_files}")
-        res = ToolResult(content=[TextContent(type="text", text="\n".join(lines))], structured_content=structured)
+        res = ToolResult(
+            content=[TextContent(type="text", text="\n".join(lines))],
+            structured_content=structured,
+        )
         return _inject_banner(res, repo_name)
 
     @app.tool(
         title="Refine Apply",
         output_schema=tool_output_schema(REFINE_APPLY_OUTPUT_SCHEMA),
         meta=tool_meta("refinement", False),
-        annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False, destructiveHint=True, idempotentHint=True),
+        annotations=ToolAnnotations(
+            readOnlyHint=False,
+            openWorldHint=False,
+            destructiveHint=True,
+            idempotentHint=True,
+        ),
     )
-    def refine_apply(
+    def batho_refine_apply(
         repo: str | None = None,
         dry_run: bool = False,
         skip_plugins: bool = False,
@@ -189,11 +221,11 @@ def register_refine_apply_tools(app: FastMCP, rt: ToolRuntime) -> None:
         RB-1, replays the journal). Stage 2 applies
         .batho/agent/decisions/decisions.json when it exists (labels,
         merges, splits — idempotent; replayed entries report
-        already_applied). Run refine_trial first; refine_apply publishes
+        already_applied). Run batho_refine_trial first; batho_refine_apply publishes
         what the ruleset currently says. dry_run=True validates and
         previews everything with no writes — the safe first call.
-        DO NOT USE for evaluation (use refine_trial) or loop state (use
-        refine_report). Returns the per-stage report and the refreshed
+        DO NOT USE for evaluation (use batho_refine_trial) or loop state
+        (use batho_refine_plan). Returns the per-stage report and the refreshed
         bundle hash.
 
         Args:
@@ -209,7 +241,11 @@ def register_refine_apply_tools(app: FastMCP, rt: ToolRuntime) -> None:
         try:
             repo_name, reader, resolved_via = app_context.resolve_repo(repo)
         except ValueError as e:
-            return err(str(e), error_type=CLIENT_ERROR, hint="Call list_repos to see available repos.")
+            return err(
+                str(e),
+                error_type=CLIENT_ERROR,
+                hint="Call batho_repos(action='list') to see available repos.",
+            )
         _artifact_entry = registry.get(repo_name) if registry else None
         artifact_error = artifact_error_for_resolution(repo_name, _artifact_entry)
         if artifact_error is not None:
@@ -218,7 +254,11 @@ def register_refine_apply_tools(app: FastMCP, rt: ToolRuntime) -> None:
         if entry:
             artifact_err = check_artifact_for_repo(entry)
             if artifact_err:
-                return err(artifact_err, error_type=EXTERNAL_ERROR, hint="Run 'batho build' first to create the artifact.")
+                return err(
+                    artifact_err,
+                    error_type=EXTERNAL_ERROR,
+                    hint="Run 'batho build' first to create the artifact.",
+                )
         root = Path(entry.path).resolve() if entry else Path(repo_name).resolve()
         confined_decisions_path: Path | None = None
         if decisions_path:
@@ -255,25 +295,34 @@ def register_refine_apply_tools(app: FastMCP, rt: ToolRuntime) -> None:
         communities_report = apply_result.communities_report
 
         def _render_validation_failure(file_errors: list[dict[str, Any]]) -> str:
-            lines = [f"Error: plugin validation failed — apply aborted "
-                     f"({len(file_errors)} file(s) with errors).", ""]
+            lines = [
+                f"Error: plugin validation failed — apply aborted "
+                f"({len(file_errors)} file(s) with errors).",
+                "",
+            ]
             budget = 36
             for fe in sorted(file_errors, key=lambda x: str(x.get("file", ""))):
                 fname = Path(str(fe.get("file", ""))).name or "(unknown file)"
                 errs = [str(e) for e in (fe.get("errors") or [])]
                 lines.append(f"{fname}:")
-                shown, rest = errs[:max(0, budget)], errs[max(0, budget):]
+                shown, rest = errs[: max(0, budget)], errs[max(0, budget) :]
                 for e in shown:
                     lines.append(f"  - {e}")
                 budget -= len(shown)
                 if rest:
-                    lines.append(f"  (+{len(rest)} more errors — see structured_content.validation)")
+                    lines.append(
+                        f"  (+{len(rest)} more errors — see structured_content.validation)"
+                    )
                 if budget <= 0:
-                    lines.append("(further files truncated — see structured_content.validation)")
+                    lines.append(
+                        "(further files truncated — see structured_content.validation)"
+                    )
                     break
                 lines.append("")
-            lines.append("Hint: fix the named files; refine_apply(dry_run=True) "
-                         "re-checks without writing.")
+            lines.append(
+                "Hint: fix the named files; batho_refine_apply(dry_run=True) "
+                "re-checks without writing."
+            )
             return "\n".join(lines)
 
         if apply_result.aborted == "locked":
@@ -289,10 +338,12 @@ def register_refine_apply_tools(app: FastMCP, rt: ToolRuntime) -> None:
                 },
             }
             return ToolResult(
-                content=[TextContent(
-                    type="text",
-                    text=f"Error: {apply_result.error or 'repository is locked'}",
-                )],
+                content=[
+                    TextContent(
+                        type="text",
+                        text=f"Error: {apply_result.error or 'repository is locked'}",
+                    )
+                ],
                 structured_content=structured,
                 is_error=True,
             )
@@ -303,10 +354,18 @@ def register_refine_apply_tools(app: FastMCP, rt: ToolRuntime) -> None:
                 "plugins": plugins_report,
                 "communities": communities_report,
                 "dry_run": dry_run,
-                "meta": {"repo": repo_name, "resolved_via": resolved_via, "aborted": "validation_failed"},
+                "meta": {
+                    "repo": repo_name,
+                    "resolved_via": resolved_via,
+                    "aborted": "validation_failed",
+                },
             }
             return ToolResult(
-                content=[TextContent(type="text", text=_render_validation_failure(file_errors))],
+                content=[
+                    TextContent(
+                        type="text", text=_render_validation_failure(file_errors)
+                    )
+                ],
                 structured_content=structured,
                 is_error=True,
             )
@@ -316,13 +375,26 @@ def register_refine_apply_tools(app: FastMCP, rt: ToolRuntime) -> None:
                 "plugins": plugins_report,
                 "communities": communities_report,
                 "dry_run": dry_run,
-                "meta": {"repo": repo_name, "resolved_via": resolved_via, "aborted": "plugins_apply_failed"},
+                "meta": {
+                    "repo": repo_name,
+                    "resolved_via": resolved_via,
+                    "aborted": "plugins_apply_failed",
+                },
             }
             return ToolResult(
-                content=[TextContent(type="text", text=(
-                    f"Error: plugins apply failed — {apply_result.error or ''}"
-                    + (f" | errors: {plugins_report.get('errors')}" if plugins_report.get("errors") else "")
-                ))],
+                content=[
+                    TextContent(
+                        type="text",
+                        text=(
+                            f"Error: plugins apply failed — {apply_result.error or ''}"
+                            + (
+                                f" | errors: {plugins_report.get('errors')}"
+                                if plugins_report.get("errors")
+                                else ""
+                            )
+                        ),
+                    )
+                ],
                 structured_content=structured,
                 is_error=True,
             )
@@ -340,14 +412,29 @@ def register_refine_apply_tools(app: FastMCP, rt: ToolRuntime) -> None:
         }
         stage_lines = []
         if not skip_plugins:
-            stage_lines.append(f"- plugins: applied={plugins_report.get('applied')} (entities_updated={plugins_report.get('entities_updated')}, rules={plugins_report.get('rules_applied')})")
+            stage_lines.append(
+                f"- plugins: applied={plugins_report.get('applied')} (entities_updated={plugins_report.get('entities_updated')}, rules={plugins_report.get('rules_applied')})"
+            )
         if not skip_communities:
-            stage_lines.append(f"- communities: status={communities_report.get('status', 'skipped')} (applied_entries={communities_report.get('applied_entries', 0)}, skipped={communities_report.get('skipped', 0)})")
-        lines = [f"## Refine Apply{' (dry-run)' if dry_run else ''} — {repo_name}"] + stage_lines
-        res = ToolResult(content=[TextContent(type="text", text="\n".join(lines))], structured_content=structured)
+            stage_lines.append(
+                f"- communities: status={communities_report.get('status', 'skipped')} (applied_entries={communities_report.get('applied_entries', 0)}, skipped={communities_report.get('skipped', 0)})"
+            )
+        lines = [
+            f"## Refine Apply{' (dry-run)' if dry_run else ''} — {repo_name}"
+        ] + stage_lines
+        res = ToolResult(
+            content=[TextContent(type="text", text="\n".join(lines))],
+            structured_content=structured,
+        )
         if communities_failed:
             res = ToolResult(
-                content=[TextContent(type="text", text="\n".join(lines) + f"\n\nError: communities stage reported '{communities_report.get('status')}' — see structured payload.")],
+                content=[
+                    TextContent(
+                        type="text",
+                        text="\n".join(lines)
+                        + f"\n\nError: communities stage reported '{communities_report.get('status')}' — see structured payload.",
+                    )
+                ],
                 structured_content=structured,
                 is_error=True,
             )

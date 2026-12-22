@@ -51,10 +51,10 @@ def register_mcp_parser(subparsers: argparse._SubParsersAction) -> None:
         "--profile",
         choices=PROFILE_NAMES,
         default=None,
-        metavar="{default,harness,harness-apply,all}",
+        metavar="{harness}",
         help=(
             "MCP tool profile to expose. Overrides mcp.profile from "
-            "batho.yaml; defaults to 'default'."
+            "batho.yaml; 'harness' is the only profile and the default."
         ),
     )
     parser.add_argument(
@@ -125,21 +125,10 @@ def _resolve_cli_profile(args: argparse.Namespace, mcp_cfg: dict[str, Any]) -> s
 
 
 def _resolve_cli_tool_filters(
-    profile: str,
     mcp_cfg: dict[str, Any],
     enable_tools: list[str] | None,
 ) -> tuple[set[str] | None, set[str] | None]:
-    from batho.mcp.tools import DEFAULT_DISABLED_TOOLS, resolve_disabled_tools
-
     enable_set = set(enable_tools or [])
-    if profile == "default":
-        disabled = resolve_disabled_tools(mcp_cfg)
-        if disabled is None and enable_set:
-            disabled = set(DEFAULT_DISABLED_TOOLS)
-        if disabled is not None:
-            disabled -= enable_set
-        return disabled, None
-
     if not mcp_cfg.get("enabled", True):
         return set(), set()
     tools_cfg = mcp_cfg.get("tools", {})
@@ -232,9 +221,7 @@ def cmd_mcp(args: argparse.Namespace) -> int:
         return 2
 
     enable_tools = list(getattr(args, "enable_tool", None) or [])
-    disabled, enabled_tools = _resolve_cli_tool_filters(
-        effective_profile, mcp_cfg, enable_tools
-    )
+    disabled, enabled_tools = _resolve_cli_tool_filters(mcp_cfg, enable_tools)
 
     if getattr(args, "list_tools", False):
         return _list_tools_output(
@@ -249,13 +236,9 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     from batho.mcp.server import run_server
 
     session_store = getattr(args, "session_store", None)
-    no_session_auto_resume = bool(
-        getattr(args, "no_session_auto_resume", False)
-    )
+    no_session_auto_resume = bool(getattr(args, "no_session_auto_resume", False))
     raw_sessions = mcp_cfg.get("sessions") if isinstance(mcp_cfg, dict) else None
-    sessions_payload = (
-        dict(raw_sessions) if isinstance(raw_sessions, dict) else {}
-    )
+    sessions_payload = dict(raw_sessions) if isinstance(raw_sessions, dict) else {}
     if session_store is not None:
         from batho.mcp.sessions import SessionConfigError, resolve_store_path
 

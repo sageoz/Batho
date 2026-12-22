@@ -16,13 +16,13 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.ipc as ipc
 
-
 from batho.utils.logging import get_logger
+
 from ..durability import fsync_file
 from .schemas import (
     AGENT_VIEWS_SCHEMA,
-    STORAGE_VIEWS_SCHEMA,
     RELS_VIEWS_SCHEMA,
+    STORAGE_VIEWS_SCHEMA,
 )
 
 LOGGER = get_logger(__name__, component="arrow_bundle_writer")
@@ -84,8 +84,12 @@ class BathoBundleWriter:
         self._lock = threading.Lock()
         self._row_count = 0
 
-        self._agent_buf: dict[str, list[Any]] = {n: [] for n in AGENT_VIEWS_SCHEMA.names}
-        self._storage_buf: dict[str, list[Any]] = {n: [] for n in STORAGE_VIEWS_SCHEMA.names}
+        self._agent_buf: dict[str, list[Any]] = {
+            n: [] for n in AGENT_VIEWS_SCHEMA.names
+        }
+        self._storage_buf: dict[str, list[Any]] = {
+            n: [] for n in STORAGE_VIEWS_SCHEMA.names
+        }
         self._rels_buf: dict[str, list[Any]] = {n: [] for n in RELS_VIEWS_SCHEMA.names}
         # Stub-resolution rewrites applied to the run's rels tmp file at
         # finalize(): stub_id -> (resolved_target_id, confidence, metadata_merge).
@@ -124,19 +128,26 @@ class BathoBundleWriter:
     ) -> None:
         with self._lock:
             import json as _json
+
             for ent in agent.get("entities", []):
                 ent_id = str(ent.get("id", ""))
                 self._agent_buf["file_id"].append(file_id)
                 self._agent_buf["entity_id"].append(ent_id)
                 self._agent_buf["name"].append(str(ent.get("name", "")))
-                self._agent_buf["entity_type"].append(str(ent.get("type") or ent.get("entity_type", "")))
-                self._agent_buf["start_line"].append(int(ent.get("start_line") or ent.get("line") or 0))
+                self._agent_buf["entity_type"].append(
+                    str(ent.get("type") or ent.get("entity_type", ""))
+                )
+                self._agent_buf["start_line"].append(
+                    int(ent.get("start_line") or ent.get("line") or 0)
+                )
                 self._agent_buf["end_line"].append(ent.get("end_line"))
                 self._agent_buf["signature"].append(ent.get("signature"))
                 self._agent_buf["content_hash"].append(
                     ent.get("content_hash") or content_hash
                 )
-                self._agent_buf["is_exported"].append(bool(ent.get("is_exported", False)))
+                self._agent_buf["is_exported"].append(
+                    bool(ent.get("is_exported", False))
+                )
                 self._agent_buf["fqn"].append(ent.get("fqn"))
                 # Stub rows keep their extraction-time metadata (pending
                 # state, caller_scope, target_name) for later merge. For all
@@ -151,9 +162,9 @@ class BathoBundleWriter:
                 ent_meta = ent.get("metadata")
                 if ent_meta and not ent_id.startswith("unresolved:"):
                     ent_meta = {
-                        k: v for k, v in ent_meta.items()
-                        if str(k).startswith("bsg.")
-                        or k in AGENT_METADATA_EXTRA_KEYS
+                        k: v
+                        for k, v in ent_meta.items()
+                        if str(k).startswith("bsg.") or k in AGENT_METADATA_EXTRA_KEYS
                     } or None
                 try:
                     self._agent_buf["metadata_json"].append(
@@ -167,11 +178,19 @@ class BathoBundleWriter:
                 self._storage_buf["file_id"].append(file_id)
                 self._storage_buf["entity_id"].append(str(ent.get("id", "")))
                 raw = ent.get("raw_content")
-                self._storage_buf["raw_content"].append(raw if isinstance(raw, str) else None)
+                self._storage_buf["raw_content"].append(
+                    raw if isinstance(raw, str) else None
+                )
                 rb = ent.get("raw_bytes")
-                self._storage_buf["raw_bytes"].append(rb if isinstance(rb, (bytes, bytearray)) else None)
-                self._storage_buf["leading_ws"].append(glue.get("leading_whitespace") or ent.get("leading_whitespace"))
-                self._storage_buf["trailing_ws"].append(glue.get("trailing_whitespace") or ent.get("trailing_whitespace"))
+                self._storage_buf["raw_bytes"].append(
+                    rb if isinstance(rb, (bytes, bytearray)) else None
+                )
+                self._storage_buf["leading_ws"].append(
+                    glue.get("leading_whitespace") or ent.get("leading_whitespace")
+                )
+                self._storage_buf["trailing_ws"].append(
+                    glue.get("trailing_whitespace") or ent.get("trailing_whitespace")
+                )
                 self._storage_buf["ast_node_type"].append(ent.get("ast_node_type"))
                 self._storage_buf["parent_id"].append(ent.get("parent_id"))
                 self._storage_buf["start_byte"].append(ent.get("start_byte"))
@@ -181,13 +200,24 @@ class BathoBundleWriter:
                 self._rels_buf["file_id"].append(file_id)
                 self._rels_buf["source_id"].append(str(rel.get("source_id", "")))
                 self._rels_buf["target_id"].append(str(rel.get("target_id", "")))
-                self._rels_buf["relation_type"].append(str(rel.get("relation_type") or rel.get("type") or rel.get("relationship_type", "")))
+                self._rels_buf["relation_type"].append(
+                    str(
+                        rel.get("relation_type")
+                        or rel.get("type")
+                        or rel.get("relationship_type", "")
+                    )
+                )
                 meta = rel.get("metadata")
                 import json as _json
-                self._rels_buf["metadata_json"].append(_json.dumps(meta) if meta else None)
+
+                self._rels_buf["metadata_json"].append(
+                    _json.dumps(meta) if meta else None
+                )
                 self._rels_buf["roles"].append(int(rel.get("roles") or 0))
                 _conf = rel.get("confidence")
-                self._rels_buf["confidence"].append(float(_conf) if _conf is not None else 1.0)
+                self._rels_buf["confidence"].append(
+                    float(_conf) if _conf is not None else 1.0
+                )
 
             self._row_count += len(agent.get("entities", [])) + len(rels)
             if self._row_count >= FLUSH_THRESHOLD_ROWS:
@@ -209,14 +239,23 @@ class BathoBundleWriter:
                 self._rels_buf["source_id"].append(str(rel.get("source_id", "")))
                 self._rels_buf["target_id"].append(str(rel.get("target_id", "")))
                 self._rels_buf["relation_type"].append(
-                    str(rel.get("relation_type") or rel.get("type") or rel.get("relationship_type", ""))
+                    str(
+                        rel.get("relation_type")
+                        or rel.get("type")
+                        or rel.get("relationship_type", "")
+                    )
                 )
                 meta = rel.get("metadata")
                 import json as _json
-                self._rels_buf["metadata_json"].append(_json.dumps(meta) if meta else None)
+
+                self._rels_buf["metadata_json"].append(
+                    _json.dumps(meta) if meta else None
+                )
                 self._rels_buf["roles"].append(int(rel.get("roles") or 0))
                 _conf = rel.get("confidence")
-                self._rels_buf["confidence"].append(float(_conf) if _conf is not None else 1.0)
+                self._rels_buf["confidence"].append(
+                    float(_conf) if _conf is not None else 1.0
+                )
 
             self._row_count += len(rels)
             if self._row_count >= FLUSH_THRESHOLD_ROWS:
@@ -227,16 +266,22 @@ class BathoBundleWriter:
             return
 
         self._write_sorted_batch(
-            self._agent_buf, AGENT_VIEWS_SCHEMA,
-            self._agent_path, "_agent_writer",
+            self._agent_buf,
+            AGENT_VIEWS_SCHEMA,
+            self._agent_path,
+            "_agent_writer",
         )
         self._write_sorted_batch(
-            self._storage_buf, STORAGE_VIEWS_SCHEMA,
-            self._storage_path, "_storage_writer",
+            self._storage_buf,
+            STORAGE_VIEWS_SCHEMA,
+            self._storage_path,
+            "_storage_writer",
         )
         self._write_sorted_batch(
-            self._rels_buf, RELS_VIEWS_SCHEMA,
-            self._rels_path, "_rels_writer",
+            self._rels_buf,
+            RELS_VIEWS_SCHEMA,
+            self._rels_path,
+            "_rels_writer",
         )
 
         self._agent_buf = {n: [] for n in AGENT_VIEWS_SCHEMA.names}
@@ -307,7 +352,9 @@ class BathoBundleWriter:
             return
         import json as _json
 
-        stub_ids = pa.array(list(self._stub_rewrites.keys())) if self._stub_rewrites else None
+        stub_ids = (
+            pa.array(list(self._stub_rewrites.keys())) if self._stub_rewrites else None
+        )
         rewritten = 0
         rejected = 0
         demoted = 0
@@ -319,18 +366,32 @@ class BathoBundleWriter:
                     for i in range(reader.num_record_batches):
                         batch = reader.get_batch(i)
                         if stub_ids is not None:
-                            mask = pc.is_in(batch.column("target_id"), value_set=stub_ids)
-                            demote_mask = pc.starts_with(batch.column("target_id"), "unresolved:")
+                            mask = pc.is_in(
+                                batch.column("target_id"), value_set=stub_ids
+                            )
+                            demote_mask = pc.starts_with(
+                                batch.column("target_id"), "unresolved:"
+                            )
                         else:
                             mask = None
-                            demote_mask = pc.starts_with(batch.column("target_id"), "unresolved:")
-                        if mask is not None and not pc.sum(mask).as_py() and not pc.sum(demote_mask).as_py():
+                            demote_mask = pc.starts_with(
+                                batch.column("target_id"), "unresolved:"
+                            )
+                        if (
+                            mask is not None
+                            and not pc.sum(mask).as_py()
+                            and not pc.sum(demote_mask).as_py()
+                        ):
                             w.write_batch(batch)
                             continue
                         cols = batch.to_pydict()
                         tids = cols["target_id"]
                         for j, tid in enumerate(tids):
-                            hit = self._stub_rewrites.get(tid) if self._stub_rewrites else None
+                            hit = (
+                                self._stub_rewrites.get(tid)
+                                if self._stub_rewrites
+                                else None
+                            )
                             if hit is not None:
                                 resolved_id, confidence, meta = hit
                                 if resolved_id.startswith("unresolved:"):
@@ -480,7 +541,9 @@ class BathoBundleWriter:
             try:
                 self._apply_stub_entity_meta()
             except Exception as exc:
-                LOGGER.warning("stub_entity_rewrite_failed", error=str(exc), run_id=self.run_id)
+                LOGGER.warning(
+                    "stub_entity_rewrite_failed", error=str(exc), run_id=self.run_id
+                )
 
         streams: dict[str, Path] = {}
         for name, path in [

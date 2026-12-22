@@ -12,9 +12,6 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-
-from batho.utils.logging import get_logger
-
 from batho_plugin.rule_cache import (
     _compute_source_hashes,
     _load_rules_from_cache,
@@ -29,6 +26,7 @@ from batho_plugin.rule_compile import (
 )
 from batho_plugin.rule_conflicts import _detect_rule_conflicts
 from batho_plugin.rule_discovery import (
+    INACTIVE_PLUGIN_STATES,
     _agent_plugins_dir_for,
     _detect_dependency_issues,
     _discover_packaged_plugins,
@@ -41,9 +39,9 @@ from batho_plugin.rule_discovery import (
     _topological_plugin_order,
 )
 from batho_plugin.rule_models import (
-    RuleDefinition,
     _CACHE_SCHEMA_VERSION,
     _SCHEMA_VERSION,
+    RuleDefinition,
     _register_rule,
     _sort_rules_canonical,
 )
@@ -54,6 +52,8 @@ from batho_plugin.rule_schema import (
     _validate_plugin_document,
 )
 from batho_plugin.rule_seam import facade_callable
+
+from batho.utils.logging import get_logger
 
 _LOGGER = get_logger(__name__, component="bsg_rules")
 
@@ -218,9 +218,7 @@ def _resolve_custom_sources(
             if agent_files:
                 repo_rule_files = _rule_ids_by_plugin_file(custom_rules_dir_files)
                 agent_rule_files = _rule_ids_by_plugin_file(agent_files)
-                for rule_id in sorted(
-                    set(repo_rule_files) & set(agent_rule_files)
-                ):
+                for rule_id in sorted(set(repo_rule_files) & set(agent_rule_files)):
                     repo_path = repo_rule_files[rule_id]
                     log.warning(
                         "rule_shadowed",
@@ -232,36 +230,42 @@ def _resolve_custom_sources(
                             "repo-root definition"
                         ),
                     )
-                    repo_shadowed_rule_ids.setdefault(
-                        repo_path.as_posix(), set()
-                    ).add(rule_id)
+                    repo_shadowed_rule_ids.setdefault(repo_path.as_posix(), set()).add(
+                        rule_id
+                    )
                 custom_rules_dir_files = list(custom_rules_dir_files) + agent_files
     except Exception as exc:
         log.warning("agent_plugins_dir_scan_failed", error=str(exc))
 
     active_dir_files: list[Path] = []
     for _state_path in custom_rules_dir_files:
-        if _plugin_file_state(_state_path) == "discarded":
+        _state = _plugin_file_state(_state_path)
+        if _state in INACTIVE_PLUGIN_STATES:
             log.warning(
                 "plugin_skipped_state",
                 path=_state_path.as_posix(),
-                state="discarded",
-                reason="plugin lifecycle state is discarded (val_bpb RB-1)",
+                state=_state,
+                reason=(
+                    f"plugin lifecycle state is {_state} — excluded from "
+                    "the effective ruleset (val_bpb RB-1 / retirement)"
+                ),
             )
             continue
         active_dir_files.append(_state_path)
     custom_rules_dir_files = active_dir_files
-    if (
-        custom_rules_path is not None
-        and _plugin_file_state(custom_rules_path) == "discarded"
-    ):
-        log.warning(
-            "plugin_skipped_state",
-            path=custom_rules_path.as_posix(),
-            state="discarded",
-            reason="plugin lifecycle state is discarded (val_bpb RB-1)",
-        )
-        custom_rules_path = None
+    if custom_rules_path is not None:
+        _single_state = _plugin_file_state(custom_rules_path)
+        if _single_state in INACTIVE_PLUGIN_STATES:
+            log.warning(
+                "plugin_skipped_state",
+                path=custom_rules_path.as_posix(),
+                state=_single_state,
+                reason=(
+                    f"plugin lifecycle state is {_single_state} — excluded from "
+                    "the effective ruleset (val_bpb RB-1 / retirement)"
+                ),
+            )
+            custom_rules_path = None
 
     return custom_rules_path, custom_rules_dir_files, repo_shadowed_rule_ids
 
@@ -448,13 +452,9 @@ def _load_custom_entries(
                     f"line {line_hint}: {exc}"
                 )
             else:
-                handle_error(
-                    f"Failed to parse custom rule file '{plugin_path}': {exc}"
-                )
+                handle_error(f"Failed to parse custom rule file '{plugin_path}': {exc}")
         except Exception as exc:
-            handle_error(
-                f"Failed to load custom rule file '{plugin_path}': {exc}"
-            )
+            handle_error(f"Failed to load custom rule file '{plugin_path}': {exc}")
 
 
 def _compile_plugin_entries(
@@ -546,9 +546,7 @@ def _record_load_diagnostics(
 
     stats["plugin_files"] = dict(sorted(collector.plugin_files.items()))
     stats["plugin_versions"] = dict(sorted(collector.versions.items()))
-    stats["plugin_schema_versions"] = dict(
-        sorted(collector.schema_versions.items())
-    )
+    stats["plugin_schema_versions"] = dict(sorted(collector.schema_versions.items()))
     stats["dependency_issues"] = dependency_issues
     stats["conflict_warnings"] = conflict_warnings
 
@@ -599,9 +597,7 @@ def _build_cache_payload(
             "shadowed_rules": list(stats.get("shadowed_rules", [])),
             "errors": list(stats.get("errors", [])),
             "plugin_versions": dict(stats.get("plugin_versions", {})),
-            "plugin_schema_versions": dict(
-                stats.get("plugin_schema_versions", {})
-            ),
+            "plugin_schema_versions": dict(stats.get("plugin_schema_versions", {})),
             "plugin_files": dict(stats.get("plugin_files", {})),
             "dependency_issues": list(stats.get("dependency_issues", [])),
             "conflict_warnings": list(stats.get("conflict_warnings", [])),
@@ -642,9 +638,7 @@ def load_effective_rules(
         log,
         "bsg_rule_validation_error",
     )
-    selected_plugins = _select_builtin_plugins(
-        cfg, log, stats, handle_error, quiet
-    )
+    selected_plugins = _select_builtin_plugins(cfg, log, stats, handle_error, quiet)
     (
         custom_rules_path,
         custom_rules_dir_files,

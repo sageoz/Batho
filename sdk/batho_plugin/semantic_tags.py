@@ -12,8 +12,9 @@ from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from batho.core.schemas import Entity, EntityType
 from batho_plugin.rule_match import _entity_usn_tags, _to_relative_posix
+
+from batho.core.schemas import Entity, EntityType
 
 if TYPE_CHECKING:
     from batho.modules.graph.builder.protocol import GraphBackend
@@ -25,186 +26,210 @@ _RE_CAMEL_BOUNDARY = re.compile(r"([a-z0-9])([A-Z])")
 _RE_NON_ALNUM = re.compile(r"[^a-zA-Z0-9]+")
 
 
-_API_HINT_TOKENS = frozenset({
-    "api",
-    "route",
-    "routes",
-    "controller",
-    "controllers",
-    "endpoint",
-    "endpoints",
-    "handler",
-    "handlers",
-    "request",
-    "response",
-    "graphql",
-})
+_API_HINT_TOKENS = frozenset(
+    {
+        "api",
+        "route",
+        "routes",
+        "controller",
+        "controllers",
+        "endpoint",
+        "endpoints",
+        "handler",
+        "handlers",
+        "request",
+        "response",
+        "graphql",
+    }
+)
 
 
-_AUTH_HINT_TOKENS = frozenset({
-    "auth",
-    "oauth",
-    "jwt",
-    "token",
-    "session",
-    "guard",
-    "permission",
-    "authorize",
-    "authentication",
-    "middleware",
-    "security",
-})
+_AUTH_HINT_TOKENS = frozenset(
+    {
+        "auth",
+        "oauth",
+        "jwt",
+        "token",
+        "session",
+        "guard",
+        "permission",
+        "authorize",
+        "authentication",
+        "middleware",
+        "security",
+    }
+)
 
 
-_ORM_HINT_TOKENS = frozenset({
-    "orm",
-    "model",
-    "models",
-    "entity",
-    "entities",
-    "schema",
-    "table",
-    "column",
-    "migration",
-})
+_ORM_HINT_TOKENS = frozenset(
+    {
+        "orm",
+        "model",
+        "models",
+        "entity",
+        "entities",
+        "schema",
+        "table",
+        "column",
+        "migration",
+    }
+)
 
 
-_DB_HINT_TOKENS = frozenset({
-    "db",
-    "database",
-    "query",
-    "queries",
-    "sql",
-    "repo",
-    "repository",
-    "select",
-    "insert",
-    "update",
-    "delete",
-    "find",
-    "fetch",
-    "execute",
-    "cursor",
-})
+_DB_HINT_TOKENS = frozenset(
+    {
+        "db",
+        "database",
+        "query",
+        "queries",
+        "sql",
+        "repo",
+        "repository",
+        "select",
+        "insert",
+        "update",
+        "delete",
+        "find",
+        "fetch",
+        "execute",
+        "cursor",
+    }
+)
 
 
-_ENV_HINT_TOKENS = frozenset({
-    "env",
-    "environment",
-    "config",
-    "setting",
-    "settings",
-    "secret",
-    "token",
-    "apikey",
-    "api",
-    "key",
-    "variable",
-})
+_ENV_HINT_TOKENS = frozenset(
+    {
+        "env",
+        "environment",
+        "config",
+        "setting",
+        "settings",
+        "secret",
+        "token",
+        "apikey",
+        "api",
+        "key",
+        "variable",
+    }
+)
 
 
-_INFRA_PATH_HINT_TOKENS = frozenset({
-    "infra",
-    "infrastructure",
-    "terraform",
-    "k8s",
-    "kubernetes",
-    "helm",
-    "deploy",
-    "deployment",
-    "manifests",
-    "docker",
-    "iac",
-})
+_INFRA_PATH_HINT_TOKENS = frozenset(
+    {
+        "infra",
+        "infrastructure",
+        "terraform",
+        "k8s",
+        "kubernetes",
+        "helm",
+        "deploy",
+        "deployment",
+        "manifests",
+        "docker",
+        "iac",
+    }
+)
 
 
 _INFRA_FILE_SUFFIXES = frozenset({".tf", ".tfvars", ".hcl"})
 
 
-_LOOP_HINT_TOKENS = frozenset({
-    "loop",
-    "iterate",
-    "iterator",
-    "batch",
-    "foreach",
-    "for",
-    "while",
-})
+_LOOP_HINT_TOKENS = frozenset(
+    {
+        "loop",
+        "iterate",
+        "iterator",
+        "batch",
+        "foreach",
+        "for",
+        "while",
+    }
+)
 
 
-_RESOURCE_HINT_TOKENS = frozenset({
-    "open",
-    "connect",
-    "connection",
-    "client",
-    "socket",
-    "stream",
-    "session",
-    "resource",
-    "acquire",
-    "allocate",
-    "create",
-})
+_RESOURCE_HINT_TOKENS = frozenset(
+    {
+        "open",
+        "connect",
+        "connection",
+        "client",
+        "socket",
+        "stream",
+        "session",
+        "resource",
+        "acquire",
+        "allocate",
+        "create",
+    }
+)
 
 
-_CLEANUP_HINT_TOKENS = frozenset({
-    "close",
-    "disconnect",
-    "release",
-    "cleanup",
-    "dispose",
-    "teardown",
-    "shutdown",
-    "stop",
-})
+_CLEANUP_HINT_TOKENS = frozenset(
+    {
+        "close",
+        "disconnect",
+        "release",
+        "cleanup",
+        "dispose",
+        "teardown",
+        "shutdown",
+        "stop",
+    }
+)
 
 
-_EXCEPTION_HINT_TOKENS = frozenset({
-    "except",
-    "catch",
-    "handler",
-    "rescue",
-    "error",
-    "fallback",
-    "ignore",
-    "noop",
-})
+_EXCEPTION_HINT_TOKENS = frozenset(
+    {
+        "except",
+        "catch",
+        "handler",
+        "rescue",
+        "error",
+        "fallback",
+        "ignore",
+        "noop",
+    }
+)
 
 
-_KEY_TOKEN_STOPWORDS = frozenset({
-    "env",
-    "environment",
-    "config",
-    "configuration",
-    "variable",
-    "variables",
-    "setting",
-    "settings",
-    "key",
-    "keys",
-    "secret",
-    "token",
-    "value",
-})
+_KEY_TOKEN_STOPWORDS = frozenset(
+    {
+        "env",
+        "environment",
+        "config",
+        "configuration",
+        "variable",
+        "variables",
+        "setting",
+        "settings",
+        "key",
+        "keys",
+        "secret",
+        "token",
+        "value",
+    }
+)
 
 
-_REFERENCED_IN_GENERIC_TOKENS = frozenset({
-    "app",
-    "service",
-    "name",
-    "env",
-    "environment",
-    "config",
-    "setting",
-    "settings",
-    "key",
-    "secret",
-    "token",
-    "url",
-    "host",
-    "port",
-    "path",
-})
+_REFERENCED_IN_GENERIC_TOKENS = frozenset(
+    {
+        "app",
+        "service",
+        "name",
+        "env",
+        "environment",
+        "config",
+        "setting",
+        "settings",
+        "key",
+        "secret",
+        "token",
+        "url",
+        "host",
+        "port",
+        "path",
+    }
+)
 
 
 def _tokenize_identifier(value: str) -> set[str]:
@@ -218,7 +243,7 @@ def _tokenize_identifier(value: str) -> set[str]:
 def _path_token_set(rel_file_path: str) -> set[str]:
     tokens: set[str] = set()
     # FAST PATH: String split instead of Path.parts
-    parts = rel_file_path.replace('\\', '/').split('/')
+    parts = rel_file_path.replace("\\", "/").split("/")
     for part in parts:
         if part and part != ".":
             tokens.update(_tokenize_identifier(part))
@@ -247,11 +272,11 @@ def _semantic_key_tokens(value: str) -> set[str]:
 
 def _infer_semantic_tags(entity: Entity, rel_file_path: str) -> set[str]:
     tokens = _semantic_tokens_for_entity(entity, rel_file_path)
-    
+
     # FAST PATH: String slicing instead of Path.suffix
-    idx = rel_file_path.rfind('.')
+    idx = rel_file_path.rfind(".")
     suffix = rel_file_path[idx:].lower() if idx != -1 else ""
-    
+
     tags: set[str] = set()
 
     if entity.type in {
@@ -271,12 +296,16 @@ def _infer_semantic_tags(entity: Entity, rel_file_path: str) -> set[str]:
     # decorators that indicate an externally exposed API route, regardless
     # of the function name. This catches functions like `admin_action` that
     # are decorated with `@app.route` / `@router.get` / `@GetMapping`.
-    if entity.type in {
-        EntityType.FUNCTION,
-        EntityType.METHOD,
-        EntityType.CLASS,
-        EntityType.ENTRY_POINT,
-    } and "ApiBoundary" not in tags:
+    if (
+        entity.type
+        in {
+            EntityType.FUNCTION,
+            EntityType.METHOD,
+            EntityType.CLASS,
+            EntityType.ENTRY_POINT,
+        }
+        and "ApiBoundary" not in tags
+    ):
         metadata = entity.metadata if isinstance(entity.metadata, dict) else {}
         decorators = metadata.get("decorators")
         if isinstance(decorators, list):
@@ -288,7 +317,13 @@ def _infer_semantic_tags(entity: Entity, rel_file_path: str) -> set[str]:
                 # Route decorator patterns not covered by _API_HINT_TOKENS
                 if any(
                     pat in dec_str
-                    for pat in ("@app.route", "@router.", "@api_view", "mapping", "endpoint")
+                    for pat in (
+                        "@app.route",
+                        "@router.",
+                        "@api_view",
+                        "mapping",
+                        "endpoint",
+                    )
                 ):
                     tags.add("ApiBoundary")
                     break
@@ -407,7 +442,9 @@ def _apply_semantic_usn_tags(graph: "GraphBackend", root_path: Path) -> int:
             continue
 
         metadata["bsg.usn"] = merged
-        updated_entity = entity.model_copy(update={"metadata": metadata, "type": new_type})
+        updated_entity = entity.model_copy(
+            update={"metadata": metadata, "type": new_type}
+        )
         # update_entity keeps the graph's secondary indexes (_by_type/_by_file)
         # in sync on both backends.
         graph.update_entity(entity_id, updated_entity)

@@ -24,15 +24,15 @@ from batho.mcp._support import (
     tool_meta,
     tool_output_schema,
 )
+from batho.mcp.errors import CLIENT_ERROR, err
 from batho.mcp.graph_builder import estimate_tokens, truncate_to_budget
 from batho.mcp.metadata import parse_metadata
 from batho.mcp.status import (
-    read_table_or_none,
-    table_rows,
     artifact_identity,
+    read_table_or_none,
     reconcile_counts,
+    table_rows,
 )
-from batho.mcp.errors import CLIENT_ERROR, err
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="mcp.merged.overview")
@@ -40,7 +40,7 @@ LOGGER = get_logger(__name__, component="mcp.merged.overview")
 TOOL_NAMES: tuple[str, ...] = ("batho_overview",)
 
 VALID_RESPONSE_FORMATS: tuple[str, ...] = ("summary", "concise", "detailed")
-TOP_COMMUNITIES_LIMIT = 10
+TOP_COMMUNITIES_LIMIT = 12
 QUARANTINE_RATIO_THRESHOLD = 0.25
 STUB_RATIO_THRESHOLD = 0.40
 SUMMARY_SECTION_LIMIT = 5
@@ -56,141 +56,139 @@ COUNT_KEYS: tuple[str, ...] = (
     "non_stub_entities",
 )
 
-SCHEMA: dict[str, Any] = mark_schema({
-    "type": "object",
-    "properties": {
-        "artifact_generation": {"type": "integer"},
-        "counts": {
-            "type": "object",
-            "properties": {
-                key: {"type": ["integer", "null"]} for key in COUNT_KEYS
-            },
-            "required": list(COUNT_KEYS),
-            "additionalProperties": True,
-        },
-        "entity_types": {
-            "type": "array",
-            "items": {
+SCHEMA: dict[str, Any] = mark_schema(
+    {
+        "type": "object",
+        "properties": {
+            "artifact_generation": {"type": "integer"},
+            "counts": {
                 "type": "object",
                 "properties": {
-                    "type": {"type": "string"},
-                    "count": {"type": "integer"},
+                    key: {"type": ["integer", "null"]} for key in COUNT_KEYS
                 },
-                "required": ["type", "count"],
+                "required": list(COUNT_KEYS),
                 "additionalProperties": True,
             },
-        },
-        "languages": {
-            "type": "array",
-            "items": {
+            "entity_types": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "type": {"type": "string"},
+                        "count": {"type": "integer"},
+                    },
+                    "required": ["type", "count"],
+                    "additionalProperties": True,
+                },
+            },
+            "languages": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "language": {"type": "string"},
+                        "count": {"type": "integer"},
+                    },
+                    "required": ["language", "count"],
+                    "additionalProperties": True,
+                },
+            },
+            "categories": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "category": {"type": "string"},
+                        "count": {"type": "integer"},
+                    },
+                    "required": ["category", "count"],
+                    "additionalProperties": True,
+                },
+            },
+            "domains": {
                 "type": "object",
                 "properties": {
-                    "language": {"type": "string"},
-                    "count": {"type": "integer"},
-                },
-                "required": ["language", "count"],
-                "additionalProperties": True,
-            },
-        },
-        "categories": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "category": {"type": "string"},
-                    "count": {"type": "integer"},
-                },
-                "required": ["category", "count"],
-                "additionalProperties": True,
-            },
-        },
-        "domains": {
-            "type": "object",
-            "properties": {
-                "total_domains": {"type": ["integer", "null"]},
-                "covered_entities": {"type": ["integer", "null"]},
-                "top": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "domain": {"type": "string"},
-                            "count": {"type": "integer"},
+                    "total_domains": {"type": ["integer", "null"]},
+                    "covered_entities": {"type": ["integer", "null"]},
+                    "top": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "domain": {"type": "string"},
+                                "count": {"type": "integer"},
+                            },
+                            "required": ["domain", "count"],
+                            "additionalProperties": True,
                         },
-                        "required": ["domain", "count"],
-                        "additionalProperties": True,
                     },
                 },
+                "required": ["total_domains", "top", "covered_entities"],
+                "additionalProperties": True,
             },
-            "required": ["total_domains", "top", "covered_entities"],
-            "additionalProperties": True,
-        },
-        "top_communities": {
-            "type": "array",
-            "items": {
+            "top_communities": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "community_id": {"type": "integer"},
+                        "label": {"type": "string"},
+                        "label_source": {"type": "string"},
+                        "entity_count": {"type": "integer"},
+                        "file_count": {"type": "integer"},
+                    },
+                    "required": [
+                        "community_id",
+                        "label",
+                        "label_source",
+                        "entity_count",
+                        "file_count",
+                    ],
+                    "additionalProperties": True,
+                },
+            },
+            "quality_warnings": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "code": {"type": "string"},
+                        "severity": {"type": "string"},
+                        "message": {"type": "string"},
+                        "count": {"type": "integer"},
+                    },
+                    "required": ["code", "severity", "message"],
+                    "additionalProperties": True,
+                },
+            },
+            "meta": {
                 "type": "object",
                 "properties": {
-                    "community_id": {"type": "integer"},
-                    "label": {"type": "string"},
-                    "label_source": {"type": "string"},
-                    "entity_count": {"type": "integer"},
-                    "file_count": {"type": "integer"},
+                    "repo": {"type": "string"},
+                    "resolved_via": {"type": "string"},
+                    "artifact_generation": {"type": "integer"},
+                    "tokens_used": {"type": "integer"},
+                    "token_budget": {"type": "integer"},
+                    "truncated": {"type": "boolean"},
                 },
-                "required": [
-                    "community_id",
-                    "label",
-                    "label_source",
-                    "entity_count",
-                    "file_count",
-                ],
+                "required": ["repo", "resolved_via", "artifact_generation"],
                 "additionalProperties": True,
             },
         },
-        "quality_warnings": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "code": {"type": "string"},
-                    "severity": {"type": "string"},
-                    "message": {"type": "string"},
-                    "count": {"type": "integer"},
-                },
-                "required": ["code", "severity", "message"],
-                "additionalProperties": True,
-            },
-        },
-        "meta": {
-            "type": "object",
-            "properties": {
-                "repo": {"type": "string"},
-                "resolved_via": {"type": "string"},
-                "artifact_generation": {"type": "integer"},
-                "tokens_used": {"type": "integer"},
-                "token_budget": {"type": "integer"},
-                "truncated": {"type": "boolean"},
-            },
-            "required": ["repo", "resolved_via", "artifact_generation"],
-            "additionalProperties": True,
-        },
-    },
-    "required": [
-        "artifact_generation",
-        "counts",
-        "entity_types",
-        "languages",
-        "categories",
-        "domains",
-        "top_communities",
-        "quality_warnings",
-        "meta",
-    ],
-    "additionalProperties": True,
-})
-
-
-
-
+        "required": [
+            "artifact_generation",
+            "counts",
+            "entity_types",
+            "languages",
+            "categories",
+            "domains",
+            "top_communities",
+            "quality_warnings",
+            "meta",
+        ],
+        "additionalProperties": True,
+    }
+)
 
 
 def _metadata_values(meta: dict[str, Any], key: str) -> list[str]:
@@ -245,7 +243,28 @@ def _community_entry(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _top_communities(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _overview_top_n(root: str) -> int:
+    try:
+        from batho.core.config.loader import get_config_for_root
+
+        cfg = get_config_for_root(Path(root)).get("community_detection") or {}
+        if hasattr(cfg, "model_dump"):
+            cfg = cfg.model_dump()
+        if isinstance(cfg, dict):
+            value = safe_int(cfg.get("overview_top_n"), TOP_COMMUNITIES_LIMIT)
+            if value >= 1:
+                return value
+    except Exception as exc:
+        LOGGER.debug(
+            "overview_top_n_config_unavailable",
+            error_type=type(exc).__name__,
+        )
+    return TOP_COMMUNITIES_LIMIT
+
+
+def _top_communities(
+    rows: list[dict[str, Any]], limit: int = TOP_COMMUNITIES_LIMIT
+) -> list[dict[str, Any]]:
     live = [row for row in rows if row.get("absorbed_into") is None]
     live.sort(
         key=lambda row: (
@@ -253,7 +272,7 @@ def _top_communities(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             safe_int(row.get("community_id"), 0),
         )
     )
-    return [_community_entry(row) for row in live[:TOP_COMMUNITIES_LIMIT]]
+    return [_community_entry(row) for row in live[:limit]]
 
 
 def _dangling_edge_count(rels_table: Any) -> int | None:
@@ -313,7 +332,9 @@ def _quality_warnings(
             isinstance(delta.get(key), int)
             for key in ("entities", "relationships", "files")
         ):
-            drift_count = sum(abs(delta[key]) for key in ("entities", "relationships", "files"))
+            drift_count = sum(
+                abs(delta[key]) for key in ("entities", "relationships", "files")
+            )
             _add(
                 "count_drift",
                 (
@@ -477,9 +498,7 @@ def _render_markdown(
     lines.extend(["", "### Quality Warnings"])
     if quality_warnings:
         for warning in quality_warnings:
-            count_s = (
-                f" (count: {warning['count']})" if "count" in warning else ""
-            )
+            count_s = f" (count: {warning['count']})" if "count" in warning else ""
             lines.append(
                 f"- [{warning['severity']}] {warning['code']}{count_s}: {warning['message']}"
             )
@@ -511,12 +530,12 @@ def register(app: FastMCP, ctx: Any) -> None:
         """One-call read-only orientation: counts, breakdowns, communities, quality warnings.
 
         USE FIRST in any unfamiliar codebase or workflow to obtain a deterministic
-        orientation snapshot without chaining graph_overview, batho_status, and
-        get_communities. DO NOT USE for entity-level detail (use get_entity) or
-        raw artifact rows (use read_artifact_table); nothing is written.
+        orientation snapshot without chaining separate status, community,
+        and quality queries. DO NOT USE for entity-level detail (use
+        batho_entity) or raw artifact rows (use batho_table); nothing is written.
 
         Args:
-            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder: sticky default (set_default_repo) → sole repo with an artifact → most recently built repo with an artifact (deterministic). See batho_status.
+            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder: sticky default (set via batho_repos) → sole repo with an artifact → most recently built repo with an artifact (deterministic). See batho_status.
             response_format: Markdown verbosity: 'summary' (default), 'concise', or 'detailed'.
             max_tokens: Maximum tokens for the content field. Default: 25000.
         """
@@ -526,7 +545,11 @@ def register(app: FastMCP, ctx: Any) -> None:
                 error_type=CLIENT_ERROR,
                 hint=f"Allowed response formats: {list(VALID_RESPONSE_FORMATS)}.",
             )
-        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
+        if (
+            isinstance(max_tokens, bool)
+            or not isinstance(max_tokens, int)
+            or max_tokens < 1
+        ):
             return err(
                 "max_tokens must be a positive integer.",
                 error_type=CLIENT_ERROR,
@@ -539,7 +562,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
-                hint="Call list_repos to see available repos.",
+                hint="Call batho_repos(action='list') to see available repos.",
             )
 
         entry = ctx.registry.get(repo_name) if ctx.registry else None
@@ -560,7 +583,9 @@ def register(app: FastMCP, ctx: Any) -> None:
 
         counts: dict[str, Any] = {
             "entities": int(agent_table.num_rows) if agent_table is not None else None,
-            "relationships": int(rels_table.num_rows) if rels_table is not None else None,
+            "relationships": (
+                int(rels_table.num_rows) if rels_table is not None else None
+            ),
             "files": int(files_table.num_rows) if files_table is not None else None,
             "runs": int(runs_table.num_rows) if runs_table is not None else None,
             "unresolved_stub_entities": None,
@@ -586,7 +611,9 @@ def register(app: FastMCP, ctx: Any) -> None:
             for row in rows:
                 entity_type = str(row.get("entity_type") or "")
                 if entity_type:
-                    entity_type_counts[entity_type] = entity_type_counts.get(entity_type, 0) + 1
+                    entity_type_counts[entity_type] = (
+                        entity_type_counts.get(entity_type, 0) + 1
+                    )
                 entity_id = str(row.get("entity_id") or "")
                 if entity_id.startswith("unresolved:"):
                     unresolved_stubs += 1
@@ -651,7 +678,9 @@ def register(app: FastMCP, ctx: Any) -> None:
         communities_rows = (
             table_rows(communities_table) if communities_table is not None else []
         )
-        top_communities = _top_communities(communities_rows)
+        top_communities = _top_communities(
+            communities_rows, _overview_top_n(root)
+        )
 
         reconcile = reconcile_counts(reader)
         enrich_available = _enrich_artifacts_available(reader)

@@ -128,9 +128,7 @@ def _path_segment_match(query: str, file_path: str) -> bool:
     nq = _norm_segment(query)
     if not nq:
         return False
-    return any(
-        nq in _norm_segment(seg) for seg in PurePosixPath(file_path).parts
-    )
+    return any(nq in _norm_segment(seg) for seg in PurePosixPath(file_path).parts)
 
 
 _TEST_DIR_SEGMENTS = frozenset(
@@ -197,9 +195,7 @@ def score_hit(
     fqn = str(row.get("fqn") or "")
     if (fqn and query in fqn) or path_match:
         score += SCORE_FQN_PATH
-    if language and any(
-        sep in query for sep in LANGUAGE_SEPARATORS.get(language, ())
-    ):
+    if language and any(sep in query for sep in LANGUAGE_SEPARATORS.get(language, ())):
         score += SCORE_LANGUAGE_HINT
     if is_test:
         score += SCORE_TEST_PATH

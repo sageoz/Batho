@@ -18,9 +18,6 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
-from batho.utils.hash import compute_bytes_hash
-from batho.utils.logging import get_logger
-
 from batho.core.schemas import (
     Entity,
     EntityType,
@@ -29,6 +26,8 @@ from batho.core.schemas import (
     ReconstructionError,
     ReconstructionResult,
 )
+from batho.utils.hash import compute_bytes_hash
+from batho.utils.logging import get_logger
 
 logger = get_logger(__name__, operation="reconstructor")
 
@@ -173,17 +172,11 @@ class FileReconstructor:
         else:
             independent_total = None
         observed_extent = max(
-            (
-                e.end_byte
-                for e in entities
-                if self._entity_byte_length(e) is not None
-            ),
+            (e.end_byte for e in entities if self._entity_byte_length(e) is not None),
             default=0,
         )
         total_bytes = (
-            independent_total
-            if independent_total is not None
-            else observed_extent
+            independent_total if independent_total is not None else observed_extent
         )
 
         # --- Resolve original hash ---
@@ -221,9 +214,7 @@ class FileReconstructor:
         if merged_spans:
             if merged_spans[0][0] > 0:
                 gap_ranges.append((0, merged_spans[0][0]))
-            for (_, prev_end), (next_start, _) in zip(
-                merged_spans, merged_spans[1:]
-            ):
+            for (_, prev_end), (next_start, _) in zip(merged_spans, merged_spans[1:]):
                 if next_start > prev_end:
                     gap_ranges.append((prev_end, next_start))
             if merged_spans[-1][1] < total_bytes:
@@ -245,9 +236,7 @@ class FileReconstructor:
                 else (1.0 if not gap_ranges else 0.0)
             )
             if independent_total is not None:
-                coverage_ok = (
-                    not gap_ranges and covered_bytes >= independent_total
-                )
+                coverage_ok = not gap_ranges and covered_bytes >= independent_total
                 coverage_status = "exact" if coverage_ok else "gapped"
             else:
                 coverage_ok = False
@@ -309,18 +298,13 @@ class FileReconstructor:
             reconstructed_hash=reconstructed_hash,
             hash_match=hash_match,
             entity_count=len(entities),
-            gap_count=sum(
-                1
-                for e in selected
-                if e.type == EntityType.SYNTAX_GLUE
-            ),
+            gap_count=sum(1 for e in selected if e.type == EntityType.SYNTAX_GLUE),
             byte_coverage=round(byte_coverage, 4),
             reconstruction_time_ms=elapsed_ms,
             errors=[],
             warnings=warnings,
             coverage_status=coverage_status,
         )
-
 
     def reconstruct_from_snapshot(
         self,
@@ -420,7 +404,8 @@ class FileReconstructor:
         without raw_bytes/raw_content are skipped.
         """
         eligible = [
-            e for e in entities
+            e
+            for e in entities
             if (e.raw_bytes is not None or e.raw_content is not None)
             and e.end_byte > e.start_byte
         ]

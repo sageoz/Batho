@@ -34,6 +34,7 @@ import zstandard as zstd
 from batho.utils.file_io import InterProcessLock
 from batho.utils.logging import get_logger
 from batho.utils.path_sanitizer import PathSecurityError, is_safe_filename, safe_join
+
 from ..durability import atomic_replace, write_text_atomic
 from .schemas import BUNDLE_SCHEMA_VERSION
 
@@ -120,9 +121,7 @@ class BathoBundleManager:
         self._manifest_size: int | None = None
         self._manifest_inode: int | None = None
         self._manifest_lock = threading.Lock()
-        self._transaction_lock_path = _resolve_lock_path(
-            self.artifact_dir, lock_path
-        )
+        self._transaction_lock_path = _resolve_lock_path(self.artifact_dir, lock_path)
 
     def create_layout(self) -> Path:
         """Writer-only layout creation; read paths never call this."""
@@ -248,7 +247,9 @@ class BathoBundleManager:
                 manifest.update(extra_meta)
 
             self._write_manifest_atomic(manifest)
-        LOGGER.info("bundle_generation_committed", generation=next_gen, run_uuid=run_uuid)
+        LOGGER.info(
+            "bundle_generation_committed", generation=next_gen, run_uuid=run_uuid
+        )
         return next_gen
 
     def update_simple_table(self, logical_name: str, path: Path, run_uuid: str) -> int:
@@ -356,7 +357,9 @@ class BathoBundleManager:
     # ZIP export (transport artifact)
     # ------------------------------------------------------------------
 
-    def export_artifact(self, output_zip_path: Path, bsg_current_dir: Path | None = None) -> None:
+    def export_artifact(
+        self, output_zip_path: Path, bsg_current_dir: Path | None = None
+    ) -> None:
         """Pack active-generation files into a transport ZIP with zstd-compressed IPC members.
 
         Called exclusively by batho export. The ZIP contains:
@@ -391,7 +394,8 @@ class BathoBundleManager:
                 bsg_ipc_paths[logical] = ipc_file
 
         with zipfile.ZipFile(
-            output_zip_path, "w",
+            output_zip_path,
+            "w",
             compression=zipfile.ZIP_DEFLATED,
             compresslevel=1,
         ) as zf:
@@ -428,7 +432,9 @@ class BathoBundleManager:
     # ZIP unpack (batho load)
     # ------------------------------------------------------------------
 
-    def unpack_artifact(self, zip_path: Path, bsg_target_dir: Path | None = None) -> dict[str, Any]:
+    def unpack_artifact(
+        self, zip_path: Path, bsg_target_dir: Path | None = None
+    ) -> dict[str, Any]:
         """Unpack a transport ZIP into artifact_dir as plain .ipc files.
 
         If bsg_target_dir is provided and the ZIP contains bsg/ members,
@@ -489,7 +495,7 @@ class BathoBundleManager:
                         continue
 
                     if member.startswith("bsg/"):
-                        logical = member[len("bsg/"):].replace(".ipc.zst", "")
+                        logical = member[len("bsg/") :].replace(".ipc.zst", "")
                         if not is_safe_filename(logical):
                             raise PathSecurityError(
                                 f"Unsafe ZIP member path detected: {member}"

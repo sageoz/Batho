@@ -32,8 +32,8 @@ from batho.mcp._support import (
     tool_meta,
     tool_output_schema,
 )
-from batho.mcp.graph_builder import estimate_tokens, truncate_to_budget
 from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
+from batho.mcp.graph_builder import estimate_tokens, truncate_to_budget
 from batho.modules.graph.community_decisions import compute_member_digest
 from batho.modules.storage.arrow_bundle.paths import review_dir
 from batho.utils.logging import get_logger
@@ -149,8 +149,6 @@ _MEMBER_ENTRY_SCHEMA: dict[str, Any] = {
 }
 
 
-
-
 _META_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -201,12 +199,6 @@ SCHEMA: dict[str, Any] = {
 }
 
 
-
-
-
-
-
-
 def _optional_int(value: Any) -> int | None:
     if value is None:
         return None
@@ -237,7 +229,7 @@ def _dominant_dirs(row: dict[str, Any], root: Path, top: int = 3) -> list[str]:
         normalized = str(fp).replace("\\", "/")
         d = normalized.rsplit("/", 1)[0]
         if d.startswith(root_str):
-            d = d[len(root_str):] or "/"
+            d = d[len(root_str) :] or "/"
         counts[d] = counts.get(d, 0) + 1
     return [d for d, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:top]]
 
@@ -470,12 +462,7 @@ def _pagination_for(
     legacy_default: bool = False,
 ) -> dict[str, Any]:
     effective_limit = limit
-    if (
-        legacy_default
-        and limit == DEFAULT_LIMIT
-        and offset == 0
-        and returned == total
-    ):
+    if legacy_default and limit == DEFAULT_LIMIT and offset == 0 and returned == total:
         effective_limit = total
     return pagination_block(
         limit=effective_limit,
@@ -517,9 +504,7 @@ def _validate_community_ids(
                     "No live communities are available; pass "
                     "include_absorbed=true to include absorbed rows."
                 )
-            return None, (
-                f"Unknown community ids: {unknown}. {hint}"
-            )
+            return None, (f"Unknown community ids: {unknown}. {hint}")
     return parsed, None
 
 
@@ -574,8 +559,7 @@ def _load_cards(
         selected = [
             card
             for card in bundle_cards
-            if wanted is None
-            or safe_int(card.get("community_id"), -1) in wanted
+            if wanted is None or safe_int(card.get("community_id"), -1) in wanted
         ]
         return selected, "bundle"
     return _derive_cards(rows, by_id, root, community_ids), "derived"
@@ -618,9 +602,8 @@ def build_candidate_graph_view(
     degrees: dict[str, int] = {}
     try:
         agent_table = safe_table(reader, "agent_views")
-        if (
-            agent_table.num_rows > 0
-            and {"entity_id", "entity_type"} <= set(agent_table.schema.names)
+        if agent_table.num_rows > 0 and {"entity_id", "entity_type"} <= set(
+            agent_table.schema.names
         ):
             ids = agent_table.column("entity_id")
             types = agent_table.column("entity_type").to_pylist()
@@ -633,9 +616,8 @@ def build_candidate_graph_view(
                     continue
                 entities[eid_str] = _CandidateEntity(str(etype or ""))
         rels_table = safe_table(reader, "rels_views")
-        if (
-            rels_table.num_rows > 0
-            and {"source_id", "target_id"} <= set(rels_table.schema.names)
+        if rels_table.num_rows > 0 and {"source_id", "target_id"} <= set(
+            rels_table.schema.names
         ):
             sources = rels_table.column("source_id").to_pylist()
             targets = rels_table.column("target_id").to_pylist()
@@ -799,15 +781,11 @@ def _render_markdown(
                 f"{entry.get('member_total', 0)} members "
                 f"(offset {entry.get('pagination', {}).get('offset', 0)})"
             )
-            shown_members = (
-                slice_members if limit is None else slice_members[:10]
-            )
+            shown_members = slice_members if limit is None else slice_members[:10]
             for member_id in shown_members:
                 lines.append(f"  - {member_id}")
             if limit is not None and len(slice_members) > len(shown_members):
-                lines.append(
-                    f"  - … {len(slice_members) - len(shown_members)} more"
-                )
+                lines.append(f"  - … {len(slice_members) - len(shown_members)} more")
     return "\n".join(lines)
 
 
@@ -846,7 +824,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         candidates, paginated member lists, and full provenance rows
         (labels, label_source/model, parentage, absorption, digests).
         DO NOT USE for entity lookup (use batho_entity) or raw table reads
-        (use read_artifact_table). Labels come only from the communities
+        (use batho_table). Labels come only from the communities
         table; nothing is written.
 
         Args:
@@ -937,7 +915,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
-                hint="Call list_repos to see available repos.",
+                hint="Call batho_repos(action='list') to see available repos.",
             )
 
         entry = registry.get(repo_name) if registry else None
@@ -1046,15 +1024,11 @@ def register(app: FastMCP, ctx: Any) -> None:
             bundle_digests = _digest_map(root)
             wanted = set(parsed_ids or [])
             matched = [
-                row
-                for row in rows
-                if not wanted or _community_id(row) in wanted
+                row for row in rows if not wanted or _community_id(row) in wanted
             ]
             matched.sort(key=_community_id)
             page_rows = matched[offset : offset + limit]
-            detail_rows = [
-                _detail_row(row, bundle_digests) for row in page_rows
-            ]
+            detail_rows = [_detail_row(row, bundle_digests) for row in page_rows]
             page_member_ids: list[str] = []
             for row in page_rows:
                 page_member_ids.extend(
@@ -1103,9 +1077,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                     returned=len(kept),
                 )
             page_member_ids = []
-            raw_by_id = {
-                _community_id(row): row for row in rows
-            }
+            raw_by_id = {_community_id(row): row for row in rows}
             for card in kept:
                 raw_row = raw_by_id.get(safe_int(card.get("community_id"), -1))
                 if raw_row is not None:
@@ -1131,9 +1103,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             if citations_truncated:
                 structured["meta"]["citations_truncated"] = True
         elif detail == "candidates":
-            all_candidates, source = _load_candidates(
-                root, rows, reader=reader
-            )
+            all_candidates, source = _load_candidates(root, rows, reader=reader)
             page = all_candidates[offset : offset + limit]
             pagination = _pagination_for(
                 limit=limit,

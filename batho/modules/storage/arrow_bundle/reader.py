@@ -20,6 +20,7 @@ import pyarrow as pa
 import pyarrow.ipc as ipc
 
 from batho.utils.logging import get_logger
+
 from .manager import BathoBundleManager
 
 LOGGER = get_logger(__name__, component="arrow_bundle_reader")
@@ -95,7 +96,10 @@ class BathoBundleReader:
 
             # Every mutable table is generation-stamped: a new generation
             # changes the active path, so path equality is exact coherence.
-            if logical_name in self._tables and self._cached_paths.get(logical_name) == active_path:
+            if (
+                logical_name in self._tables
+                and self._cached_paths.get(logical_name) == active_path
+            ):
                 return self._tables[logical_name]
 
             # Invalidate old cache
@@ -141,7 +145,9 @@ class BathoBundleReader:
         if table.num_rows == 0:
             return {}
 
-        file_ids = table.column("file_id").combine_chunks().to_numpy(zero_copy_only=False)
+        file_ids = (
+            table.column("file_id").combine_chunks().to_numpy(zero_copy_only=False)
+        )
         if len(file_ids) == 0:
             return {}
 
@@ -234,6 +240,7 @@ class BathoBundleReader:
         if table.num_rows == 0:
             return None
         import pyarrow.compute as pc
+
         mask = pc.equal(table.column("file_path"), file_path)
         sliced = table.filter(mask)
         if sliced.num_rows == 0:
@@ -246,6 +253,7 @@ class BathoBundleReader:
         if table.num_rows == 0:
             return []
         import pyarrow.compute as pc
+
         mask = pc.equal(table.column("is_indexed"), False)
         return table.filter(mask).to_pylist()
 
@@ -273,6 +281,7 @@ class BathoBundleReader:
         if table.num_rows == 0:
             return None
         import pyarrow.compute as pc
+
         mask = pc.equal(table.column("run_uuid"), run_uuid)
         rows = table.filter(mask).to_pylist()
         return rows[0] if rows else None
@@ -339,22 +348,27 @@ class BathoBundleReader:
         if table.num_rows == 0:
             return []
         import pyarrow.compute as pc
+
         mask = pc.equal(table.column("entity_id"), entity_id)
         result = table.filter(mask)
         rows = result.to_pylist()
 
         runs = self.get_all_runs()
-        run_times = {r.get("run_uuid"): r.get("completed_at", "") or r.get("started_at", "") for r in runs}
+        run_times = {
+            r.get("run_uuid"): r.get("completed_at", "") or r.get("started_at", "")
+            for r in runs
+        }
 
         threshold = since_completed_at
         if since_run_uuid and not threshold:
             threshold = run_times.get(since_run_uuid)
 
         if threshold:
-            rows = [r for r in rows if run_times.get(r.get("run_uuid", ""), "") >= threshold]
+            rows = [
+                r for r in rows if run_times.get(r.get("run_uuid", ""), "") >= threshold
+            ]
 
         return rows
-
 
     # ------------------------------------------------------------------
     # Run artifacts reads
@@ -365,6 +379,7 @@ class BathoBundleReader:
         if table.num_rows == 0:
             return None
         import pyarrow.compute as pc
+
         mask = pc.equal(table.column("run_uuid"), run_uuid)
         rows = table.filter(mask).to_pylist()
         return rows[0] if rows else None

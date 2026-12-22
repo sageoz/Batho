@@ -76,9 +76,7 @@ _EVENT_PAYLOAD_KEYS: dict[str, frozenset[str]] = {
     "repo_cleared": frozenset(),
     "closed": frozenset(),
     "expired": frozenset(),
-    "tool_called": frozenset(
-        {"tool", "duration_ms", "is_error", "args_hash"}
-    ),
+    "tool_called": frozenset({"tool", "duration_ms", "is_error", "args_hash"}),
     "auto_resumed": frozenset(),
 }
 
@@ -451,9 +449,7 @@ def get_active_session_repo() -> tuple[str, bool] | None:
         if registry is not None:
             try:
                 entry = registry.get(snapshot.active_repo)
-                has_artifact = bool(
-                    entry is not None and registry.has_artifact(entry)
-                )
+                has_artifact = bool(entry is not None and registry.has_artifact(entry))
             except Exception:
                 has_artifact = False
     return snapshot.active_repo, has_artifact
@@ -713,9 +709,7 @@ def resolve_store_path(
     if expanded.is_absolute():
         return expanded
     if root is None:
-        raise SessionConfigError(
-            "relative session store_path requires a server root"
-        )
+        raise SessionConfigError("relative session store_path requires a server root")
     from batho.modules.agent_layer import agent_dir
 
     root_resolved = Path(root).expanduser().resolve()
@@ -1085,9 +1079,7 @@ class SessionStore:
                         "Existing tools continue to work."
                     )
                 else:
-                    hint = (
-                        "Session subsystem unavailable; existing tools continue to work."
-                    )
+                    hint = "Session subsystem unavailable; existing tools continue to work."
                 raise SessionStoreError(
                     f"session store write failed: {exc}",
                     hint=hint,
@@ -1151,11 +1143,7 @@ class SessionService:
 
     @property
     def available(self) -> bool:
-        return (
-            self.enabled
-            and self.store is not None
-            and self.store.available
-        )
+        return self.enabled and self.store is not None and self.store.available
 
     @property
     def schema_version(self) -> int | None:
@@ -1299,7 +1287,9 @@ class SessionService:
         principal_id: str | None = None,
         session_id: str | None = None,
     ) -> tuple[str, ...]:
-        sql = "SELECT session_id FROM sessions WHERE state = 'active' AND expires_at <= ?"
+        sql = (
+            "SELECT session_id FROM sessions WHERE state = 'active' AND expires_at <= ?"
+        )
         params: list[Any] = [now_iso]
         if principal_id is not None:
             sql += " AND principal_id = ?"
@@ -1425,9 +1415,7 @@ class SessionService:
             events = tuple(parsed_events)
         snapshot_fields = dict(fields)
         snapshot_fields["state"] = effective_state
-        snapshot_fields["context"] = (
-            fields["context"] if include_context else {}
-        )
+        snapshot_fields["context"] = fields["context"] if include_context else {}
         return SessionSnapshot(
             **snapshot_fields,
             stats=stats,
@@ -1490,9 +1478,7 @@ class SessionService:
             raise SessionValidationError("principal_id must be a non-empty string")
         if repo is not None:
             if active_repo is not None and active_repo != repo:
-                raise SessionValidationError(
-                    "active_repo and repo aliases disagree"
-                )
+                raise SessionValidationError("active_repo and repo aliases disagree")
             active_repo = repo
         clean_label = sanitize_label(label, self.config.max_label_chars)
         clean_context = validate_context(context, self.config.max_context_bytes)
@@ -1508,11 +1494,11 @@ class SessionService:
         now_iso = _format_ts(now_dt)
         context_json = _canonical_json(clean_context)
         client_info_json = (
-            _canonical_json(clean_client_info) if clean_client_info is not None else None
+            _canonical_json(clean_client_info)
+            if clean_client_info is not None
+            else None
         )
-        ttl_effective = (
-            int(self.config.idle_ttl_seconds) if ttl is None else int(ttl)
-        )
+        ttl_effective = int(self.config.idle_ttl_seconds) if ttl is None else int(ttl)
         expires_dt = min(
             now_dt + timedelta(seconds=ttl_effective),
             now_dt + timedelta(seconds=int(self.config.max_ttl_seconds)),
@@ -1531,13 +1517,9 @@ class SessionService:
                         conn, existing, now_iso, include_stats=True
                     )
                     return _TxOutcome(
-                        result=SessionResult(
-                            snapshot=snapshot, idempotent_replay=True
-                        )
+                        result=SessionResult(snapshot=snapshot, idempotent_replay=True)
                     )
-            expired = self._expire_due_tx(
-                conn, now_iso, principal_id=principal_id
-            )
+            expired = self._expire_due_tx(conn, now_iso, principal_id=principal_id)
             active_count = self._active_session_count_tx(conn, principal_id)
             if active_count >= int(self.config.max_active_sessions):
                 LOGGER.info(
@@ -1592,9 +1574,7 @@ class SessionService:
                     conn, session_id, now_iso, "repo_bound", {"repo": clean_repo}
                 )
             row = self._fetch_row_by_id(conn, session_id)
-            snapshot = self._build_snapshot(
-                conn, row, now_iso, include_stats=True
-            )
+            snapshot = self._build_snapshot(conn, row, now_iso, include_stats=True)
             return _TxOutcome(
                 result=SessionResult(snapshot=snapshot, idempotent_replay=False),
                 expired_ids=expired,
@@ -1686,9 +1666,7 @@ class SessionService:
             )
             self._insert_event(conn, session_id, now_iso, "resumed", {})
             updated = self._fetch_row_by_id(conn, session_id)
-            snapshot = self._build_snapshot(
-                conn, updated, now_iso, include_stats=True
-            )
+            snapshot = self._build_snapshot(conn, updated, now_iso, include_stats=True)
             return _TxOutcome(result=SessionResult(snapshot=snapshot))
 
         outcome = store.write(tx)
@@ -1753,9 +1731,7 @@ class SessionService:
                     )
                 )
             if row["active_repo"] == clean_repo:
-                snapshot = self._build_snapshot(
-                    conn, row, now_iso, include_stats=True
-                )
+                snapshot = self._build_snapshot(conn, row, now_iso, include_stats=True)
                 return _TxOutcome(result=SessionResult(snapshot=snapshot))
             created_dt = _parse_ts(row["created_at"])
             expires_dt = min(
@@ -1783,9 +1759,7 @@ class SessionService:
             else:
                 self._insert_event(conn, target_id, now_iso, "repo_cleared", {})
             updated = self._fetch_row_by_id(conn, target_id)
-            snapshot = self._build_snapshot(
-                conn, updated, now_iso, include_stats=True
-            )
+            snapshot = self._build_snapshot(conn, updated, now_iso, include_stats=True)
             return _TxOutcome(result=SessionResult(snapshot=snapshot))
 
         outcome = store.write(tx)
@@ -1835,13 +1809,9 @@ class SessionService:
                     )
                 )
             if row["state"] == "closed":
-                snapshot = self._build_snapshot(
-                    conn, row, now_iso, include_stats=True
-                )
+                snapshot = self._build_snapshot(conn, row, now_iso, include_stats=True)
                 return _TxOutcome(
-                    result=SessionResult(
-                        snapshot=snapshot, already_closed=True
-                    )
+                    result=SessionResult(snapshot=snapshot, already_closed=True)
                 )
             if row["state"] == "active" and row["expires_at"] <= now_iso:
                 expired = self._expire_due_tx(conn, now_iso, session_id=target_id)
@@ -1872,9 +1842,7 @@ class SessionService:
             )
             self._insert_event(conn, target_id, now_iso, "closed", {})
             updated = self._fetch_row_by_id(conn, target_id)
-            snapshot = self._build_snapshot(
-                conn, updated, now_iso, include_stats=True
-            )
+            snapshot = self._build_snapshot(conn, updated, now_iso, include_stats=True)
             return _TxOutcome(
                 result=SessionResult(snapshot=snapshot, already_closed=False)
             )
@@ -2041,9 +2009,7 @@ class SessionService:
                 return None
             candidates.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
             chosen = candidates[0][4]
-            return self._build_snapshot(
-                conn, chosen, now_iso, include_stats=True
-            )
+            return self._build_snapshot(conn, chosen, now_iso, include_stats=True)
 
         return store.read(read)
 
@@ -2055,9 +2021,7 @@ class SessionService:
         now: datetime | None = None,
     ) -> SessionSnapshot | None:
         """Read-only latest active session for a principal/workspace (no auto-resume write)."""
-        return self._latest_active_session(
-            principal_id, workspace_root, now=now
-        )
+        return self._latest_active_session(principal_id, workspace_root, now=now)
 
     def candidate_resume_session(
         self,
@@ -2071,9 +2035,7 @@ class SessionService:
             raise SessionValidationError("principal_id must be a non-empty string")
         if not self.config.auto_resume:
             return None
-        return self._latest_active_session(
-            principal_id, workspace_root, now=now
-        )
+        return self._latest_active_session(principal_id, workspace_root, now=now)
 
     def record_auto_resumed(
         self,
@@ -2090,9 +2052,7 @@ class SessionService:
 
         def tx(conn: sqlite3.Connection) -> _TxOutcome:
             if not is_valid_session_id(session_id):
-                return _TxOutcome(
-                    error=SessionNotFoundError("session not found")
-                )
+                return _TxOutcome(error=SessionNotFoundError("session not found"))
             row = self._fetch_row(conn, session_id, principal_id)
             if row is None:
                 return _TxOutcome(error=SessionNotFoundError("session not found"))
@@ -2128,9 +2088,7 @@ class SessionService:
             )
             self._insert_event(conn, session_id, now_iso, "auto_resumed", {})
             updated = self._fetch_row_by_id(conn, session_id)
-            snapshot = self._build_snapshot(
-                conn, updated, now_iso, include_stats=True
-            )
+            snapshot = self._build_snapshot(conn, updated, now_iso, include_stats=True)
             return _TxOutcome(result=SessionResult(snapshot=snapshot))
 
         outcome = store.write(tx)
@@ -2232,7 +2190,9 @@ class SessionService:
                 clean_generation = raw_generation
             elif isinstance(raw_generation, str):
                 text = raw_generation.strip()
-                if text and (text.isdigit() or (text.startswith("-") and text[1:].isdigit())):
+                if text and (
+                    text.isdigit() or (text.startswith("-") and text[1:].isdigit())
+                ):
                     clean_generation = int(text)
         if raw_generation is not None and clean_generation is None:
             LOGGER.warning(
@@ -2255,9 +2215,7 @@ class SessionService:
             if row["state"] == "active" and row["expires_at"] <= now_iso:
                 expired = self._expire_due_tx(conn, now_iso, session_id=session_id)
                 return _TxOutcome(
-                    error=SessionTerminalError(
-                        "session is expired", state="expired"
-                    ),
+                    error=SessionTerminalError("session is expired", state="expired"),
                     expired_ids=expired,
                 )
             if row["state"] != "active":
@@ -2305,9 +2263,7 @@ class SessionService:
                 else row["observed_artifact_generation"]
             )
             new_via = (
-                clean_via
-                if clean_via is not None
-                else row["observed_resolved_via"]
+                clean_via if clean_via is not None else row["observed_resolved_via"]
             )
             observed_changed = (
                 new_generation != row["observed_artifact_generation"]
@@ -2356,9 +2312,7 @@ class SessionService:
                     ),
                 )
             updated = self._fetch_row_by_id(conn, session_id)
-            snapshot = self._build_snapshot(
-                conn, updated, now_iso, include_stats=True
-            )
+            snapshot = self._build_snapshot(conn, updated, now_iso, include_stats=True)
             return _TxOutcome(result=snapshot)
 
         outcome = store.write(tx)

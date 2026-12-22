@@ -13,7 +13,6 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import batho.utils.memory_monitor
 from batho.core.schemas import (
     Entity,
     EntityType,
@@ -21,9 +20,6 @@ from batho.core.schemas import (
     detect_package_from_config,
 )
 from batho.modules.extraction.scope_manager import ScopeManager
-from batho.utils.ignore import is_ignored, load_ignore_spec
-from batho.utils.memory_monitor import cap_workers_by_ram
-
 from batho.modules.graph.builder.build_context import (
     BuildRequest,
     BuildRuntime,
@@ -35,9 +31,12 @@ from batho.modules.graph.builder.resolution.common import (
     relative_path_key,
 )
 from batho.modules.graph.builder.resolution.context import ResolutionContext
+from batho.utils.ignore import is_ignored, load_ignore_spec
+from batho.utils.memory_monitor import cap_workers_by_ram
 
 if TYPE_CHECKING:
     from batho.modules.graph.builder.protocol import GraphBackend
+
 
 def _log_file_error(
     logger: Any, filepath: str, error: Exception, error_type: str = "parse"
@@ -407,9 +406,7 @@ class BuildPhasesMixin:
             try:
                 request.progress_discovered_callback(len(candidates))
             except Exception as exc:
-                self.logger.debug(
-                    "progress_discovered_callback_failed", error=str(exc)
-                )
+                self.logger.debug("progress_discovered_callback_failed", error=str(exc))
 
         if request.verbose:
             self.logger.info(
@@ -418,9 +415,7 @@ class BuildPhasesMixin:
             )
         return candidates
 
-    def _build_worker_count(
-        self, settings: BuildSettings, file_count: int
-    ) -> int:
+    def _build_worker_count(self, settings: BuildSettings, file_count: int) -> int:
         """Select extraction worker count, capped by available RAM."""
         if settings.configured_max_workers > 0:
             actual_workers = settings.configured_max_workers
@@ -437,9 +432,7 @@ class BuildPhasesMixin:
                 actual_workers = worker_cap
             actual_workers = min(actual_workers, max(1, file_count))
 
-        actual_workers = cap_workers_by_ram(
-            actual_workers, settings.max_per_worker_mb
-        )
+        actual_workers = cap_workers_by_ram(actual_workers, settings.max_per_worker_mb)
         self.logger.info(
             "indexer_workers_selected",
             workers=actual_workers,
@@ -447,18 +440,6 @@ class BuildPhasesMixin:
             max_per_worker_mb=settings.max_per_worker_mb,
         )
         return actual_workers
-
-    def _build_maybe_force_gc(self, monitor: Any, rss_flush_threshold_mb: float) -> None:
-        """Force a GC pass when monitor RSS exceeds the configured threshold."""
-        if monitor and hasattr(monitor, "get_memory_stats"):
-            final_stats = monitor.get_memory_stats()
-            if final_stats.rss_mb > rss_flush_threshold_mb:
-                gc_result = batho.utils.memory_monitor.force_garbage_collection()
-                self.logger.info(
-                    "memory_cleanup_performed",
-                    memory_before_mb=f"{final_stats.rss_mb:.1f}",
-                    objects_freed=gc_result.get("objects_freed", 0),
-                )
 
     def _build_create_backend(
         self, settings: BuildSettings, candidate_count: int
@@ -501,9 +482,7 @@ class BuildPhasesMixin:
             # artifacts at the end of the build.
             from batho.utils.path_sanitizer import PathSecurityError
 
-            staging_cfg = backend_cfg.get(
-                "arrow_staging_dir", gbd.arrow_staging_dir
-            )
+            staging_cfg = backend_cfg.get("arrow_staging_dir", gbd.arrow_staging_dir)
             staging_dir = (root_path / staging_cfg).resolve()
             batho_root = (root_path / ".batho").resolve()
             if staging_dir != batho_root and batho_root not in staging_dir.parents:
@@ -559,9 +538,7 @@ class BuildPhasesMixin:
                     for rel_dir in sorted(ws_packages)
                 }
         except Exception as map_error:
-            self.logger.warning(
-                "workspace_package_map_failed", error=str(map_error)
-            )
+            self.logger.warning("workspace_package_map_failed", error=str(map_error))
             package_map = None
 
         # Store precompiled content hashes for async persistence/file tracking.
@@ -592,9 +569,7 @@ class BuildPhasesMixin:
                 }
                 request.write_callback(file_rel, blob_data)
 
-        self.logger.info(
-            "single_pass_extraction_started", candidates=len(candidates)
-        )
+        self.logger.info("single_pass_extraction_started", candidates=len(candidates))
         bsg_cfg_payload = dict(settings.bsg_cfg)
         bsg_cfg_payload["root_path"] = str(root_path)
         # Effective rules config incl. plugins.overrides -> plugins_overrides
@@ -699,9 +674,7 @@ class BuildPhasesMixin:
         import zstandard as zstd
 
         zstd_decompressor = zstd.ZstdDecompressor()
-        mat = MaterializationResult(
-            indexed_files=[result[0] for result in results]
-        )
+        mat = MaterializationResult(indexed_files=[result[0] for result in results])
         # Set now (not at the end of build_graph): _register_module_entities
         # runs mid-build and needs every indexed file, including files that
         # produced zero entities (e.g. empty-marker __init__.py).
@@ -733,12 +706,10 @@ class BuildPhasesMixin:
                     _acc["total_ns"] += int(_pr.get("total_ns") or 0)
                 for _rn, _hits in (local_hits.get("rule_hits") or {}).items():
                     if _hits:
-                        mat.total_rule_hits[_rn] = (
-                            mat.total_rule_hits.get(_rn, 0) + int(_hits)
-                        )
-                        mat.total_rule_files[_rn] = (
-                            mat.total_rule_files.get(_rn, 0) + 1
-                        )
+                        mat.total_rule_hits[_rn] = mat.total_rule_hits.get(
+                            _rn, 0
+                        ) + int(_hits)
+                        mat.total_rule_files[_rn] = mat.total_rule_files.get(_rn, 0) + 1
                 if _worker_result_was_cached(local_hits):
                     mat.files_cached += 1
 
@@ -790,9 +761,7 @@ class BuildPhasesMixin:
 
                 mat.files_parsed += 1
             except Exception as mat_error:
-                _log_file_error(
-                    self.logger, filepath, mat_error, "graph_materialize"
-                )
+                _log_file_error(self.logger, filepath, mat_error, "graph_materialize")
                 mat.errors += 1
                 mat.files_skipped += 1
 

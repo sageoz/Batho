@@ -33,9 +33,7 @@ def _community_cfg(root: Path | None = None) -> dict:
     return community_cfg or {}
 
 
-def _candidate_summary_rows(
-    candidates: list[dict], k: int = 5
-) -> list[dict]:
+def _candidate_summary_rows(candidates: list[dict], k: int = 5) -> list[dict]:
     """First ``k`` candidates as structured ``{kind, community_ids, reason}``
     rows (spec C4). Candidates arrive deterministically ordered from
     ``build_candidates`` — tiny/oversized by community id, then affinity
@@ -45,9 +43,7 @@ def _candidate_summary_rows(
         kind = c.get("kind")
         if kind == "name_affinity_pair":
             ids = [c.get("a"), c.get("b")]
-            names = " / ".join(
-                f'"{n}"' for n in (c.get("names") or [])[:2]
-            )
+            names = " / ".join(f'"{n}"' for n in (c.get("names") or [])[:2])
             reason = f"shared affix `{c.get('shared_affix', '')}` ({names})"
         elif kind == "oversized_community":
             ids = [c.get("community_id")]
@@ -58,8 +54,7 @@ def _candidate_summary_rows(
         elif kind == "tiny_community":
             ids = [c.get("community_id")]
             reason = (
-                f"{c.get('entity_count', 0)} entities "
-                "— below min_community_entities"
+                f"{c.get('entity_count', 0)} entities " "— below min_community_entities"
             )
         else:
             ids = []
@@ -121,9 +116,7 @@ def build_community_review_bundle(
             )
 
     community_cfg = _community_cfg(root)
-    max_card_tokens = int(
-        community_cfg.get("max_card_tokens", 200)
-    )
+    max_card_tokens = int(community_cfg.get("max_card_tokens", 200))
     if out_dir is None:
         out_dir = root / REVIEW_DIR
     out_dir = Path(out_dir)
@@ -155,9 +148,7 @@ def build_community_review_bundle(
     candidates = build_candidates(
         review_rows,
         graph,
-        min_community_entities=int(
-            community_cfg.get("min_community_entities", 3)
-        ),
+        min_community_entities=int(community_cfg.get("min_community_entities", 3)),
         max_cluster_size=int(community_cfg.get("max_cluster_size", 50)),
         root=root,
     )
@@ -201,9 +192,7 @@ def build_community_review_bundle(
             "algorithm": community_cfg.get("algorithm", "leiden"),
             "seed": community_cfg.get("seed", 0xDEADBEEF),
             "max_cluster_size": community_cfg.get("max_cluster_size", 50),
-            "min_community_entities": community_cfg.get(
-                "min_community_entities", 3
-            ),
+            "min_community_entities": community_cfg.get("min_community_entities", 3),
         },
     }
     payloads = (
@@ -268,14 +257,18 @@ def render_community_section(bundle: dict | None) -> str:
         ]
         dead = replay.get("dead_detail") or []
         if dead:
-            lines.append("Dead entries (membership genuinely changed — re-adjudicate these only):")
+            lines.append(
+                "Dead entries (membership genuinely changed — re-adjudicate these only):"
+            )
             lines.append("")
             for d in dead[:10]:
                 lines.append(f"- {d}")
             lines.append("")
         conflict = replay.get("conflict_detail") or []
         if conflict:
-            lines.append("Conflicts (overlapping prior decisions — manual adjudication needed):")
+            lines.append(
+                "Conflicts (overlapping prior decisions — manual adjudication needed):"
+            )
             lines.append("")
             for c in conflict[:10]:
                 lines.append(f"- {c}")
@@ -296,9 +289,7 @@ def render_community_section(bundle: dict | None) -> str:
         ]
         for c in top:
             ids = ", ".join(f"#{i}" for i in (c.get("community_ids") or []))
-            lines.append(
-                f"| `{c.get('kind')}` | {ids} | {c.get('reason', '')} |"
-            )
+            lines.append(f"| `{c.get('kind')}` | {ids} | {c.get('reason', '')} |")
         lines.append("")
     out_dir = bundle.get("out_dir_rel") or REVIEW_DIR
     lines += [

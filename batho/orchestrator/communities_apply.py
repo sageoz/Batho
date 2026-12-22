@@ -90,8 +90,8 @@ def _load_rows_and_graph(root):
     `batho.modules.enrich.community_review` and regenerates
     `.batho/review/` automatically at build/patch.
     """
-    from batho.modules.storage.arrow_bundle.bundle import BathoBundle
     from batho.mcp.community_summaries import load_communities
+    from batho.modules.storage.arrow_bundle.bundle import BathoBundle
     from batho.orchestrator.shared import load_graph_from_artifact
 
     db = BathoBundle(root)
@@ -113,7 +113,7 @@ def _community_cfg(root) -> dict:
     from batho.core.config.loader import get_config_for_root
 
     cfg = get_config_for_root(root)
-    community_cfg = (cfg.get("community_detection") or {})
+    community_cfg = cfg.get("community_detection") or {}
     if hasattr(community_cfg, "model_dump"):
         community_cfg = community_cfg.model_dump()
     return community_cfg or {}
@@ -276,9 +276,7 @@ def _apply_communities_locked(
         rows,
         graph,
         expected_hash,
-        min_community_entities=int(
-            community_cfg.get("min_community_entities", 3)
-        ),
+        min_community_entities=int(community_cfg.get("min_community_entities", 3)),
         source=source,
         model=model,
         max_card_tokens=max_card_tokens,
@@ -381,13 +379,9 @@ def _apply_communities_locked(
         )
         from batho.modules.enrich.gap_report import community_summary_payload
 
-        summary = build_community_review_bundle(
-            root, db=db, rows=new_rows, graph=graph
-        )
+        summary = build_community_review_bundle(root, db=db, rows=new_rows, graph=graph)
         latest_uuid = db.get_latest_run_id()
-        latest_internal = (
-            db.get_run_internal_id(latest_uuid) if latest_uuid else None
-        )
+        latest_internal = db.get_run_internal_id(latest_uuid) if latest_uuid else None
         arts = (
             db.get_run_artifacts(latest_internal) if latest_internal else None
         ) or {}
@@ -396,9 +390,7 @@ def _apply_communities_locked(
             # bundle hash/candidate counts — merge the fresh summary back so
             # the run artifact stops disagreeing with the on-disk bundle.
             # Column-merge semantics preserve every other artifact key.
-            db.finalize_run_artifacts(
-                latest_internal, {"community_review": summary}
-            )
+            db.finalize_run_artifacts(latest_internal, {"community_review": summary})
         profile = arts.get("enrich_profile")
         if profile:
             # Community rows are decision-derived, not graph-derived — the

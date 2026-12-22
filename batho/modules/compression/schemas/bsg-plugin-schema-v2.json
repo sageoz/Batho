@@ -66,13 +66,20 @@
       "type": "string",
       "enum": [
         "active",
-        "discarded"
+        "discarded",
+        "retired"
       ],
-      "description": "Optional lifecycle state (val_bpb spec RB-1). discarded = the applier skips this plugin; flipping back to active re-derives its stamps on the next apply (subtractive semantics)."
+      "description": "Optional lifecycle state (val_bpb spec RB-1). discarded = rejected by the refinement loop; the applier skips this plugin. retired = superseded by a deliberate split-migration (the successor file carries the same rule ids); skipped exactly like discarded, but rule-id collisions with active files are the designed migration overlap, never a rule_shadowed warning. Flipping back to active re-derives stamps on the next apply (subtractive semantics)."
     },
     "state_reason": {
       "type": "string",
       "description": "Free-text reason for the current lifecycle state (audit trail; the journal is the authoritative decision record)."
+    },
+    "selectivity_pct": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 50,
+      "description": "Optional per-file selectivity permit (percent of sampled entities a single rule may hit before the fixture gate fails it). Use sparingly — this is the exception permit for legitimately broad indivisible populations (e.g. dependency-graph external symbols). Hard-capped at 50; when absent the caller's cap applies (default 10)."
     }
   },
   "$defs": {

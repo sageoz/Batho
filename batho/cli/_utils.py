@@ -67,5 +67,3 @@ def create_base_parser(*, suppress_defaults: bool = False) -> argparse.ArgumentP
         help="Enable verbose debug logging",
     )
     return parser
-
-

@@ -27,12 +27,12 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from functools import lru_cache
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
 import yaml
-
 from batho_plugin.api import DataPlugin, PluginData
 
 # stdlib logging — packs.py is SDK surface, not a Tier-3 engine-coupled
@@ -40,9 +40,16 @@ from batho_plugin.api import DataPlugin, PluginData
 # dependency; rule_engine.py is the documented exception).
 _LOGGER = logging.getLogger(__name__)
 
-_ALLOWED_TOP_KEYS = frozenset({
-    "plugin_id", "version", "class", "language", "data", "requires",
-})
+_ALLOWED_TOP_KEYS = frozenset(
+    {
+        "plugin_id",
+        "version",
+        "class",
+        "language",
+        "data",
+        "requires",
+    }
+)
 _DATA_KEYS = frozenset({"sets", "maps", "per_language"})
 _VALID_CLASSES = frozenset({"core", "standard", "experimental"})
 _YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
@@ -64,9 +71,7 @@ def _compile_data_section(raw: Any, where: str) -> PluginData:
         raise PackValidationError(f"{where}: 'data' must be a mapping")
     unknown = set(raw) - _DATA_KEYS
     if unknown:
-        raise PackValidationError(
-            f"{where}: unknown data keys {sorted(unknown)}"
-        )
+        raise PackValidationError(f"{where}: unknown data keys {sorted(unknown)}")
     if "per_language" in raw:
         raise PackValidationError(
             f"{where}: per_language is derived from the 'language' key, "
@@ -78,9 +83,7 @@ def _compile_data_section(raw: Any, where: str) -> PluginData:
         if not isinstance(entries, list) or not all(
             isinstance(x, str) for x in entries
         ):
-            raise PackValidationError(
-                f"{where}: sets.{name} must be a list of strings"
-            )
+            raise PackValidationError(f"{where}: sets.{name} must be a list of strings")
         sets[str(name)] = frozenset(entries)
 
     maps: dict[str, Any] = {}
@@ -108,13 +111,9 @@ class YamlDataPlugin:
         plugin_id = raw.get("plugin_id")
         version = raw.get("version")
         if not plugin_id or not isinstance(plugin_id, str):
-            raise PackValidationError(
-                f"{path}: 'plugin_id' must be a non-empty string"
-            )
+            raise PackValidationError(f"{path}: 'plugin_id' must be a non-empty string")
         if not version or not isinstance(version, str):
-            raise PackValidationError(
-                f"{path}: 'version' must be a non-empty string"
-            )
+            raise PackValidationError(f"{path}: 'version' must be a non-empty string")
         pack_class = raw.get("class", "standard")
         if pack_class not in _VALID_CLASSES:
             raise PackValidationError(
@@ -127,9 +126,7 @@ class YamlDataPlugin:
         if not isinstance(requires, list) or not all(
             isinstance(r, str) for r in requires
         ):
-            raise PackValidationError(
-                f"{path}: 'requires' must be a list of strings"
-            )
+            raise PackValidationError(f"{path}: 'requires' must be a list of strings")
 
         self.plugin_id: str = plugin_id
         self.version: str = str(version)
@@ -153,7 +150,9 @@ def _is_rule_plugin_doc(doc: Any) -> bool:
     if not isinstance(doc, dict):
         return False
     schema_version = doc.get("schema_version")
-    if not isinstance(schema_version, str) or not schema_version.startswith("bsg-plugin.v"):
+    if not isinstance(schema_version, str) or not schema_version.startswith(
+        "bsg-plugin.v"
+    ):
         return False
     rules = doc.get("rules")
     return (
@@ -161,6 +160,12 @@ def _is_rule_plugin_doc(doc: Any) -> bool:
         and len(rules) > 0
         and all(isinstance(rule, dict) for rule in rules)
     )
+
+
+@lru_cache(maxsize=1024)
+def _is_rule_plugin_file_for(path_str: str, mtime_ns: int, size: int) -> bool:
+    """Stat-keyed cache for :func:`_is_rule_plugin_file` (discovery runs per rule load)."""
+    return _is_rule_plugin_file_uncached(Path(path_str))
 
 
 def _is_rule_plugin_file(path: Path) -> bool:
@@ -173,9 +178,19 @@ def _is_rule_plugin_file(path: Path) -> bool:
     enter runtime discovery.
     """
     try:
+        st = path.stat()
+    except OSError:
+        return _is_rule_plugin_file_uncached(path)
+    return _is_rule_plugin_file_for(str(path), st.st_mtime_ns, st.st_size)
+
+
+def _is_rule_plugin_file_uncached(path: Path) -> bool:
+    try:
         doc = _load_yaml_document(path.read_text(encoding="utf-8", errors="ignore"))
     except (OSError, yaml.YAMLError) as exc:
-        _LOGGER.debug("rule_plugin_probe_read_failed path=%s error=%s", str(path), str(exc))
+        _LOGGER.debug(
+            "rule_plugin_probe_read_failed path=%s error=%s", str(path), str(exc)
+        )
         return False
     return _is_rule_plugin_doc(doc)
 
@@ -195,9 +210,7 @@ def load_pack_dir(pack_dir: Path) -> list[DataPlugin]:
         try:
             doc = _load_yaml_document(path.read_text(encoding="utf-8"))
         except (OSError, yaml.YAMLError) as exc:
-            _LOGGER.debug(
-                "pack_doc_probe_failed path=%s error=%s", str(path), str(exc)
-            )
+            _LOGGER.debug("pack_doc_probe_failed path=%s error=%s", str(path), str(exc))
             # Preserve the historical failure mode (invalid data pack raises).
             data_plugins.append(YamlDataPlugin(path))
             continue
@@ -249,9 +262,7 @@ def _rule_pack_plugin_from_file(path: Path) -> RulePackPlugin | None:
         )
         return None
     if not isinstance(doc, dict):
-        _LOGGER.warning(
-            "rule_pack_plugin_skipped_non_mapping path=%s", str(path)
-        )
+        _LOGGER.warning("rule_pack_plugin_skipped_non_mapping path=%s", str(path))
         return None
     return _rule_pack_plugin_from_doc(path, doc, raw_bytes)
 

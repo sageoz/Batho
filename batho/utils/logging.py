@@ -16,10 +16,10 @@ from pathlib import Path
 from typing import Any
 
 import structlog
-from structlog.typing import BindableLogger
+from structlog.stdlib import BoundLogger
 
 
-def get_logger(name: str | None = None, **context: Any) -> BindableLogger:
+def get_logger(name: str | None = None, **context: Any) -> BoundLogger:
     """
     Return a structured logger with optional bound context.
 
@@ -28,7 +28,7 @@ def get_logger(name: str | None = None, **context: Any) -> BindableLogger:
         **context: Key/value context bound to every log entry (e.g., component="index").
 
     Returns:
-        BindableLogger configured via :func:`configure_logging`.
+        BoundLogger configured via :func:`configure_logging`.
     """
 
     # Keep logger creation lazy so import-time module loggers don't lock in

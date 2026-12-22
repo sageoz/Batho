@@ -14,9 +14,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from batho.core.schemas import Entity
-from batho.utils.logging import get_logger
-
 from batho_plugin.rule_discovery import _normalize_edge_name
 from batho_plugin.rule_models import (
     ASTEdgeMatcher,
@@ -26,6 +23,9 @@ from batho_plugin.rule_models import (
     RuleMatch,
     WhenClause,
 )
+
+from batho.core.schemas import Entity
+from batho.utils.logging import get_logger
 
 if TYPE_CHECKING:
     from batho.modules.graph.builder.protocol import GraphBackend
@@ -56,14 +56,14 @@ PER_FILE_MATCH_CAPABILITIES = MatchCapabilities(
 
 def _to_relative_posix(file_path: str, root_path: Path | str) -> str:
     """Best-effort relative path normalization for glob matching."""
-    file_path_str = str(file_path).replace('\\', '/')
-    root_str = str(root_path).replace('\\', '/')
-    if not root_str.endswith('/'):
-        root_str += '/'
-        
+    file_path_str = str(file_path).replace("\\", "/")
+    root_str = str(root_path).replace("\\", "/")
+    if not root_str.endswith("/"):
+        root_str += "/"
+
     # FAST PATH: String slicing avoids disk I/O
     if file_path_str.startswith(root_str):
-        return file_path_str[len(root_str):]
+        return file_path_str[len(root_str) :]
 
     # Fallback for paths outside the root
     candidate = Path(file_path)
@@ -160,7 +160,7 @@ def _entity_usn_tags(entity: Entity) -> set[str]:
 def _target_matches_filters(
     target_entity: Entity | None,
     matcher: ASTEdgeMatcher,
-    get_entity_tags_fn = None,
+    get_entity_tags_fn=None,
 ) -> bool:
     if target_entity is None:
         if (
@@ -208,7 +208,7 @@ def _count_edge_matches(
     graph: "GraphBackend",
     outbound: dict[str, list[Any]],
     inbound: dict[str, list[Any]],
-    get_entity_tags_fn = None,
+    get_entity_tags_fn=None,
 ) -> int:
     candidates: list[tuple[Any, str]] = []
     if matcher.direction == "outbound":
@@ -252,11 +252,13 @@ def _matches_ast_edges(
     graph: "GraphBackend",
     outbound: dict[str, list[Any]],
     inbound: dict[str, list[Any]],
-    get_entity_tags_fn = None,
+    get_entity_tags_fn=None,
 ) -> bool:
     for matcher in match.ast_edges_all:
         if (
-            _count_edge_matches(entity_id, matcher, graph, outbound, inbound, get_entity_tags_fn)
+            _count_edge_matches(
+                entity_id, matcher, graph, outbound, inbound, get_entity_tags_fn
+            )
             < matcher.min_count
         ):
             return False
@@ -264,7 +266,9 @@ def _matches_ast_edges(
     if match.ast_edges_any:
         for matcher in match.ast_edges_any:
             if (
-                _count_edge_matches(entity_id, matcher, graph, outbound, inbound, get_entity_tags_fn)
+                _count_edge_matches(
+                    entity_id, matcher, graph, outbound, inbound, get_entity_tags_fn
+                )
                 >= matcher.min_count
             ):
                 return True
@@ -431,7 +435,7 @@ def _matches_rule(
     entity_name_lower: str | None = None,
     rel_file_path_lower: str | None = None,
     entity_tags: set[str] | None = None,
-    get_entity_tags_fn = None,
+    get_entity_tags_fn=None,
     root_path: Path | None = None,
     regex_match_out: "list[re.Match[str] | None] | None" = None,
     capabilities: MatchCapabilities = FULL_GRAPH_MATCH_CAPABILITIES,
@@ -447,9 +451,7 @@ def _matches_rule(
         return False
 
     ent_type = (
-        entity_type_lower
-        if entity_type_lower is not None
-        else str(entity.type).lower()
+        entity_type_lower if entity_type_lower is not None else str(entity.type).lower()
     )
     if not _entity_type_matches(rule.match, ent_type):
         return False
@@ -460,12 +462,18 @@ def _matches_rule(
             return False
 
     if rule.match.name_patterns:
-        ent_name = entity_name_lower if entity_name_lower is not None else entity.name.lower()
+        ent_name = (
+            entity_name_lower if entity_name_lower is not None else entity.name.lower()
+        )
         if not _pattern_matches_lower(ent_name, rule.match._name_patterns_lower):
             return False
 
     if rule.match.file_patterns:
-        fp_lower = rel_file_path_lower if rel_file_path_lower is not None else rel_file_path.lower()
+        fp_lower = (
+            rel_file_path_lower
+            if rel_file_path_lower is not None
+            else rel_file_path.lower()
+        )
         if not _pattern_matches_lower(fp_lower, rule.match._file_patterns_lower):
             return False
 
@@ -518,7 +526,11 @@ def _matches_rule(
                 return False
             if entity.raw_content is None and entity.raw_bytes is None:
                 return False
-            byte_length = len(entity.raw_bytes) if entity.raw_bytes is not None else len(entity.raw_content.encode("utf-8"))
+            byte_length = (
+                len(entity.raw_bytes)
+                if entity.raw_bytes is not None
+                else len(entity.raw_content.encode("utf-8"))
+            )
             has_gap = (entity.end_byte - entity.start_byte) != byte_length
             if has_gap != rule.match.has_coverage_gap:
                 return False

@@ -62,9 +62,7 @@ class PluginsApplyResult:
 
 _PERSISTED_MATCHER_META_KEYS = AGENT_METADATA_EXTRA_KEYS
 
-_RULE_OWNED_META_KEEP = frozenset(
-    {"bsg.index_id", "bsg.language", "bsg.hooks"}
-)
+_RULE_OWNED_META_KEEP = frozenset({"bsg.index_id", "bsg.language", "bsg.hooks"})
 
 
 def _community_structure_signature(graph: Any, include_domain_keys: bool) -> str:
@@ -109,12 +107,14 @@ def _community_structure_signature(graph: Any, include_domain_keys: bool) -> str
         rel_type = getattr(rel, "type", "")
         if hasattr(rel_type, "value"):
             rel_type = rel_type.value
-        relationships.append((
-            getattr(rel, "source_id", ""),
-            getattr(rel, "target_id", ""),
-            str(rel_type),
-            repr(getattr(rel, "confidence", None)),
-        ))
+        relationships.append(
+            (
+                getattr(rel, "source_id", ""),
+                getattr(rel, "target_id", ""),
+                str(rel_type),
+                repr(getattr(rel, "confidence", None)),
+            )
+        )
     payload = {
         "entities": entities,
         "relationships": sorted(relationships),
@@ -130,7 +130,8 @@ def _strip_rule_owned_state(graph: Any) -> None:
     for eid, ent in graph.entities.items():
         meta = ent.metadata or {}
         stale = {
-            k for k in meta
+            k
+            for k in meta
             if str(k).startswith("bsg.") and k not in _RULE_OWNED_META_KEEP
         }
         if stale:
@@ -166,7 +167,8 @@ def _unpersisted_metadata_keys(rules: list[Any]) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for rule in rules:
         keys = {
-            k for k in rule_referenced_metadata_keys(rule)
+            k
+            for k in rule_referenced_metadata_keys(rule)
             if not str(k).startswith("bsg.")
             and k not in _PERSISTED_MATCHER_META_KEYS
             and k not in STUB_POSTPASS_META_KEYS
@@ -176,9 +178,12 @@ def _unpersisted_metadata_keys(rules: list[Any]) -> dict[str, list[str]]:
     return out
 
 
-def _rules_config_for_apply(cfg: dict[str, Any], options: PluginsApplyOptions) -> dict[str, Any]:
+def _rules_config_for_apply(
+    cfg: dict[str, Any], options: PluginsApplyOptions
+) -> dict[str, Any]:
     """Effective rules config for apply — possibly narrowed to custom sources."""
     from batho_plugin.rule_engine import effective_rules_config
+
     rules_cfg = dict(effective_rules_config(cfg))
     if options.plugins_only or options.plugin is not None:
         rules_cfg["auto_load_all_plugins"] = False
@@ -215,9 +220,7 @@ def _plugin_file_records(rule_stats_payload: dict[str, Any]) -> list[dict[str, A
                 if isinstance(loaded, dict) and loaded.get("state"):
                     state = str(loaded["state"])
         except Exception as exc:
-            LOGGER.debug(
-                "plugin_file_record_read_failed", plugin=name, error=str(exc)
-            )
+            LOGGER.debug("plugin_file_record_read_failed", plugin=name, error=str(exc))
         records.append(
             {"file": name, "path": str(path), "sha256": digest, "state": state}
         )
@@ -237,6 +240,7 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
         build_rule_telemetry,
         load_effective_rules,
     )
+
     from batho.modules.graph.incremental import (
         get_current_branch,
         get_head_commit,
@@ -397,7 +401,10 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
         "run_kind": "plugins_apply",
         "rules_fingerprint": stats.get("rules_fingerprint", ""),
         "rules_loaded": int(stats.get("rules_loaded", 0) or 0),
-        "rules_loaded_names": sorted(r.name for r in rules),
+        # Identity space is rule_id everywhere in this payload (rule_hits,
+        # rule_perf, per_rule.rule_id) — display names here used to double
+        # every rule in fitness scoring (id-entry hits + name-entry phantom).
+        "rules_loaded_names": sorted(r.rule_id for r in rules),
         "entities_updated": len(changed_eids),
         "rule_hits": dict(stats.get("rule_hits", {}) or {}),
         "plugin_hits": dict(stats.get("plugin_hits", {}) or {}),
@@ -428,9 +435,7 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
         if community_cfg.get("enabled", True):
             try:
                 active_comm_path = db.active_table_path("communities")
-                should_refresh = (
-                    community_structure_changed or active_comm_path is None
-                )
+                should_refresh = community_structure_changed or active_comm_path is None
                 if not should_refresh:
                     LOGGER.info("plugins_apply_communities_preserved")
                 else:
@@ -468,9 +473,7 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
             except Exception as exc:
                 # Community refresh is best-effort — the apply run must not
                 # fail because of it (same posture as the enrich artifacts).
-                LOGGER.warning(
-                    "plugins_apply_community_refresh_failed", error=str(exc)
-                )
+                LOGGER.warning("plugins_apply_community_refresh_failed", error=str(exc))
                 # Keep the old generation (label carry-forward on transient
                 # failure) but name the staleness — the review bundle must
                 # not present those rows as fresh.
@@ -574,42 +577,57 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
 
                     # Mark touched files as belonging to this run — the patch-merge replaces
                     # base view rows only for files whose tracking.last_run_uuid == run_uuid.
-                    db.upsert_file_tracking([
-                        {**(tracking.get(rel_path) or {}),
-                         "file_path": rel_path,
-                         # upsert maps `last_run_id` -> the stored `last_run_uuid` column
-                         "last_run_id": new_run_uuid}
-                        for rel_path in sorted(changed_files)
-                        if (tracking.get(rel_path) or {}).get("file_id") is not None
-                    ])
+                    db.upsert_file_tracking(
+                        [
+                            {
+                                **(tracking.get(rel_path) or {}),
+                                "file_path": rel_path,
+                                # upsert maps `last_run_id` -> the stored `last_run_uuid` column
+                                "last_run_id": new_run_uuid,
+                            }
+                            for rel_path in sorted(changed_files)
+                            if (tracking.get(rel_path) or {}).get("file_id") is not None
+                        ]
+                    )
 
                     for rel_path in sorted(changed_files):
                         tr = tracking.get(rel_path) or {}
                         file_id = tr.get("file_id")
                         if file_id is None:
-                            LOGGER.warning("plugins_apply_missing_file_id", file=rel_path)
+                            LOGGER.warning(
+                                "plugins_apply_missing_file_id", file=rel_path
+                            )
                             continue
                         view = file_views.get(rel_path) or {}
                         file_ents = [
-                            graph.entities[e.id] for e in view.get("entities", [])
+                            graph.entities[e.id]
+                            for e in view.get("entities", [])
                             if e.id in graph.entities
                         ]
                         if not file_ents:
                             continue
                         file_eids = {e.id for e in file_ents}
                         rels_out = [
-                            r.to_dict() for r in graph.relationships
+                            r.to_dict()
+                            for r in graph.relationships
                             if r.source_id in file_eids
                         ]
                         writer.write_file_artifact(
                             file_id,
-                            agent={"entities": [
-                                {**e.to_dict(view="agent"), "content_hash": e.content_hash}
-                                for e in file_ents
-                            ]},
-                            storage={"entities": [
-                                e.to_dict(view="storage") for e in file_ents
-                            ]},
+                            agent={
+                                "entities": [
+                                    {
+                                        **e.to_dict(view="agent"),
+                                        "content_hash": e.content_hash,
+                                    }
+                                    for e in file_ents
+                                ]
+                            },
+                            storage={
+                                "entities": [
+                                    e.to_dict(view="storage") for e in file_ents
+                                ]
+                            },
                             rels=rels_out,
                             content_hash=tr.get("content_hash", ""),
                         )
@@ -633,9 +651,7 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
                 result.run_uuid = new_run_uuid
                 if changed_files:
                     result.files_rewritten = files_written
-                    result.message = (
-                        f"enriched {files_written} file(s), {len(changed_eids)} entit(y/ies)"
-                    )
+                    result.message = f"enriched {files_written} file(s), {len(changed_eids)} entit(y/ies)"
                 else:
                     result.message = "no entities changed — artifact already enriched"
                 return result

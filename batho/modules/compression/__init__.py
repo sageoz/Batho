@@ -16,20 +16,22 @@ import warnings
 
 from .bsg import BSGMap as BSGMap
 
-_RULE_ENGINE_EXPORTS = frozenset({
-    "ASTEdgeMatcher",
-    "MetadataCondition",
-    "RegexMatcher",
-    "RuleActions",
-    "RuleDefinition",
-    "RuleMatch",
-    "WhenClause",
-    "apply_rule_plugins",
-    "apply_semantic_overlay",
-    "list_builtin_plugins",
-    "load_effective_rules",
-    "validate_plugin_file",
-})
+_RULE_ENGINE_EXPORTS = frozenset(
+    {
+        "ASTEdgeMatcher",
+        "MetadataCondition",
+        "RegexMatcher",
+        "RuleActions",
+        "RuleDefinition",
+        "RuleMatch",
+        "WhenClause",
+        "apply_rule_plugins",
+        "apply_semantic_overlay",
+        "list_builtin_plugins",
+        "load_effective_rules",
+        "validate_plugin_file",
+    }
+)
 
 __all__ = [
     "BSGMap",

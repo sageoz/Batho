@@ -79,45 +79,28 @@ flags:
 # MCP server tool exposure
 mcp:
   enabled: true
-  # Tool profile: default (29 legacy+session; 25 exposed) | harness (18:
-  # 13 merged read-only + 3 legacy + 2 session) | harness-apply (20: +refine_trial,
-  # refine_apply) | all (42 canonical). CLI --profile overrides this.
-  profile: default
+  # Harness-only MCP surface. Legacy profile/tool support has been removed.
+  profile: harness
   tools:
     # Tools not registered on the MCP app (disappear from tools/list).
-    # Default: expensive administrative tools are CLI-only — the agent
-    # detects missing/stale artifacts and instructs the user to run them
-    # in the terminal, matching the Sourcegraph/Cursor/CodeGraph pattern.
-    # Default profile: 29 tools (27 legacy + 2 session); this default hides
-    # the 4 admin tools (25 exposed). Set to [] to expose all 29 default-profile
-    # tools. Profiles add 13 merged read-only tools: harness 18, harness-apply 20,
-    # all 42 (see batho://schema / `batho mcp --profile all --list-tools`).
-    disabled: [batho_build, batho_export, batho_load, batho_gc]
+    # All 22 harness tools register by default — nothing is hidden.
+    # Mutating tools you may want to block on shared or unattended hosts:
+    #   batho_maintenance   (runs build/patch/fix/export/gc/load subprocesses)
+    #   batho_refine_apply  (publishes refinement plugins/decisions into .batho)
+    #   batho_refine_trial  (evaluates one candidate, writes scratch state)
+    #   batho_repos         (mutates ~/.batho/mcp-repos.json)
+    #   batho_session       (writes the durable session store)
+    # Example — read-only surface:
+    # disabled: [batho_maintenance, batho_refine_apply, batho_refine_trial, batho_repos, batho_session]
+    disabled: []
     # Optional allowlist — if set, ONLY these tools are registered
     # (disabled is ignored). null = no allowlist filtering.
-    # Example: [list_repos, graph_overview, graph_query, get_entity, search_entities]
+    # Example: [batho_overview, batho_query, batho_entity, batho_file, batho_path]
     enabled: null
-  # Toolsets — named tool groups for hosts with tool-count degradation
-  # thresholds. Only consulted when tools.disabled / tools.enabled above
-  # are both unset (explicit lists win). true = enable the group,
-  # false = disable it. Unlisted groups keep their secure-by-default
-  # behavior (admin build/export/load/gc disabled; everything else on).
-  # Groups:
-  #   retrieval:    graph_overview, graph_query, get_entity, trace_path,
-  #                 get_file_graph, file_connectivity, search_entities, get_delta
-  #   diagnostics:  batho_status, batho_list_runs, batho_history
-  #   registry:     list_repos, add_repo, remove_repo
-  #   admin:        batho_build, batho_patch, batho_export, batho_gc,
-  #                 batho_fix, batho_load
-  #   refinement:   refine_report, get_communities, profile_entities,
-  #                 refine_trial, refine_apply, read_artifact_table
-  #   session:      batho_session, batho_session_status
-  # Example — expose everything including Tier-3 admin tools:
-  # toolsets: {admin: true}
-  # Example — minimal retrieval-only surface:
-  # toolsets: {retrieval: true, diagnostics: false, registry: false, admin: false}
-  # Example — the batho-refine loop surface (plus retrieval for context):
-  # toolsets: {refinement: true, retrieval: true, diagnostics: true, registry: true, admin: false}
+  # Legacy key — ignored by the harness surface. The named toolset groups
+  # referenced legacy tools that no longer exist; use tools.disabled /
+  # tools.enabled instead. Retained only for backward-compatible parsing
+  # of pre-2.1 configs.
   toolsets: null
   # Payload and filter limits for MCP tool responses (Spec 01 PR-8).
   # Outputs that exceed max_response_bytes are deterministically truncated

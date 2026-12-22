@@ -22,13 +22,13 @@ def _get_val(e: Any, key: str) -> Any:
 
 @dataclass
 class NodeDiff:
-    entity_id: str          # stable string ID (type:name:file hash)
+    entity_id: str  # stable string ID (type:name:file hash)
     entity_name: str
     entity_type: str
     file_path: str
-    change_kind: str        # "added" | "removed" | "modified" | "renamed"
-    changed_fields: dict    # {"signature": [old, new], "start_line": [10, 12]}
-    old_hash: str | None    # 8-char prefix
+    change_kind: str  # "added" | "removed" | "modified" | "renamed"
+    changed_fields: dict  # {"signature": [old, new], "start_line": [10, 12]}
+    old_hash: str | None  # 8-char prefix
     new_hash: str | None
 
     def to_dict(self) -> dict[str, Any]:
@@ -92,8 +92,12 @@ def diff_file_nodes(
        emit kind="modified" with the id swap instead of add+remove pairs.
     7. Pure adds/removes: Emit remaining added_ids and removed_ids.
     """
-    old_map = {_get_val(e, "id"): e for e in old_entities if _get_val(e, "id") is not None}
-    new_map = {_get_val(e, "id"): e for e in new_entities if _get_val(e, "id") is not None}
+    old_map = {
+        _get_val(e, "id"): e for e in old_entities if _get_val(e, "id") is not None
+    }
+    new_map = {
+        _get_val(e, "id"): e for e in new_entities if _get_val(e, "id") is not None
+    }
 
     diffs: list[NodeDiff] = []
 
@@ -184,10 +188,14 @@ def diff_file_nodes(
         return int(m.group(1)) if m else None
 
     rem_by_anchor: dict[str, list[str]] = {}
-    for rid in sorted(remaining_removed, key=lambda r: (_anchorless(r), _anchor_line(r) or 0)):
+    for rid in sorted(
+        remaining_removed, key=lambda r: (_anchorless(r), _anchor_line(r) or 0)
+    ):
         rem_by_anchor.setdefault(_anchorless(rid), []).append(rid)
     add_by_anchor: dict[str, list[str]] = {}
-    for aid in sorted(remaining_added, key=lambda a: (_anchorless(a), _anchor_line(a) or 0)):
+    for aid in sorted(
+        remaining_added, key=lambda a: (_anchorless(a), _anchor_line(a) or 0)
+    ):
         add_by_anchor.setdefault(_anchorless(aid), []).append(aid)
 
     for key in sorted(set(rem_by_anchor) & set(add_by_anchor)):

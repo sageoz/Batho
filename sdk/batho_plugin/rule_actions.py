@@ -16,11 +16,11 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from batho.core.schemas import Entity, EntityType
-from batho.utils.logging import get_logger
-
 from batho_plugin.rule_match import _to_relative_posix
 from batho_plugin.rule_models import RuleDefinition
+
+from batho.core.schemas import Entity, EntityType
+from batho.utils.logging import get_logger
 
 _LOGGER = get_logger(__name__, component="bsg_rules")
 
@@ -60,7 +60,11 @@ def _derive_scope_tier(entity: Entity) -> str:
 
 def _derive_service_tag(rel_file_path: str) -> str | None:
     # FAST PATH: String split instead of Path.parts
-    parts = [part for part in rel_file_path.replace('\\', '/').split('/') if part and part != "."]
+    parts = [
+        part
+        for part in rel_file_path.replace("\\", "/").split("/")
+        if part and part != "."
+    ]
     if not parts:
         return None
 
@@ -114,7 +118,11 @@ def _substitute_capture_refs(value: str, match: "re.Match[str] | None") -> str:
                     out.append(_capture_group_text(match, int(ref)))
                     i = end + 1
                     continue
-                if ref and _CAPTURE_REF_NAME_RE.fullmatch(ref) and ref in match.re.groupindex:
+                if (
+                    ref
+                    and _CAPTURE_REF_NAME_RE.fullmatch(ref)
+                    and ref in match.re.groupindex
+                ):
                     out.append(_capture_group_text(match, ref))
                     i = end + 1
                     continue
@@ -140,7 +148,10 @@ class _CaptureReferenceError(ValueError):
 
 
 def _validate_group_ref(
-    rule_id: str, key: str, ref: str, compiled: re.Pattern[str],
+    rule_id: str,
+    key: str,
+    ref: str,
+    compiled: re.Pattern[str],
 ) -> None:
     """One capture reference must be addressable by the first pattern."""
     if ref.isdigit():
@@ -166,7 +177,10 @@ def _validate_group_ref(
 
 
 def _validate_value_captures(
-    rule_id: str, key: str, value: str, compiled: re.Pattern[str],
+    rule_id: str,
+    key: str,
+    value: str,
+    compiled: re.Pattern[str],
 ) -> None:
     """Scan one metadata value for well-formed capture references."""
     i = 0
@@ -205,7 +219,8 @@ def _validate_capture_references(
     rather than raising twice.
     """
     templated = [
-        (key, value) for key, value in sorted(metadata_values.items())
+        (key, value)
+        for key, value in sorted(metadata_values.items())
         if isinstance(value, str) and "{" in value
     ]
     if not templated:
@@ -293,9 +308,7 @@ def _build_coverage_reports(
                     elif cursor > file_size:
                         ok, reason = False, "coverage_beyond_file"
             except OSError as exc:
-                _LOGGER.debug(
-                    "coverage_file_stat_failed", path=rel, error=str(exc)
-                )
+                _LOGGER.debug("coverage_file_stat_failed", path=rel, error=str(exc))
         reports[rel] = (ok, reason)
     return reports
 
@@ -397,7 +410,9 @@ def _apply_rule_actions(
         if existing != merged_tags:
             metadata["bsg.usn"] = merged_tags
             changed = True
-            entity_tags = {str(t).strip().lower() for t in merged_tags if str(t).strip()}
+            entity_tags = {
+                str(t).strip().lower() for t in merged_tags if str(t).strip()
+            }
             entity_tags_cache[entity_id] = entity_tags
 
     if rule.actions.derive_scope_tier and _claim_key("bsg.scope_tier"):
@@ -437,7 +452,11 @@ def _apply_rule_actions(
             if framework not in current_frameworks:
                 metadata["bsg.frameworks"] = current_frameworks + [framework]
                 framework_added = True
-            if language and _claim_key("bsg.language") and metadata.get("bsg.language") != language:
+            if (
+                language
+                and _claim_key("bsg.language")
+                and metadata.get("bsg.language") != language
+            ):
                 metadata["bsg.language"] = language
                 changed = True
             elif framework_added:
@@ -514,7 +533,9 @@ def _apply_rule_actions(
                 metadata[metadata_key] = value
                 changed = True
 
-    if rule.actions.flag_for_reconstruction and _claim_key("bsg.flag_for_reconstruction"):
+    if rule.actions.flag_for_reconstruction and _claim_key(
+        "bsg.flag_for_reconstruction"
+    ):
         if metadata.get("bsg.flag_for_reconstruction") is not True:
             metadata["bsg.flag_for_reconstruction"] = True
             changed = True

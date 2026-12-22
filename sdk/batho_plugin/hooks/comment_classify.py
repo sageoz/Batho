@@ -92,9 +92,7 @@ class CommentClassifyHook:
                 and (has_parse_tree or meta.get("line_scan_fallback") is True)
             )
             if not inline_stamped:
-                meta.update(
-                    classify_marker(marker_str, ctx.language, has_parse_tree)
-                )
+                meta.update(classify_marker(marker_str, ctx.language, has_parse_tree))
             ctx.record_hook_mark(self.plugin_id, entity)
             changed += 1
         return StageResult(changed=changed > 0, detail={"classified": changed})

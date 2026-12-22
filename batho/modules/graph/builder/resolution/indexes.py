@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from batho.core.schemas import Entity, EntityType, RelationshipType
-
 from batho.modules.graph.builder.resolution.common import (
     _MRO_MAX_DEPTH,
     _PY_IDENTIFIER_RE,
@@ -74,7 +73,9 @@ class ResolutionIndexesMixin:
         if cache_matches(ctx.lazy_module_map, graph, version):
             return ctx.lazy_module_map[2]
         out: dict[str, Entity] = {}
-        for ent in sorted(graph.entities_by_type(EntityType.MODULE), key=lambda e: e.id):
+        for ent in sorted(
+            graph.entities_by_type(EntityType.MODULE), key=lambda e: e.id
+        ):
             rel = self._norm_rel_path(getattr(ent, "file", "") or "")
             if rel and rel not in out:
                 out[rel] = ent
@@ -102,7 +103,10 @@ class ResolutionIndexesMixin:
         return out
 
     def _member_in_module(
-        self, graph: "GraphBackend", mod_ent: "Entity", member: str,
+        self,
+        graph: "GraphBackend",
+        mod_ent: "Entity",
+        member: str,
     ) -> "Entity | None":
         """Entity named `member` (hash-suffix tolerant) in the module's file.
 
@@ -111,7 +115,8 @@ class ResolutionIndexesMixin:
         unmangled name first, then id order.
         """
         matches = [
-            ent for ent in graph.entities_by_file(getattr(mod_ent, "file", "") or "")
+            ent
+            for ent in graph.entities_by_file(getattr(mod_ent, "file", "") or "")
             if ent.type in _RELATIVE_MEMBER_TYPES
             and _member_name_matches(ent.name, member)
         ]
@@ -121,7 +126,10 @@ class ResolutionIndexesMixin:
         return matches[0]
 
     def _module_has_named_member(
-        self, graph: "GraphBackend", mod_ent: "Entity", name: str,
+        self,
+        graph: "GraphBackend",
+        mod_ent: "Entity",
+        name: str,
     ) -> bool:
         """Whether ANY entity in the module's file answers to `name` (T34).
 
@@ -134,21 +142,24 @@ class ResolutionIndexesMixin:
                 return True
         return False
 
-
-    _HIERARCHY_CLASS_TYPES: frozenset[EntityType] = frozenset({
-        EntityType.CLASS,
-        EntityType.INTERFACE,
-        EntityType.TRAIT,
-        EntityType.STRUCT,
-    })
-    _HIERARCHY_EVIDENCE_REL_TYPES: frozenset[RelationshipType] = frozenset({
-        RelationshipType.IMPORTS,
-        RelationshipType.READS,
-        RelationshipType.USES,
-        RelationshipType.REFERENCES,
-        RelationshipType.INHERITS,
-        RelationshipType.IMPLEMENTS,
-    })
+    _HIERARCHY_CLASS_TYPES: frozenset[EntityType] = frozenset(
+        {
+            EntityType.CLASS,
+            EntityType.INTERFACE,
+            EntityType.TRAIT,
+            EntityType.STRUCT,
+        }
+    )
+    _HIERARCHY_EVIDENCE_REL_TYPES: frozenset[RelationshipType] = frozenset(
+        {
+            RelationshipType.IMPORTS,
+            RelationshipType.READS,
+            RelationshipType.USES,
+            RelationshipType.REFERENCES,
+            RelationshipType.INHERITS,
+            RelationshipType.IMPLEMENTS,
+        }
+    )
 
     def _hierarchy_module_keys(self, raw_file: str) -> list[str]:
         rel = self._norm_rel_path(raw_file or "")
@@ -214,7 +225,9 @@ class ResolutionIndexesMixin:
                     tail = ent.name.rsplit(".", 1)[-1]
                     class_names.setdefault(tail, set()).add(ent.id)
                     qualified.setdefault(ent.name, set()).add(ent.id)
-                for mod_key in self._hierarchy_module_keys(getattr(ent, "file", "") or ""):
+                for mod_key in self._hierarchy_module_keys(
+                    getattr(ent, "file", "") or ""
+                ):
                     qualified.setdefault(f"{mod_key}.{ent.name}", set()).add(ent.id)
                     if "." in ent.name:
                         tail = ent.name.rsplit(".", 1)[-1]
@@ -251,7 +264,9 @@ class ResolutionIndexesMixin:
         version = graph_revision_key(graph, include_relationships=True)
         if cache_matches(ctx.lazy_hierarchy_evidence, graph, version):
             return ctx.lazy_hierarchy_evidence[2]
-        _class_names, qualified, _module_names, file_by_id = self._hierarchy_index(graph)
+        _class_names, qualified, _module_names, file_by_id = self._hierarchy_index(
+            graph
+        )
         evidence: dict[str, set[str]] = defaultdict(set)
 
         def _add_name(src_id: str, target_name: str) -> None:
@@ -272,7 +287,10 @@ class ResolutionIndexesMixin:
             target_ent = graph.get_entity(rel.target_id)
             if target_ent is None:
                 continue
-            if target_ent.type in self._HIERARCHY_CLASS_TYPES and target_ent.id in file_by_id:
+            if (
+                target_ent.type in self._HIERARCHY_CLASS_TYPES
+                and target_ent.id in file_by_id
+            ):
                 evidence[rel.source_id].add(target_ent.id)
             elif target_ent.is_contextual_stub:
                 tname = (target_ent.metadata or {}).get("target_name")
@@ -293,7 +311,9 @@ class ResolutionIndexesMixin:
         return evidence
 
     def _hierarchy_candidate_ids(
-        self, ref: str, index: tuple[
+        self,
+        ref: str,
+        index: tuple[
             dict[str, set[str]],
             dict[str, set[str]],
             dict[str, set[str]],
@@ -349,10 +369,7 @@ class ResolutionIndexesMixin:
         file_by_id = index[3]
         ent_file = file_by_id.get(entity.id)
         if ent_file:
-            same_file = [
-                cid for cid in candidates
-                if file_by_id.get(cid) == ent_file
-            ]
+            same_file = [cid for cid in candidates if file_by_id.get(cid) == ent_file]
             if len(same_file) == 1:
                 return same_file[0]
         return None
@@ -461,9 +478,7 @@ class ResolutionIndexesMixin:
         """
         index = self._hierarchy_index(graph)
         evidence = self._hierarchy_evidence(graph)
-        order = self._mro_linearization(
-            graph, class_ent, index, evidence, {}, set()
-        )
+        order = self._mro_linearization(graph, class_ent, index, evidence, {}, set())
         for class_id in order[1:]:
             base_ent = graph.get_entity(class_id)
             if base_ent is None or base_ent.type not in _TYPE_LIKE_ENTITY_TYPES:

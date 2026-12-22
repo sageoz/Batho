@@ -21,6 +21,7 @@ from batho import __version__ as BATHO_VERSION
 from batho.core.config.models import McpSessionsConfig
 from batho.mcp._support import mark_schema, tool_meta, tool_output_schema
 from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
+from batho.mcp.registry import RepoRegistry
 from batho.mcp.sessions import (
     MAX_EVENTS_RETURNED,
     MAX_LIST_SESSIONS,
@@ -34,7 +35,6 @@ from batho.mcp.sessions import (
     parse_ts_epoch,
     set_session_context,
 )
-from batho.mcp.registry import RepoRegistry
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="mcp_session_tools")
@@ -52,12 +52,6 @@ UNREGISTERED_WARNING = (
 )
 
 _SESSION_ERROR_TYPES = frozenset({CLIENT_ERROR, EXTERNAL_ERROR})
-
-
-
-
-
-
 
 
 def _session_stats_schema() -> dict[str, Any]:
@@ -295,8 +289,6 @@ SESSION_STATUS_OUTPUT_SCHEMA: dict[str, Any] = mark_schema(
         "additionalProperties": True,
     }
 )
-
-
 
 
 def _session_error_result(exc: SessionError) -> ToolResult:
@@ -725,9 +717,7 @@ def build_session_resource_payload(
     }
 
 
-def _unknown_repo_error(
-    registry: RepoRegistry | None, repo: str
-) -> ToolResult:
+def _unknown_repo_error(registry: RepoRegistry | None, repo: str) -> ToolResult:
     available = (
         sorted(entry.name for entry in registry.list_all())
         if registry is not None
@@ -736,7 +726,7 @@ def _unknown_repo_error(
     return err(
         f"Repo '{repo}' not found in registry.",
         error_type=CLIENT_ERROR,
-        hint=f"Available repos: {available}. Call list_repos first.",
+        hint=f"Available repos: {available}. Call batho_repos(action='list') first.",
     )
 
 
@@ -816,9 +806,7 @@ def register_session_tools(
         if default_root is None:
             default_root = getattr(app_context, "default_root", None)
     reader_pool = (
-        getattr(app_context, "reader_pool", None)
-        if app_context is not None
-        else None
+        getattr(app_context, "reader_pool", None) if app_context is not None else None
     )
     runtime = _SessionToolRuntime(
         session_service,
@@ -856,9 +844,9 @@ def register_session_tools(
         calls and restarts; call action="start" before long workflows,
         action="resume" with a session_id to rebind an existing session,
         action="set_repo" to focus a registered repo for zero-argument calls
-        (global set_default_repo stays unchanged), and action="end" when done.
+        (the global registry default stays unchanged), and action="end" when done.
         DO NOT USE for querying code structure (use graph tools), for a
-        persistent machine-wide repo preference (use set_default_repo), or for
+        persistent machine-wide repo preference (use batho_repos(action='set_default')), or for
         read-only inspection (use batho_session_status). Returns a structured
         session snapshot with active-repo resolution, warnings, stats, and
         metadata.
@@ -1038,9 +1026,7 @@ def register_session_tools(
                 if runtime.registry is None or runtime.registry.get(repo) is None:
                     return _unknown_repo_error(runtime.registry, repo)
             try:
-                result = service.set_repo(
-                    principal, session_id=session_id, repo=repo
-                )
+                result = service.set_repo(principal, session_id=session_id, repo=repo)
             except SessionError as exc:
                 return _session_error_result(exc)
             snapshot = result.snapshot
@@ -1077,9 +1063,7 @@ def register_session_tools(
 
         # action == "end"
         try:
-            result = service.end(
-                principal, session_id=session_id, reason=reason
-            )
+            result = service.end(principal, session_id=session_id, reason=reason)
         except SessionError as exc:
             return _session_error_result(exc)
         snapshot = result.snapshot
@@ -1180,9 +1164,7 @@ def register_session_tools(
 
         if view == "all":
             try:
-                summaries = service.list_sessions(
-                    principal, limit=MAX_LIST_SESSIONS
-                )
+                summaries = service.list_sessions(principal, limit=MAX_LIST_SESSIONS)
             except SessionError as exc:
                 return _session_error_result(exc)
             sessions = [

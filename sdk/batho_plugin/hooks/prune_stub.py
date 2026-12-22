@@ -44,10 +44,24 @@ _KEEP_RELATIONSHIPS = frozenset({"CALLS", "IMPORTS", "INHERITS", "IMPLEMENTS"})
 # Engine parity: extractor.py:269 hardcoded noise set. Language packs may
 # extend per language via the ``noise_symbols`` data key; this tuple is the
 # cross-language floor that the engine applies unconditionally.
-_NOISE_SYMBOLS_FLOOR = frozenset({
-    "self", "cls", "this", "err", "error", "nil", "null", "undefined",
-    "true", "false", "args", "kwargs", "ctx", "context",
-})
+_NOISE_SYMBOLS_FLOOR = frozenset(
+    {
+        "self",
+        "cls",
+        "this",
+        "err",
+        "error",
+        "nil",
+        "null",
+        "undefined",
+        "true",
+        "false",
+        "args",
+        "kwargs",
+        "ctx",
+        "context",
+    }
+)
 
 
 def should_prune(

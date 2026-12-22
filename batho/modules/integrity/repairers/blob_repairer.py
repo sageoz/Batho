@@ -40,12 +40,18 @@ class BlobRepairer:
         """Mark the file as not indexed so it is re-processed on next patch."""
         file_path = issue.identifier.get("file_path")
         if not file_path:
-            return RepairResult(issue=issue, success=False, error="Missing file_path in identifier")
+            return RepairResult(
+                issue=issue, success=False, error="Missing file_path in identifier"
+            )
 
         try:
             tracking = self.db.get_file_tracking(file_path)
             if tracking is None:
-                return RepairResult(issue=issue, success=False, error=f"No tracking record for {file_path!r}")
+                return RepairResult(
+                    issue=issue,
+                    success=False,
+                    error=f"No tracking record for {file_path!r}",
+                )
             tracking["is_indexed"] = False
             tracking["last_run_uuid"] = None
             self.db.upsert_file_tracking([tracking])
@@ -58,18 +64,31 @@ class BlobRepairer:
         run_uuid = issue.identifier.get("run_uuid")
         column = issue.identifier.get("column")
         if not run_uuid or not column:
-            return RepairResult(issue=issue, success=False, error="Missing run_uuid or column in identifier")
+            return RepairResult(
+                issue=issue,
+                success=False,
+                error="Missing run_uuid or column in identifier",
+            )
 
         if column not in ALLOWED_RUN_ARTIFACT_COLUMNS:
-            return RepairResult(issue=issue, success=False, error=f"Invalid or forbidden column name: {column!r}")
+            return RepairResult(
+                issue=issue,
+                success=False,
+                error=f"Invalid or forbidden column name: {column!r}",
+            )
 
         try:
             from batho.modules.storage.arrow_bundle.schemas import RUN_ARTIFACTS_SCHEMA
-            from batho.modules.storage.arrow_bundle.writer import write_simple_ipc, read_ipc_table
+            from batho.modules.storage.arrow_bundle.writer import (
+                read_ipc_table,
+                write_simple_ipc,
+            )
 
             table = read_ipc_table(self.db._active_or_empty("run_artifacts"))
             if table.num_rows == 0:
-                return RepairResult(issue=issue, success=False, error="run_artifacts table is empty")
+                return RepairResult(
+                    issue=issue, success=False, error="run_artifacts table is empty"
+                )
 
             rows = table.to_pylist()
             affected = 0
@@ -79,7 +98,11 @@ class BlobRepairer:
                     affected += 1
 
             if affected == 0:
-                return RepairResult(issue=issue, success=False, error=f"Run {run_uuid!r} not found in run_artifacts")
+                return RepairResult(
+                    issue=issue,
+                    success=False,
+                    error=f"Run {run_uuid!r} not found in run_artifacts",
+                )
 
             tmp = self.db._artifact_dir / "run_artifacts.tmp.ipc"
             write_simple_ipc(rows, RUN_ARTIFACTS_SCHEMA, tmp)

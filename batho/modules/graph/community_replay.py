@@ -36,14 +36,11 @@ LOGGER = structlog.get_logger(__name__)
 
 
 def _live_leaf_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    has_children = {
-        r.get("parent_id") for r in rows if r.get("parent_id") is not None
-    }
+    has_children = {r.get("parent_id") for r in rows if r.get("parent_id") is not None}
     return [
         r
         for r in rows
-        if r.get("community_id") not in has_children
-        and r.get("absorbed_into") is None
+        if r.get("community_id") not in has_children and r.get("absorbed_into") is None
     ]
 
 
@@ -155,13 +152,42 @@ def replay_refinements(
         exact = bool(covering) and covered_union == recorded
 
         if op == "merge":
-            outcome = _replay_merge(entry, rows, covering, recorded, exact, claimed, touched, report, describe)
+            outcome = _replay_merge(
+                entry,
+                rows,
+                covering,
+                recorded,
+                exact,
+                claimed,
+                touched,
+                report,
+                describe,
+            )
         elif op == "split":
-            outcome = _replay_split(entry, rows, covering, recorded, exact, claimed, touched, next_id, min_size, report, describe)
+            outcome = _replay_split(
+                entry,
+                rows,
+                covering,
+                recorded,
+                exact,
+                claimed,
+                touched,
+                next_id,
+                min_size,
+                report,
+                describe,
+            )
         elif op == "label":
             outcome = _replay_label(
-                entry, rows, covering, recorded, exact, e2r,
-                overlap_threshold, report, describe,
+                entry,
+                rows,
+                covering,
+                recorded,
+                exact,
+                e2r,
+                overlap_threshold,
+                report,
+                describe,
             )
         else:
             # Unreachable with the explicit worklist filter above — kept
@@ -175,7 +201,17 @@ def replay_refinements(
         if touched:
             _rederive_touched(rows, touched, graph, min_size)
         _refresh_label_hashes(rows, graph, max_card_tokens)
-    counts = {k: len(report[k]) for k in ("replayed", "replayed_fuzzy", "already_present", "dead", "conflict", "skipped_ops")}
+    counts = {
+        k: len(report[k])
+        for k in (
+            "replayed",
+            "replayed_fuzzy",
+            "already_present",
+            "dead",
+            "conflict",
+            "skipped_ops",
+        )
+    }
     report["counts"].update(counts)
     LOGGER.info("refinement_replay", **report["counts"])
     return report
@@ -185,7 +221,9 @@ def _conflict_check(recorded: set[str], claimed: set[str]) -> bool:
     return bool(recorded & claimed)
 
 
-def _replay_merge(entry, rows, covering, recorded, exact, claimed, touched, report, describe) -> str:
+def _replay_merge(
+    entry, rows, covering, recorded, exact, claimed, touched, report, describe
+) -> str:
     if _conflict_check(recorded, claimed):
         report["conflict"].append(describe(entry, "overlaps-prior-replay"))
         return "conflict"
@@ -212,7 +250,19 @@ def _replay_merge(entry, rows, covering, recorded, exact, claimed, touched, repo
     return "replayed"
 
 
-def _replay_split(entry, rows, covering, recorded, exact, claimed, touched, next_id, min_size, report, describe) -> str:
+def _replay_split(
+    entry,
+    rows,
+    covering,
+    recorded,
+    exact,
+    claimed,
+    touched,
+    next_id,
+    min_size,
+    report,
+    describe,
+) -> str:
     if _conflict_check(recorded, claimed):
         report["conflict"].append(describe(entry, "overlaps-prior-replay"))
         return "conflict"
@@ -294,9 +344,7 @@ def _replay_split(entry, rows, covering, recorded, exact, claimed, touched, next
     return "replayed"
 
 
-def _row_role(
-    row: dict[str, Any], has_children: set[Any]
-) -> str:
+def _row_role(row: dict[str, Any], has_children: set[Any]) -> str:
     return "interior" if row.get("community_id") in has_children else "leaf"
 
 
@@ -317,18 +365,12 @@ def _select_exact_label_target(
     if role not in ("leaf", "interior"):
         role = None
     if role is not None:
-        narrowed = [
-            r for r in candidates
-            if _row_role(r, has_children) == role
-        ]
+        narrowed = [r for r in candidates if _row_role(r, has_children) == role]
         if narrowed:
             candidates = narrowed
     level = payload.get("target_level")
     if isinstance(level, int) and not isinstance(level, bool):
-        narrowed = [
-            r for r in candidates
-            if int(r.get("level") or 0) == level
-        ]
+        narrowed = [r for r in candidates if int(r.get("level") or 0) == level]
         if narrowed:
             candidates = narrowed
     return min(
@@ -341,7 +383,9 @@ def _select_exact_label_target(
     )
 
 
-def _replay_label(entry, rows, covering, recorded, exact, e2r, overlap_threshold, report, describe) -> str:
+def _replay_label(
+    entry, rows, covering, recorded, exact, e2r, overlap_threshold, report, describe
+) -> str:
     payload = dict(entry.get("payload", {}) or {})
     for meta_key in ("target_role", "target_level"):
         if meta_key not in payload and meta_key in entry:
@@ -350,28 +394,20 @@ def _replay_label(entry, rows, covering, recorded, exact, e2r, overlap_threshold
     if not name:
         report["dead"].append(describe(entry, "empty-label"))
         return "dead"
-    non_absorbed = [
-        r for r in rows if r.get("absorbed_into") is None
-    ]
-    has_children = {
-        r.get("parent_id") for r in rows if r.get("parent_id") is not None
-    }
+    non_absorbed = [r for r in rows if r.get("absorbed_into") is None]
+    has_children = {r.get("parent_id") for r in rows if r.get("parent_id") is not None}
     # Exact first: every non-absorbed row, interior parents included — a
     # parent row's membership is the union of its descendants, so a label
     # recorded before/after a split stays replayable onto that row.
     exact_matches = [
         row
         for row in non_absorbed
-        if {
-            str(m) for m in row.get("member_entity_ids") or []
-        } == recorded
+        if {str(m) for m in row.get("member_entity_ids") or []} == recorded
     ]
     target_row = None
     fuzzy = False
     if exact_matches:
-        target_row = _select_exact_label_target(
-            exact_matches, payload, has_children
-        )
+        target_row = _select_exact_label_target(exact_matches, payload, has_children)
     elif exact:
         # Recorded membership = union of several leaf rows, but no single
         # row (interior or leaf) carries it — the labelled whole is gone.
@@ -383,21 +419,15 @@ def _replay_label(entry, rows, covering, recorded, exact, e2r, overlap_threshold
         candidates = [
             row
             for row in non_absorbed
-            if {
-                str(m) for m in row.get("member_entity_ids") or []
-            } & recorded
+            if {str(m) for m in row.get("member_entity_ids") or []} & recorded
         ]
         role = payload.get("target_role")
         if role in ("leaf", "interior"):
-            narrowed = [
-                r for r in candidates if _row_role(r, has_children) == role
-            ]
+            narrowed = [r for r in candidates if _row_role(r, has_children) == role]
             if narrowed:
                 candidates = narrowed
         best_row, best_ratio, best_diff = None, 0.0, 0
-        for row in sorted(
-            candidates, key=lambda r: int(r.get("community_id") or 0)
-        ):
+        for row in sorted(candidates, key=lambda r: int(r.get("community_id") or 0)):
             members = {str(m) for m in row.get("member_entity_ids") or []}
             ratio = _jaccard(recorded, members)
             diff = len(members ^ recorded)
@@ -437,11 +467,13 @@ def _rederive_row(row: dict[str, Any], graph: Any, min_size: int) -> None:
     members = sorted(set(row.get("member_entity_ids") or []))
     row["member_entity_ids"] = members
     entities = getattr(graph, "entities", {}) or {}
-    files = sorted({
-        getattr(entities.get(eid), "file", "") or ""
-        for eid in members
-        if getattr(entities.get(eid), "file", "")
-    })
+    files = sorted(
+        {
+            getattr(entities.get(eid), "file", "") or ""
+            for eid in members
+            if getattr(entities.get(eid), "file", "")
+        }
+    )
     row["entity_count"] = len([e for e in members if e in entities])
     row["file_count"] = len(files)
     row["file_paths"] = files
@@ -454,9 +486,7 @@ def _rederive_row(row: dict[str, Any], graph: Any, min_size: int) -> None:
 
     top = sorted(members, key=lambda e: (-_degree(e), e))[:10]
     row["top_entities"] = [
-        getattr(entities[eid], "name", "")
-        for eid in top
-        if eid in entities
+        getattr(entities[eid], "name", "") for eid in top if eid in entities
     ]
     row["description"] = (
         f"{row['entity_count']} entities across {row['file_count']} files. "
@@ -474,9 +504,7 @@ def _rederive_touched(
     """Interior rows re-union from their non-absorbed children (deepest
     first, mirroring the applier), then every touched row is re-derived."""
     by_id = {r.get("community_id"): r for r in rows}
-    interior_ids = {
-        r.get("parent_id") for r in rows if r.get("parent_id") is not None
-    }
+    interior_ids = {r.get("parent_id") for r in rows if r.get("parent_id") is not None}
     interior_ids.discard(None)
     for iid in sorted(
         interior_ids,
@@ -521,9 +549,8 @@ def _refresh_label_hashes(
     )
     for row in ordered:
         parent = by_id.get(row.get("parent_id"))
-        parent_label = (
-            (parent or {}).get("llm_label")
-            or (parent or {}).get("heuristic_label")
+        parent_label = (parent or {}).get("llm_label") or (parent or {}).get(
+            "heuristic_label"
         )
         card = build_community_card(
             row,

@@ -12,7 +12,6 @@ Language-specific customizations remain in individual extractor files.
 
 from __future__ import annotations
 
-
 # ---------------------------------------------------------------------------
 # Common Query Fragments
 # ---------------------------------------------------------------------------
@@ -210,5 +209,3 @@ def build_query(segments: list[str]) -> str:
         Combined query string
     """
     return "\n\n".join(segment.strip() for segment in segments if segment.strip())
-
-

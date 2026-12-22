@@ -95,10 +95,14 @@ def _apply_rule_overrides(
     rule_ids = set(updated.keys())
     override_keys = [str(k).strip() for k in overrides.keys()]
     is_flat = bool(rule_ids) and all(k in rule_ids for k in override_keys)
-    if not is_flat and override_keys and all(
-        isinstance(value, dict)
-        and not any(isinstance(inner, dict) for inner in value.values())
-        for value in overrides.values()
+    if (
+        not is_flat
+        and override_keys
+        and all(
+            isinstance(value, dict)
+            and not any(isinstance(inner, dict) for inner in value.values())
+            for value in overrides.values()
+        )
     ):
         # Flat map targeting missing rule_id(s): report not-found rather than
         # misinterpreting the unknown rule id as a plugin namespace.

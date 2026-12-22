@@ -11,19 +11,18 @@ import threading
 from pathlib import Path
 from typing import Any
 
+import structlog
 from fastmcp import FastMCP
 
 from batho import __version__ as BATHO_MCP_VERSION
 from batho.mcp.instructions import INSTRUCTIONS
 from batho.mcp.profiles import resolve_profile
-from batho.mcp.tools import register_tools
 from batho.mcp.prompts import register_prompts
-from batho.mcp.resources import register_resources
 from batho.mcp.registry import RepoRegistry
-from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
+from batho.mcp.resources import register_resources
+from batho.mcp.tools import register_tools
 from batho.mcp.watcher import BathoWatcherEngine
-
-import structlog
+from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
 
 LOGGER = structlog.get_logger(__name__)
 
@@ -56,8 +55,7 @@ def create_app(
                   from ``registry_path``.
         disabled_tools: blocklist of MCP tool names NOT to register. When
                         None, loaded from batho.yaml ``mcp.tools.disabled``
-                        (secure-by-default: batho_build, batho_export,
-                        batho_load, batho_gc).
+                        (nothing is disabled by default).
         enabled_tools: optional allowlist. If set, ONLY these tools are
                        registered. When None, loaded from batho.yaml
                        ``mcp.tools.enabled`` (default: no allowlist).
@@ -66,9 +64,10 @@ def create_app(
                          mcp.sessions. When None, loaded from config.
         session_service: optional pre-constructed SessionService. When
                          provided, sessions_config is ignored for creation.
-        profile: optional MCP tool profile (``default``, ``harness``,
-                 ``harness-apply``, ``all``). When None, resolved from
-                 batho.yaml ``mcp.profile`` (fallback ``default``).
+        profile: optional MCP tool profile (``default`` legacy loop or
+                 ``harness`` merged refinement loop with trial/apply). When
+                 None, resolved from batho.yaml ``mcp.profile`` (fallback
+                 ``default``).
     """
     if registry is None:
         registry = RepoRegistry(config_path=registry_path)
@@ -99,6 +98,7 @@ def create_app(
     )
     if need_cfg:
         from batho.core.config import get_config_with_root
+
         cfg_root = Path(root).resolve() if root else Path.cwd().resolve()
         cfg = get_config_with_root(cfg_root)
         cfg_mcp = cfg.get("mcp", {}) or {}
@@ -107,8 +107,6 @@ def create_app(
     effective_profile = resolve_profile(profile, config_profile=config_profile)
 
     if disabled_tools is None and enabled_tools is None:
-        from batho.mcp.tools import resolve_disabled_tools
-
         mcp_cfg = cfg_mcp or {}
         if not mcp_cfg.get("enabled", True):
             # Whole MCP surface disabled — register nothing
@@ -118,29 +116,24 @@ def create_app(
             enabled = tools_cfg.get("enabled")
             if enabled is not None:
                 enabled_tools = set(enabled)
-            if effective_profile == "default":
-                # Toolsets (mcp.toolsets): named groups that resolve to a
-                # disabled set. Only applied when explicit tools.disabled /
-                # tools.enabled were not set. Default behavior unchanged:
-                # admin build/export/load/gc stay disabled unless a toolset
-                # explicitly enables them.
-                disabled_tools = resolve_disabled_tools(mcp_cfg)
-            else:
-                # Non-default profiles ignore mcp.toolsets and never apply
-                # DEFAULT_DISABLED_TOOLS automatically.
-                disabled = tools_cfg.get("disabled")
-                disabled_tools = set(disabled) if disabled is not None else None
+            # Harness-only surface: mcp.toolsets does not apply and no tool
+            # is disabled by default — every harness tool registers unless
+            # tools.disabled blocks it.
+            disabled = tools_cfg.get("disabled")
+            disabled_tools = set(disabled) if disabled is not None else None
 
     if limits is None and isinstance(cfg_mcp, dict):
         raw_limits = cfg_mcp.get("limits")
         if isinstance(raw_limits, dict):
             from batho.core.config.models import McpLimitsConfig
+
             limits = McpLimitsConfig(**raw_limits)
 
     if sessions_config is None and isinstance(cfg_mcp, dict):
         raw_sessions = cfg_mcp.get("sessions")
         if isinstance(raw_sessions, dict):
             from batho.core.config.models import McpSessionsConfig
+
             sessions_config = McpSessionsConfig(**raw_sessions)
 
     app = FastMCP(
@@ -210,7 +203,9 @@ def run_server(
 
     artifact_dir = resolve_bundle_dir(root)
     if not artifact_dir.exists():
-        LOGGER.warning("batho_mcp_no_artifact", root=root, artifact_dir=str(artifact_dir))
+        LOGGER.warning(
+            "batho_mcp_no_artifact", root=root, artifact_dir=str(artifact_dir)
+        )
     else:
         LOGGER.info("batho_mcp_starting", root=root, artifact_dir=str(artifact_dir))
 
@@ -250,4 +245,3 @@ def run_server(
 
 if __name__ == "__main__":
     run_server()
-

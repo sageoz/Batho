@@ -15,8 +15,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-from batho.utils.logging import get_logger
-
 from batho_plugin.rule_models import (
     _CACHE_FILENAME,
     _CACHE_SCHEMA_VERSION,
@@ -24,6 +22,8 @@ from batho_plugin.rule_models import (
     RuleDefinition,
     _sort_rules_canonical,
 )
+
+from batho.utils.logging import get_logger
 
 _LOGGER = get_logger(__name__, component="bsg_rules")
 
@@ -42,6 +42,7 @@ def _hash_file(path: Path) -> str:
 
 def _rules_cache_path(root_path: Path) -> Path:
     from batho.core.config.loader import get_config_with_root
+
     try:
         cfg = get_config_with_root(root_path)
         cache_dir = cfg.get("paths", {}).get("cache_dir")
@@ -78,6 +79,7 @@ def _write_cache(cache_path: Path, payload: dict[str, Any]) -> None:
     Uses batho.utils.file_io.write_atomically for proper multiprocessing safety.
     """
     from batho.utils.file_io import write_atomically
+
     success = write_atomically(
         cache_path,
         payload,
@@ -99,9 +101,7 @@ def _compute_source_hashes(
         hashes[path.as_posix()] = _hash_file(path)
     if custom_rules_path is not None:
         hashes[custom_rules_path.as_posix()] = _hash_file(custom_rules_path)
-    for path in sorted(
-        custom_rules_dir_files or [], key=lambda item: item.as_posix()
-    ):
+    for path in sorted(custom_rules_dir_files or [], key=lambda item: item.as_posix()):
         hashes[path.as_posix()] = _hash_file(path)
     return hashes
 

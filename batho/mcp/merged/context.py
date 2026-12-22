@@ -79,9 +79,7 @@ MAX_NEAREST = 5
 NEAREST_CUTOFF = 0.45
 MAX_SUFFIX_MATCHES = 5
 
-VALID_SCOPE_KINDS: frozenset[str] = frozenset(
-    {"entity", "file", "community", "query"}
-)
+VALID_SCOPE_KINDS: frozenset[str] = frozenset({"entity", "file", "community", "query"})
 KIND_PRIORITY: dict[str, int] = {
     "entity": 0,
     "file": 1,
@@ -148,39 +146,39 @@ _SCHEMA_META: dict[str, Any] = {
     "additionalProperties": True,
 }
 
-SCHEMA: dict[str, Any] = mark_schema({
-    "type": "object",
-    "properties": {
-        "artifact_generation": {"type": "integer"},
-        "scope": _SCHEMA_SCOPE,
-        "evidence": {"type": "array", "items": _SCHEMA_EVIDENCE_ITEM},
-        "citations": {"type": "array", "items": SCHEMA_CITATION},
-        "truncated": {"type": "boolean"},
-        "next_offset": {"type": ["integer", "null"]},
-        "ordering_digest": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$",
+SCHEMA: dict[str, Any] = mark_schema(
+    {
+        "type": "object",
+        "properties": {
+            "artifact_generation": {"type": "integer"},
+            "scope": _SCHEMA_SCOPE,
+            "evidence": {"type": "array", "items": _SCHEMA_EVIDENCE_ITEM},
+            "citations": {"type": "array", "items": SCHEMA_CITATION},
+            "truncated": {"type": "boolean"},
+            "next_offset": {"type": ["integer", "null"]},
+            "ordering_digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$",
+            },
+            "token_estimate": {"type": "integer"},
+            "meta": _SCHEMA_META,
         },
-        "token_estimate": {"type": "integer"},
-        "meta": _SCHEMA_META,
-    },
-    "required": [
-        "artifact_generation",
-        "scope",
-        "evidence",
-        "citations",
-        "truncated",
-        "next_offset",
-        "ordering_digest",
-        "token_estimate",
-        "meta",
-    ],
-    "additionalProperties": True,
-})
+        "required": [
+            "artifact_generation",
+            "scope",
+            "evidence",
+            "citations",
+            "truncated",
+            "next_offset",
+            "ordering_digest",
+            "token_estimate",
+            "meta",
+        ],
+        "additionalProperties": True,
+    }
+)
 
 CONTEXT_OUTPUT_SCHEMA = SCHEMA
-
-
 
 
 def _canonical_json(value: Any) -> str:
@@ -193,19 +191,15 @@ def _canonical_json(value: Any) -> str:
     )
 
 
-
-
-
-
-
-
-
-
 def _rows_for_ids(
     agent_table: pa.Table,
     ids: set[str],
 ) -> dict[str, dict[str, Any]]:
-    if not ids or agent_table.num_rows == 0 or "entity_id" not in agent_table.schema.names:
+    if (
+        not ids
+        or agent_table.num_rows == 0
+        or "entity_id" not in agent_table.schema.names
+    ):
         return {}
     arr = pa.array(sorted(ids), type=pa.large_utf8())
     try:
@@ -219,9 +213,7 @@ def _rows_for_ids(
             if str(row.get("entity_id") or "") in ids
         ]
     return {
-        str(row.get("entity_id") or ""): row
-        for row in rows
-        if row.get("entity_id")
+        str(row.get("entity_id") or ""): row for row in rows if row.get("entity_id")
     }
 
 
@@ -260,14 +252,10 @@ def _storage_map_for_ids(
         return {}
     arr = pa.array(sorted(ids), type=pa.large_utf8())
     try:
-        rows = table.filter(
-            pc.is_in(table.column("entity_id"), arr)
-        ).to_pylist()
+        rows = table.filter(pc.is_in(table.column("entity_id"), arr)).to_pylist()
     except Exception:
         rows = [
-            row
-            for row in table.to_pylist()
-            if str(row.get("entity_id") or "") in ids
+            row for row in table.to_pylist() if str(row.get("entity_id") or "") in ids
         ]
     grouped: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
@@ -325,9 +313,7 @@ def _relation_citations(
         row = rows_by_id.get(eid)
         if row is None:
             continue
-        cite = _citation_for_row(
-            row, file_paths.get(row.get("file_id", -1), "")
-        )
+        cite = _citation_for_row(row, file_paths.get(row.get("file_id", -1), ""))
         key = (
             cite["entity_id"],
             cite["file"],
@@ -356,14 +342,8 @@ def _make_relation_evidence(
         "kind": "relation",
         "ref": ref,
         "data": edge,
-        "citations": _relation_citations(
-            source_id, target_id, rows_by_id, file_paths
-        ),
+        "citations": _relation_citations(source_id, target_id, rows_by_id, file_paths),
     }
-
-
-
-
 
 
 def _rank_nearest(
@@ -381,17 +361,13 @@ def _rank_nearest(
         return []
     rows = agent_table.to_pylist()
     real_rows = [
-        row
-        for row in rows
-        if not is_unresolved(str(row.get("entity_id") or ""))
+        row for row in rows if not is_unresolved(str(row.get("entity_id") or ""))
     ]
     pool = real_rows or rows
     unique_names = sorted(
         {str(row.get("name") or "") for row in pool if row.get("name")}
     )
-    close = difflib.get_close_matches(
-        query, unique_names, n=20, cutoff=NEAREST_CUTOFF
-    )
+    close = difflib.get_close_matches(query, unique_names, n=20, cutoff=NEAREST_CUTOFF)
     close_lower = {name.lower() for name in close}
     query_lower = query.lower()
     candidates = [
@@ -404,9 +380,7 @@ def _rank_nearest(
     scored: list[tuple[float, dict[str, Any]]] = []
     for row in candidates:
         name = str(row.get("name") or "")
-        ratio = difflib.SequenceMatcher(
-            None, query_lower, name.lower()
-        ).ratio()
+        ratio = difflib.SequenceMatcher(None, query_lower, name.lower()).ratio()
         bonus = 1.0 if name.lower() == query_lower else 0.0
         scored.append((ratio + bonus, row))
     scored.sort(
@@ -466,9 +440,7 @@ def _resolve_entity_row(
     except Exception:
         exact_name = []
     real = [
-        row
-        for row in exact_name
-        if not is_unresolved(str(row.get("entity_id") or ""))
+        row for row in exact_name if not is_unresolved(str(row.get("entity_id") or ""))
     ]
     pool = real if real else exact_name
     if len(pool) == 1:
@@ -492,7 +464,7 @@ def _resolve_entity_row(
     return None, err(
         f"ENTITY_NOT_FOUND: no entity '{value}' found.",
         error_type=CLIENT_ERROR,
-        hint="Use search_entities or batho_query to find a valid entity id or name.",
+        hint="Use batho_query to find a valid entity id or name.",
         details={
             "code": "ENTITY_NOT_FOUND",
             "error_code": "ENTITY_NOT_FOUND",
@@ -650,9 +622,7 @@ def _neighbors_for_entity(
         if not candidates:
             break
         candidate_rows = _rows_for_ids(agent_table, candidates)
-        valid_ids = sorted(
-            cid for cid in candidates if cid in candidate_rows
-        )
+        valid_ids = sorted(cid for cid in candidates if cid in candidate_rows)
         remaining = MAX_NEIGHBORS - len(neighbor_ids)
         if remaining <= 0:
             truncated = truncated or bool(valid_ids)
@@ -689,14 +659,16 @@ def _collect_entity_scope(
 ) -> tuple[Any, list[dict[str, Any]] | None, ToolResult | None]:
     agent_table = safe_table(reader, "agent_views")
     if agent_table.num_rows == 0:
-        return None, None, err(
-            "No entities found in artifact.",
-            error_type=EXTERNAL_ERROR,
-            hint="Run 'batho build' to populate the artifact with entities.",
+        return (
+            None,
+            None,
+            err(
+                "No entities found in artifact.",
+                error_type=EXTERNAL_ERROR,
+                hint="Run 'batho build' to populate the artifact with entities.",
+            ),
         )
-    row, resolve_err = _resolve_entity_row(
-        agent_table, file_paths, str(value)
-    )
+    row, resolve_err = _resolve_entity_row(agent_table, file_paths, str(value))
     if resolve_err is not None:
         return None, None, resolve_err
     assert row is not None
@@ -744,9 +716,7 @@ def _collect_entity_scope(
         storage_map = _storage_map_for_ids(reader, {seed_id})
         storage_row = storage_map.get(seed_id)
         if storage_row is not None:
-            source = build_source_dict(
-                storage_row, limits.max_source_chars
-            )
+            source = build_source_dict(storage_row, limits.max_source_chars)
             seed_cite = _citation_for_row(
                 row, file_paths.get(row.get("file_id", -1), "")
             )
@@ -762,9 +732,7 @@ def _collect_entity_scope(
 
     if include_community:
         community_rows = _load_community_rows(reader)
-        community_row = _lookup_leaf_community(
-            community_rows, seed_id
-        )
+        community_row = _lookup_leaf_community(community_rows, seed_id)
         if community_row is not None:
             summary = _community_summary(community_row)
             cid = summary["community_id"]
@@ -785,10 +753,7 @@ def _collect_entity_scope(
         for rel_row in rel_rows:
             source_id = str(rel_row.get("source_id") or "")
             target_id = str(rel_row.get("target_id") or "")
-            if (
-                source_id in quarantined_ids
-                or target_id in quarantined_ids
-            ):
+            if source_id in quarantined_ids or target_id in quarantined_ids:
                 continue
             if (
                 source_id not in included_ids
@@ -823,9 +788,7 @@ def _collect_entity_scope(
         resolver = _safe_resolver(reader)
         for _key, rel_row in edge_rows:
             evidence.append(
-                _make_relation_evidence(
-                    rel_row, rows_by_id, file_paths, resolver
-                )
+                _make_relation_evidence(rel_row, rows_by_id, file_paths, resolver)
             )
 
     return seed_id, evidence, None
@@ -842,19 +805,20 @@ def _file_rows(
                 list(artifacts.get("agent_view") or []),
                 list(artifacts.get("rels_view") or []),
             )
-    except Exception:
-        pass
+    except Exception as exc:
+        LOGGER.debug(
+            "merged_agent_artifacts_read_failed",
+            file_id=fid,
+            error_type=type(exc).__name__,
+            error=str(exc),
+        )
 
     def _filtered(logical_name: str) -> list[dict[str, Any]]:
         table = safe_table(reader, logical_name)
         if table.num_rows == 0 or "file_id" not in table.schema.names:
             return []
         try:
-            return [
-                row
-                for row in table.to_pylist()
-                if row.get("file_id") == fid
-            ]
+            return [row for row in table.to_pylist() if row.get("file_id") == fid]
         except Exception:
             return []
 
@@ -902,17 +866,13 @@ def _file_connectivity_summary(
                     other_file = None
             other_file = other_file or f"file:{other_fid}"
             confidence = rel.get("confidence")
-            effective_conf = (
-                float(confidence) if confidence is not None else 1.0
-            )
+            effective_conf = float(confidence) if confidence is not None else 1.0
             cell = buckets.setdefault(other_file, {}).setdefault(
                 relation_type,
                 {"count": 0, "max_confidence": 0.0, "via": set()},
             )
             cell["count"] += 1
-            cell["max_confidence"] = max(
-                cell["max_confidence"], effective_conf
-            )
+            cell["max_confidence"] = max(cell["max_confidence"], effective_conf)
             via_eid = (
                 rel.get("target_id", "") if sf == fid else rel.get("source_id", "")
             )
@@ -935,9 +895,7 @@ def _file_connectivity_summary(
                 "relations": {
                     relation_type: {
                         "count": cell["count"],
-                        "max_confidence": round(
-                            cell["max_confidence"], 3
-                        ),
+                        "max_confidence": round(cell["max_confidence"], 3),
                         "via": sorted(cell["via"])[:MAX_VIA_NAMES],
                         "via_truncated": len(cell["via"]) > MAX_VIA_NAMES,
                     }
@@ -1013,32 +971,44 @@ def _collect_file_scope(
     file_row = tracking.get(norm_fp)
     if file_row is None:
         if not tracking:
-            return None, None, err(
-                "No file tracking data found in artifact.",
-                error_type=EXTERNAL_ERROR,
-                hint="Run 'batho build' to populate the artifact with tracked files.",
+            return (
+                None,
+                None,
+                err(
+                    "No file tracking data found in artifact.",
+                    error_type=EXTERNAL_ERROR,
+                    hint="Run 'batho build' to populate the artifact with tracked files.",
+                ),
             )
         matches = suffix_matches(norm_fp, list(tracking.keys()))
-        return None, None, err(
-            f"FILE_NOT_FOUND: no tracked file '{norm_fp}'.",
-            error_type=CLIENT_ERROR,
-            hint="Check the path or use one of the nearest matches.",
-            details={
-                "code": "FILE_NOT_FOUND",
-                "error_code": "FILE_NOT_FOUND",
-                "file_path": norm_fp,
-                "matches": matches,
-                "nearest_matches": matches,
-            },
+        return (
+            None,
+            None,
+            err(
+                f"FILE_NOT_FOUND: no tracked file '{norm_fp}'.",
+                error_type=CLIENT_ERROR,
+                hint="Check the path or use one of the nearest matches.",
+                details={
+                    "code": "FILE_NOT_FOUND",
+                    "error_code": "FILE_NOT_FOUND",
+                    "file_path": norm_fp,
+                    "matches": matches,
+                    "nearest_matches": matches,
+                },
+            ),
         )
     fid_raw = file_row.get("file_id")
     try:
         fid = int(fid_raw)
     except (TypeError, ValueError):
-        return None, None, err(
-            f"Tracked file '{norm_fp}' has an invalid file_id.",
-            error_type=EXTERNAL_ERROR,
-            hint="Rebuild the artifact with 'batho build'.",
+        return (
+            None,
+            None,
+            err(
+                f"Tracked file '{norm_fp}' has an invalid file_id.",
+                error_type=EXTERNAL_ERROR,
+                hint="Rebuild the artifact with 'batho build'.",
+            ),
         )
 
     agent_rows, rels_rows = _file_rows(reader, fid)
@@ -1081,9 +1051,7 @@ def _collect_file_scope(
     internal_edges: list[dict[str, Any]] = []
     if include_relations and rels_rows:
         own_ids = set(all_rows_by_id)
-        normalized = normalize_legacy_rel_rows(
-            [dict(row) for row in rels_rows]
-        )
+        normalized = normalize_legacy_rel_rows([dict(row) for row in rels_rows])
         normalized.sort(
             key=lambda row: (
                 str(row.get("relation_type") or ""),
@@ -1120,9 +1088,7 @@ def _collect_file_scope(
         kept_edges = kept_edges[:MAX_FILE_EDGES]
         for _key, rel_row in kept_edges:
             internal_edges.append(
-                _make_relation_evidence(
-                    rel_row, all_rows_by_id, file_paths, resolver
-                )
+                _make_relation_evidence(rel_row, all_rows_by_id, file_paths, resolver)
             )
 
     evidence: list[dict[str, Any]] = []
@@ -1135,9 +1101,7 @@ def _collect_file_scope(
             metadata_keys=metadata_keys,
             limits=limits,
         )
-        cite = _citation_for_row(
-            row, file_paths.get(row.get("file_id", -1), norm_fp)
-        )
+        cite = _citation_for_row(row, file_paths.get(row.get("file_id", -1), norm_fp))
         evidence.append(
             {
                 "evidence_id": f"ent:{entity_id}",
@@ -1178,27 +1142,39 @@ def _collect_community_scope(
     file_paths: dict[int, str],
 ) -> tuple[Any, list[dict[str, Any]] | None, ToolResult | None]:
     if isinstance(value, bool):
-        return None, None, err(
-            "scope.value must be a community id.",
-            error_type=CLIENT_ERROR,
-            hint="Pass a numeric community_id from batho_communities or graph_overview.",
-            details={"code": "INVALID_SCOPE"},
+        return (
+            None,
+            None,
+            err(
+                "scope.value must be a community id.",
+                error_type=CLIENT_ERROR,
+                hint="Pass a numeric community_id from batho_communities or batho_overview.",
+                details={"code": "INVALID_SCOPE"},
+            ),
         )
     try:
         cid = int(str(value).strip())
     except (TypeError, ValueError):
-        return None, None, err(
-            f"INVALID_SCOPE: community id '{value}' is not an integer.",
-            error_type=CLIENT_ERROR,
-            hint="Pass a numeric community_id from batho_communities or graph_overview.",
-            details={"code": "INVALID_SCOPE"},
+        return (
+            None,
+            None,
+            err(
+                f"INVALID_SCOPE: community id '{value}' is not an integer.",
+                error_type=CLIENT_ERROR,
+                hint="Pass a numeric community_id from batho_communities or batho_overview.",
+                details={"code": "INVALID_SCOPE"},
+            ),
         )
     community_rows = _load_community_rows(reader)
     if not community_rows:
-        return None, None, err(
-            "No community data found in artifact.",
-            error_type=EXTERNAL_ERROR,
-            hint="Run 'batho build' to populate communities.",
+        return (
+            None,
+            None,
+            err(
+                "No community data found in artifact.",
+                error_type=EXTERNAL_ERROR,
+                hint="Run 'batho build' to populate communities.",
+            ),
         )
     matches: list[dict[str, Any]] = []
     for row in community_rows:
@@ -1209,15 +1185,19 @@ def _collect_community_scope(
         except (TypeError, ValueError):
             continue
     if not matches:
-        return None, None, err(
-            f"COMMUNITY_NOT_FOUND: no community with id {cid}.",
-            error_type=CLIENT_ERROR,
-            hint="Use batho_communities or graph_overview to list valid community ids.",
-            details={
-                "code": "COMMUNITY_NOT_FOUND",
-                "error_code": "COMMUNITY_NOT_FOUND",
-                "community_id": cid,
-            },
+        return (
+            None,
+            None,
+            err(
+                f"COMMUNITY_NOT_FOUND: no community with id {cid}.",
+                error_type=CLIENT_ERROR,
+                hint="Use batho_communities or batho_overview to list valid community ids.",
+                details={
+                    "code": "COMMUNITY_NOT_FOUND",
+                    "error_code": "COMMUNITY_NOT_FOUND",
+                    "community_id": cid,
+                },
+            ),
         )
     matches.sort(
         key=lambda row: (
@@ -1261,9 +1241,7 @@ def _collect_community_scope(
                 metadata_keys=metadata_keys,
                 limits=limits,
             )
-            cite = _citation_for_row(
-                row, file_paths.get(row.get("file_id", -1), "")
-            )
+            cite = _citation_for_row(row, file_paths.get(row.get("file_id", -1), ""))
             evidence.append(
                 {
                     "evidence_id": f"ent:{member_id}",
@@ -1275,9 +1253,7 @@ def _collect_community_scope(
             )
 
     if include_source and member_rows:
-        storage_map = _storage_map_for_ids(
-            reader, set(member_rows)
-        )
+        storage_map = _storage_map_for_ids(reader, set(member_rows))
         for member_id in capped_members:
             if member_id not in member_rows:
                 continue
@@ -1285,17 +1261,13 @@ def _collect_community_scope(
             if storage_row is None:
                 continue
             row = member_rows[member_id]
-            cite = _citation_for_row(
-                row, file_paths.get(row.get("file_id", -1), "")
-            )
+            cite = _citation_for_row(row, file_paths.get(row.get("file_id", -1), ""))
             evidence.append(
                 {
                     "evidence_id": f"src:{member_id}",
                     "kind": "source",
                     "ref": member_id,
-                    "data": build_source_dict(
-                        storage_row, limits.max_source_chars
-                    ),
+                    "data": build_source_dict(storage_row, limits.max_source_chars),
                     "citations": [cite],
                 }
             )
@@ -1314,40 +1286,52 @@ def _collect_query_scope(
 ) -> tuple[Any, list[dict[str, Any]] | None, ToolResult | None]:
     query = str(value)
     if len(query) > MAX_QUERY_CHARS:
-        return None, None, err(
-            f"scope.value too long (max {MAX_QUERY_CHARS} chars).",
-            error_type=CLIENT_ERROR,
-            hint="Use a shorter query value.",
-            details={"code": "INVALID_SCOPE"},
+        return (
+            None,
+            None,
+            err(
+                f"scope.value too long (max {MAX_QUERY_CHARS} chars).",
+                error_type=CLIENT_ERROR,
+                hint="Use a shorter query value.",
+                details={"code": "INVALID_SCOPE"},
+            ),
         )
     agent_table = safe_table(reader, "agent_views")
     if agent_table.num_rows == 0:
-        return None, None, err(
-            "No entities found in artifact.",
-            error_type=EXTERNAL_ERROR,
-            hint="Run 'batho build' to populate the artifact with entities.",
+        return (
+            None,
+            None,
+            err(
+                "No entities found in artifact.",
+                error_type=EXTERNAL_ERROR,
+                hint="Run 'batho build' to populate the artifact with entities.",
+            ),
         )
     if "name" not in agent_table.schema.names:
-        return None, None, err(
-            "No entity names found in artifact.",
-            error_type=EXTERNAL_ERROR,
-            hint="Rebuild the artifact with 'batho build'.",
+        return (
+            None,
+            None,
+            err(
+                "No entity names found in artifact.",
+                error_type=EXTERNAL_ERROR,
+                hint="Rebuild the artifact with 'batho build'.",
+            ),
         )
     table = agent_table
     try:
-        table = table.filter(
-            pc.match_substring_regex(table.column("name"), query)
-        )
+        table = table.filter(pc.match_substring_regex(table.column("name"), query))
     except Exception:
         table = table.filter(pc.match_substring(table.column("name"), query))
     if "entity_id" in table.schema.names:
         try:
-            stub_mask = pc.starts_with(
-                table.column("entity_id"), "unresolved:"
-            )
+            stub_mask = pc.starts_with(table.column("entity_id"), "unresolved:")
             table = table.filter(pc.invert(stub_mask))
-        except Exception:
-            pass
+        except Exception as exc:
+            LOGGER.debug(
+                "merged_stub_filter_skipped",
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
     quarantined_ids = quarantined_entity_ids(table)
     if quarantined_ids and "entity_id" in table.schema.names:
         try:
@@ -1355,14 +1339,16 @@ def _collect_query_scope(
                 pc.invert(
                     pc.is_in(
                         table.column("entity_id"),
-                        pa.array(
-                            sorted(quarantined_ids), type=pa.large_utf8()
-                        ),
+                        pa.array(sorted(quarantined_ids), type=pa.large_utf8()),
                     )
                 )
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            LOGGER.debug(
+                "merged_quarantine_filter_skipped",
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
     rows = table.to_pylist()
     if quarantined_ids:
         rows = [
@@ -1373,9 +1359,7 @@ def _collect_query_scope(
     ranked = rank_hits(rows, query, file_paths)
     selected = [row for row, _score in ranked[:MAX_QUERY_RESULTS]]
     rows_by_id = {
-        str(row.get("entity_id") or ""): row
-        for row in selected
-        if row.get("entity_id")
+        str(row.get("entity_id") or ""): row for row in selected if row.get("entity_id")
     }
 
     evidence: list[dict[str, Any]] = []
@@ -1403,11 +1387,15 @@ def _collect_query_scope(
     if include_relations and len(rows_by_id) > 1:
         rels_table = safe_table(reader, "rels_views")
         rel_names = set(rels_table.schema.names)
-        if rels_table.num_rows > 0 and {
-            "source_id",
-            "target_id",
-            "relation_type",
-        } <= rel_names:
+        if (
+            rels_table.num_rows > 0
+            and {
+                "source_id",
+                "target_id",
+                "relation_type",
+            }
+            <= rel_names
+        ):
             arr = pa.array(sorted(rows_by_id), type=pa.large_utf8())
             try:
                 mask = pc.and_(
@@ -1454,9 +1442,7 @@ def _collect_query_scope(
             resolver = _safe_resolver(reader)
             for _key, rel_row in kept_edges:
                 evidence.append(
-                    _make_relation_evidence(
-                        rel_row, rows_by_id, file_paths, resolver
-                    )
+                    _make_relation_evidence(rel_row, rows_by_id, file_paths, resolver)
                 )
 
     return query, evidence, None
@@ -1468,7 +1454,9 @@ def _evidence_sort_key(item: dict[str, Any]) -> tuple[Any, ...]:
     file_path = str(first.get("file") or "")
     start_line = first.get("start_line")
     start_value = (
-        start_line if isinstance(start_line, int) and not isinstance(start_line, bool) else 0
+        start_line
+        if isinstance(start_line, int) and not isinstance(start_line, bool)
+        else 0
     )
     return (
         KIND_PRIORITY.get(str(item.get("kind") or ""), 99),
@@ -1544,9 +1532,7 @@ def _render_markdown(
             location = ""
             if item_citations:
                 first = item_citations[0]
-                location = (
-                    f" ({first.get('file', '')}:{first.get('start_line')})"
-                )
+                location = f" ({first.get('file', '')}:{first.get('start_line')})"
             lines.append(
                 f"- [{item.get('kind', '')}] `{item.get('evidence_id', '')}`{location}"
             )
@@ -1595,7 +1581,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         or query: returns ordered evidence items (entity/file/community/
         relation/source) with citations, a canonical ordering digest that
         pins repeatable retrieval, greedy token budgeting, and offset
-        continuation. DO NOT USE for raw table reads (read_artifact_table) or
+        continuation. DO NOT USE for raw table reads (batho_table) or
         for mutations — this tool is read-only.
 
         Args:
@@ -1708,7 +1694,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
-                hint="Call list_repos to see available repos.",
+                hint="Call batho_repos(action='list') to see available repos.",
             )
 
         registry = getattr(ctx, "registry", None)
@@ -1718,9 +1704,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             return artifact_err
 
         try:
-            generation = int(
-                artifact_identity(reader).get("generation", 0)
-            )
+            generation = int(artifact_identity(reader).get("generation", 0))
         except (TypeError, ValueError):
             generation = 0
         if artifact_generation is not None and artifact_generation != generation:
@@ -1821,9 +1805,7 @@ def register(app: FastMCP, ctx: Any) -> None:
                 included.append(item)
                 tokens_used += cost
             next_cursor = offset + len(included)
-            next_offset = (
-                next_cursor if next_cursor < len(ordered) else None
-            )
+            next_offset = next_cursor if next_cursor < len(ordered) else None
             truncated = next_offset is not None or budget_exceeded
             citations = _dedupe_citations(included)
 
@@ -1854,16 +1836,10 @@ def register(app: FastMCP, ctx: Any) -> None:
                 "token_estimate": tokens_used,
                 "meta": meta,
             }
-            markdown = _render_markdown(
-                structured, total_evidence=len(ordered)
-            )
-            markdown, content_truncated = truncate_to_budget(
-                markdown, token_budget
-            )
+            markdown = _render_markdown(structured, total_evidence=len(ordered))
+            markdown, content_truncated = truncate_to_budget(markdown, token_budget)
             if content_truncated:
-                markdown += (
-                    f"\n\n---\nTruncated to fit {token_budget} token budget."
-                )
+                markdown += f"\n\n---\nTruncated to fit {token_budget} token budget."
                 meta["content_truncated"] = True
             return ToolResult(
                 content=[TextContent(type="text", text=markdown)],

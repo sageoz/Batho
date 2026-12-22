@@ -18,12 +18,18 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from batho.core.schemas import (
+    Entity,
+    EntityType,
+    Relationship,
+    RelationshipType,
+    SymbolRole,
+)
 from batho.modules.extraction.extractor import (
     MarkupConfigExtractor,
     build_char_to_byte_offsets,
     make_line_resolver,
 )
-from batho.core.schemas import Entity, EntityType, Relationship, RelationshipType, SymbolRole
 
 _PROPERTY_PATTERN = re.compile(r"([a-zA-Z\-]+)\s*:\s*([^;]+);")
 _PROPERTY_COUNT_PATTERN = re.compile(r"([a-zA-Z\-]+)\s*:")
@@ -291,9 +297,7 @@ class CSSExtractor(MarkupConfigExtractor):
 
             elements = [e for e in entities if e.type == EntityType.ELEMENT]
             settings = [e for e in entities if e.type == EntityType.SETTING]
-            doc = next(
-                (e for e in entities if e.type == EntityType.DOCUMENT), None
-            )
+            doc = next((e for e in entities if e.type == EntityType.DOCUMENT), None)
 
             if doc:
                 for element in elements:

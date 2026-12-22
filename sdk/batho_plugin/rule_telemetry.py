@@ -9,9 +9,9 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from batho.utils.logging import get_logger
-
 from batho_plugin.rule_models import RuleDefinition
+
+from batho.utils.logging import get_logger
 
 _LOGGER = get_logger(__name__, component="bsg_rules")
 
@@ -92,9 +92,7 @@ def build_rule_telemetry(
         for rule_id in applied:
             key = str(rule_id)
             per_rule_entities[key] = per_rule_entities.get(key, 0) + 1
-            per_rule_files.setdefault(key, set()).add(
-                getattr(ent, "file", "") or ""
-            )
+            per_rule_files.setdefault(key, set()).add(getattr(ent, "file", "") or "")
 
     rule_defs = {r.rule_id: r for r in rules}
     telemetry: list[dict[str, Any]] = []
@@ -127,9 +125,8 @@ def rule_referenced_metadata_keys(rule: RuleDefinition) -> set[str]:
     match = getattr(rule, "match", None)
     if match is not None:
         for rm in getattr(match, "regex_patterns", ()) or ():
-            if (
-                getattr(rm, "target", "") == "metadata"
-                and getattr(rm, "metadata_key", None)
+            if getattr(rm, "target", "") == "metadata" and getattr(
+                rm, "metadata_key", None
             ):
                 keys.add(rm.metadata_key)
         for k, _v in getattr(match, "target_metadata_equals", ()) or ():

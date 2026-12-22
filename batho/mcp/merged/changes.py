@@ -168,40 +168,34 @@ _SCHEMA_META: dict[str, Any] = {
     "additionalProperties": True,
 }
 
-SCHEMA: dict[str, Any] = mark_schema({
-    "type": "object",
-    "properties": {
-        "artifact_generation": {"type": "integer"},
-        "runs": {"type": "array", "items": _SCHEMA_RUN},
-        "changes": {"type": "array", "items": _SCHEMA_CHANGE},
-        "stats": _SCHEMA_STATS,
-        "affected_communities": {
-            "type": "array",
-            "items": _SCHEMA_COMMUNITY,
+SCHEMA: dict[str, Any] = mark_schema(
+    {
+        "type": "object",
+        "properties": {
+            "artifact_generation": {"type": "integer"},
+            "runs": {"type": "array", "items": _SCHEMA_RUN},
+            "changes": {"type": "array", "items": _SCHEMA_CHANGE},
+            "stats": _SCHEMA_STATS,
+            "affected_communities": {
+                "type": "array",
+                "items": _SCHEMA_COMMUNITY,
+            },
+            "summary_only": {"type": "boolean"},
+            "meta": _SCHEMA_META,
         },
-        "summary_only": {"type": "boolean"},
-        "meta": _SCHEMA_META,
-    },
-    "required": [
-        "artifact_generation",
-        "runs",
-        "stats",
-        "affected_communities",
-        "summary_only",
-        "meta",
-    ],
-    "additionalProperties": True,
-})
+        "required": [
+            "artifact_generation",
+            "runs",
+            "stats",
+            "affected_communities",
+            "summary_only",
+            "meta",
+        ],
+        "additionalProperties": True,
+    }
+)
 
 CHANGES_OUTPUT_SCHEMA = SCHEMA
-
-
-
-
-
-
-
-
 
 
 def _normalize_changed_fields(value: Any) -> list[str]:
@@ -276,11 +270,7 @@ def _load_runs(
     if not table.schema.names:
         return [], False
     try:
-        rows = [
-            dict(row)
-            for row in table.to_pylist()
-            if isinstance(row, dict)
-        ]
+        rows = [dict(row) for row in table.to_pylist() if isinstance(row, dict)]
     except Exception as exc:
         LOGGER.warning(
             "changes_runs_read_failed",
@@ -346,20 +336,20 @@ def _select_runs(
         if to_run_id is not None and to_run_id not in order_map:
             return [], _unknown_run_error("to_run_id", to_run_id, recent), None
         start = order_map[since] if since is not None else 0
-        end = (
-            order_map[to_run_id]
-            if to_run_id is not None
-            else len(runs_raw) - 1
-        )
+        end = order_map[to_run_id] if to_run_id is not None else len(runs_raw) - 1
         if start > end:
-            return [], err(
-                (
-                    f"Empty run range: since '{since}' comes after "
-                    f"to_run_id '{to_run_id}' in runs order."
+            return (
+                [],
+                err(
+                    (
+                        f"Empty run range: since '{since}' comes after "
+                        f"to_run_id '{to_run_id}' in runs order."
+                    ),
+                    error_type=CLIENT_ERROR,
+                    hint="Pass since/to_run_id in ascending runs order, or omit one bound.",
                 ),
-                error_type=CLIENT_ERROR,
-                hint="Pass since/to_run_id in ascending runs order, or omit one bound.",
-            ), None
+                None,
+            )
         return runs_raw[start : end + 1], None, None
 
     if not runs_raw:
@@ -385,11 +375,7 @@ def _load_changelog(
     if not names or not _CHANGELOG_REQUIRED_COLUMNS.issubset(names):
         return [], False
     try:
-        rows = [
-            dict(row)
-            for row in table.to_pylist()
-            if isinstance(row, dict)
-        ]
+        rows = [dict(row) for row in table.to_pylist() if isinstance(row, dict)]
     except Exception as exc:
         LOGGER.warning(
             "changes_changelog_read_failed",
@@ -462,11 +448,7 @@ def _load_communities(reader: Any) -> list[dict[str, Any]] | None:
     table = safe_table(reader, "communities")
     if table.schema.names:
         try:
-            rows = [
-                dict(row)
-                for row in table.to_pylist()
-                if isinstance(row, dict)
-            ]
+            rows = [dict(row) for row in table.to_pylist() if isinstance(row, dict)]
         except Exception as exc:
             LOGGER.warning(
                 "changes_communities_read_failed",
@@ -550,20 +532,18 @@ def _affected_communities(
                 members_type=type(members).__name__,
             )
             members = []
-        member_ids = {
-            str(member)
-            for member in members
-            if member is not None
-        }
+        member_ids = {str(member) for member in members if member is not None}
         overlap = changed_entity_ids.intersection(member_ids)
         if not overlap:
             continue
         label = community_label(row) or f"community-{cid}"
-        entries.append({
-            "community_id": cid,
-            "label": str(label),
-            "changed_entity_count": len(overlap),
-        })
+        entries.append(
+            {
+                "community_id": cid,
+                "label": str(label),
+                "changed_entity_count": len(overlap),
+            }
+        )
     entries.sort(
         key=lambda entry: (
             entry["community_id"],
@@ -703,7 +683,7 @@ def register(app: FastMCP, ctx: Any) -> None:
         """View run deltas, inclusive run ranges, and run summaries in one call.
 
         USE as the single changes/history view: select one run with run_id
-        (same changelog rows as get_delta; default selects the latest patch
+        (default selects the latest patch
         run) or an inclusive since/to_run_id range by runs order (since alone
         spans through the latest run). Filter by change_kind, entity_type
         (uppercase-normalized), and file_path. Returns selected run summaries,
@@ -840,14 +820,10 @@ def register(app: FastMCP, ctx: Any) -> None:
             return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
-                hint="Call list_repos to see available repos.",
+                hint="Call batho_repos(action='list') to see available repos.",
             )
 
-        entry = (
-            ctx.registry.get(repo_name)
-            if getattr(ctx, "registry", None)
-            else None
-        )
+        entry = ctx.registry.get(repo_name) if getattr(ctx, "registry", None) else None
         artifact_err = artifact_preflight_error(repo_name, entry)
         if artifact_err is not None:
             return artifact_err
@@ -895,16 +871,12 @@ def register(app: FastMCP, ctx: Any) -> None:
                     ):
                         continue
                 if normalized_file_path is not None:
-                    row_path = normalize_repo_path(
-                        _change_path(row, file_paths)
-                    )
+                    row_path = normalize_repo_path(_change_path(row, file_paths))
                     if row_path != normalized_file_path:
                         continue
                 filtered_changes.append(_normalize_change(row, file_paths))
 
-        filtered_changes.sort(
-            key=lambda change: _change_sort_key(change, run_order)
-        )
+        filtered_changes.sort(key=lambda change: _change_sort_key(change, run_order))
 
         by_change_kind: dict[str, int] = {}
         by_entity_type: dict[str, int] = {}

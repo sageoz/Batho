@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from typing import Any
+
 from ..models import CheckReport, CheckStatus, Issue, Severity
 from ..repairers.graph_repairer import GraphRepairer
 
@@ -42,23 +43,25 @@ class GraphSyncChecker:
             return issues
 
         artifacts = self.db.get_file_artifacts(run_internal_id, include_storage=False)
-        for artifact in (artifacts or []):
+        for artifact in artifacts or []:
             fp = artifact.get("file_path", "")
             agent_entities = artifact.get("graph", {}).get("entities", [])
             blob_ids = {e.get("id") for e in agent_entities if e.get("id")}
             arrow_ids = arrow_by_file.get(fp, set())
             if blob_ids != arrow_ids:
-                issues.append(Issue(
-                    type="graph_index_desync",
-                    severity=Severity.ERROR,
-                    table="agent_views.ipc",
-                    identifier={"file_path": fp},
-                    description=(
-                        f"Arrow entity sync mismatch for '{fp}': "
-                        f"bundle has {len(blob_ids)}, BSG store has {len(arrow_ids)}."
-                    ),
-                    repair_strategy=None,
-                ))
+                issues.append(
+                    Issue(
+                        type="graph_index_desync",
+                        severity=Severity.ERROR,
+                        table="agent_views.ipc",
+                        identifier={"file_path": fp},
+                        description=(
+                            f"Arrow entity sync mismatch for '{fp}': "
+                            f"bundle has {len(blob_ids)}, BSG store has {len(arrow_ids)}."
+                        ),
+                        repair_strategy=None,
+                    )
+                )
         return issues
 
     def _check_duplicate_entity_ids(self) -> list[Issue]:
@@ -118,6 +121,7 @@ class GraphSyncChecker:
             ):
                 return issues
             import json
+
             import pyarrow.compute as pc
 
             meta_col = agent.column("metadata_json")
@@ -184,11 +188,11 @@ class GraphSyncChecker:
         issues.extend(self._check_stub_target_stub())
 
         try:
-            from batho.modules.storage.arrow_store.store import BsgScratchStore
-            from batho.modules.storage.arrow_store.compaction import read_ipc
+            from pathlib import Path
 
             from batho.core.config.loader import _get_config_cached_for_root
-            from pathlib import Path
+            from batho.modules.storage.arrow_store.compaction import read_ipc
+            from batho.modules.storage.arrow_store.store import BsgScratchStore
 
             cfg = _get_config_cached_for_root(self.db._repo_root)
             bsg_dir_val = cfg.get("paths", {}).get("bsg_dir", ".batho/bsg")
@@ -242,12 +246,15 @@ class GraphSyncChecker:
 
         status = CheckStatus.PASSED
         if issues:
-            status = CheckStatus.FIXED if any(r.success for r in repairs) else CheckStatus.FAILED
+            status = (
+                CheckStatus.FIXED
+                if any(r.success for r in repairs)
+                else CheckStatus.FAILED
+            )
 
         # If any unresolved critical or error issues remain, mark failed
         unresolved = [
-            i for i in issues
-            if not any(r.issue == i and r.success for r in repairs)
+            i for i in issues if not any(r.issue == i and r.success for r in repairs)
         ]
         if any(ui.severity in (Severity.CRITICAL, Severity.ERROR) for ui in unresolved):
             status = CheckStatus.FAILED

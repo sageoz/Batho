@@ -59,18 +59,20 @@ _CACHE_SCHEMA_VERSION = "bsg-rules-cache.v3"
 _CACHE_FILENAME = "rules_cache.bin"
 
 
-_VALID_METADATA_OPERATORS = frozenset({
-    "exists",
-    "length_gt",
-    "length_lt",
-    "contains_any",
-    "contains_all",
-    "in",
-    "not_in",
-    "eq",
-    "neq",
-    "regex_match",
-})
+_VALID_METADATA_OPERATORS = frozenset(
+    {
+        "exists",
+        "length_gt",
+        "length_lt",
+        "contains_any",
+        "contains_all",
+        "in",
+        "not_in",
+        "eq",
+        "neq",
+        "regex_match",
+    }
+)
 
 
 _LENGTH_METADATA_OPERATORS = frozenset({"length_gt", "length_lt"})
@@ -160,9 +162,15 @@ class ASTEdgeMatcher:
     target_metadata_equals: tuple[tuple[str, Any], ...] = ()
     min_count: int = 1
 
-    _target_entity_types_set: frozenset[str] = field(init=False, repr=False, compare=False, default_factory=frozenset)
-    _target_usn_tags_any_set: frozenset[str] = field(init=False, repr=False, compare=False, default_factory=frozenset)
-    _target_name_patterns_lower: tuple[str, ...] = field(init=False, repr=False, compare=False, default_factory=tuple)
+    _target_entity_types_set: frozenset[str] = field(
+        init=False, repr=False, compare=False, default_factory=frozenset
+    )
+    _target_usn_tags_any_set: frozenset[str] = field(
+        init=False, repr=False, compare=False, default_factory=frozenset
+    )
+    _target_name_patterns_lower: tuple[str, ...] = field(
+        init=False, repr=False, compare=False, default_factory=tuple
+    )
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -173,7 +181,11 @@ class ASTEdgeMatcher:
             "_target_usn_tags_any_set",
             frozenset(str(t).strip().lower() for t in self.target_usn_tags_any),
         )
-        object.__setattr__(self, "_target_name_patterns_lower", tuple(p.lower() for p in self.target_name_patterns))
+        object.__setattr__(
+            self,
+            "_target_name_patterns_lower",
+            tuple(p.lower() for p in self.target_name_patterns),
+        )
 
 
 @dataclass(frozen=True)
@@ -243,30 +255,54 @@ class RuleMatch:
     byte_range_end: int | None = None
     content_hash_pattern: str | None = None
 
-    _entity_types_set: frozenset[str] = field(init=False, repr=False, compare=False, default_factory=frozenset)
-    _usn_tags_any_set: frozenset[str] = field(init=False, repr=False, compare=False, default_factory=frozenset)
-    _name_patterns_lower: tuple[str, ...] = field(init=False, repr=False, compare=False, default_factory=tuple)
-    _file_patterns_lower: tuple[str, ...] = field(init=False, repr=False, compare=False, default_factory=tuple)
+    _entity_types_set: frozenset[str] = field(
+        init=False, repr=False, compare=False, default_factory=frozenset
+    )
+    _usn_tags_any_set: frozenset[str] = field(
+        init=False, repr=False, compare=False, default_factory=frozenset
+    )
+    _name_patterns_lower: tuple[str, ...] = field(
+        init=False, repr=False, compare=False, default_factory=tuple
+    )
+    _file_patterns_lower: tuple[str, ...] = field(
+        init=False, repr=False, compare=False, default_factory=tuple
+    )
     # FIX 15: pre-lower content_patterns once at construction time instead of
     # calling pattern.lower() per entity match in _matches_content_patterns.
-    _content_patterns_lower: tuple[str, ...] = field(init=False, repr=False, compare=False, default_factory=tuple)
-    _gap_entity_types_lower: tuple[str, ...] = field(init=False, repr=False, compare=False, default_factory=tuple)
-    _compiled_hash_pattern: "re.Pattern[str] | None" = field(init=False, repr=False, compare=False, default=None)
+    _content_patterns_lower: tuple[str, ...] = field(
+        init=False, repr=False, compare=False, default_factory=tuple
+    )
+    _gap_entity_types_lower: tuple[str, ...] = field(
+        init=False, repr=False, compare=False, default_factory=tuple
+    )
+    _compiled_hash_pattern: "re.Pattern[str] | None" = field(
+        init=False, repr=False, compare=False, default=None
+    )
 
     def __post_init__(self) -> None:
-        object.__setattr__(
-            self, "_entity_types_set", frozenset(self.entity_types)
-        )
+        object.__setattr__(self, "_entity_types_set", frozenset(self.entity_types))
         object.__setattr__(
             self,
             "_usn_tags_any_set",
             frozenset(str(t).strip().lower() for t in self.usn_tags_any),
         )
-        object.__setattr__(self, "_name_patterns_lower", tuple(p.lower() for p in self.name_patterns))
-        object.__setattr__(self, "_file_patterns_lower", tuple(p.lower() for p in self.file_patterns))
+        object.__setattr__(
+            self, "_name_patterns_lower", tuple(p.lower() for p in self.name_patterns)
+        )
+        object.__setattr__(
+            self, "_file_patterns_lower", tuple(p.lower() for p in self.file_patterns)
+        )
         # FIX 15: pre-lower content_patterns at construction time
-        object.__setattr__(self, "_content_patterns_lower", tuple(p.lower() for p in self.content_patterns))
-        object.__setattr__(self, "_gap_entity_types_lower", tuple(t.lower() for t in self.gap_entity_types))
+        object.__setattr__(
+            self,
+            "_content_patterns_lower",
+            tuple(p.lower() for p in self.content_patterns),
+        )
+        object.__setattr__(
+            self,
+            "_gap_entity_types_lower",
+            tuple(t.lower() for t in self.gap_entity_types),
+        )
         if self.content_hash_pattern is not None:
             if not _is_safe_regex(self.content_hash_pattern):
                 raise ValueError(
@@ -407,7 +443,9 @@ class RuleDefinition:
                 # Bidirectional actions (v2)
                 "verify_coverage": self.actions.verify_coverage,
                 "verify_integrity": self.actions.verify_integrity,
-                "add_reconstruction_metadata": dict(self.actions.add_reconstruction_metadata),
+                "add_reconstruction_metadata": dict(
+                    self.actions.add_reconstruction_metadata
+                ),
                 "flag_for_reconstruction": self.actions.flag_for_reconstruction,
             },
         }

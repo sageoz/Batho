@@ -24,14 +24,15 @@ from batho.mcp.search_ranking import rank_hits
 from batho.mcp.tools_impl.response_cap import _json_default
 from batho.modules.storage.arrow_bundle.paths import batho_lock_path
 from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
-from batho.utils.path_sanitizer import PathSecurityError
-
 from batho.utils.logging import get_logger
+from batho.utils.path_sanitizer import PathSecurityError
 
 LOGGER = get_logger(__name__, component="mcp.tools.common")
 
 
-def _project_path_entry(entry: dict[str, Any], projection: NodeProjection | None) -> dict[str, Any]:
+def _project_path_entry(
+    entry: dict[str, Any], projection: NodeProjection | None
+) -> dict[str, Any]:
     """Project a trace_path entry, retaining structural ids/relations."""
     if projection is None:
         return entry
@@ -81,6 +82,7 @@ def _with_repo_lock(root_path: str, fn: Any) -> Any:
     internally, so callers should NOT wrap those two in this helper.
     """
     from batho.utils.file_io import InterProcessLock
+
     lock_path = _repo_lock_path(root_path)
     # Ensure the .batho directory exists so the lock file can be created. This
     # matters for batho_load, where the target repo may not yet have a .batho/

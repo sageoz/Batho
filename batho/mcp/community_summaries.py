@@ -11,7 +11,6 @@ from typing import Any
 
 import pyarrow as pa
 import pyarrow.ipc as ipc
-
 import structlog
 
 LOGGER = structlog.get_logger(__name__)
@@ -48,11 +47,7 @@ def _one_line_description(community: dict[str, Any]) -> str:
     replaces the persisted "N entities across M files. Key: ..." template."""
     top = [t for t in (community.get("top_entities") or []) if t][:3]
     dirs = sorted(
-        {
-            p.rsplit("/", 1)[0]
-            for p in (community.get("file_paths") or [])
-            if "/" in p
-        }
+        {p.rsplit("/", 1)[0] for p in (community.get("file_paths") or []) if "/" in p}
     )
     dir_hint = dirs[0] if len(dirs) == 1 else (dirs[0] + "/…" if dirs else "")
     parts = []

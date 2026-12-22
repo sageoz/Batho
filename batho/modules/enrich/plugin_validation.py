@@ -20,9 +20,7 @@ from batho.modules.enrich.fixture_gate import (
 )
 from batho.utils.logging import get_logger
 
-fixture_gate_module = importlib.import_module(
-    "batho.modules.enrich.fixture_gate"
-)
+fixture_gate_module = importlib.import_module("batho.modules.enrich.fixture_gate")
 
 LOGGER = get_logger(__name__, component="enrich_plugin_validation")
 
@@ -39,9 +37,7 @@ def validate_plugin_schema(path: Path) -> tuple[dict[str, Any], bool]:
 
     result = validate_plugin_file(path, strict=True)
     lenient = (
-        result
-        if result.get("valid")
-        else validate_plugin_file(path, strict=False)
+        result if result.get("valid") else validate_plugin_file(path, strict=False)
     )
     return result, bool(lenient.get("valid"))
 
@@ -118,6 +114,7 @@ def run_fixture_gates(
                 ["fixture gate error: missing batch result"], selectivity_pct
             ),
         )
+
 
 def validate_plugin_paths(
     paths: list[Path | str],

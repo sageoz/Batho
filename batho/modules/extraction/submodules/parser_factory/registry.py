@@ -287,9 +287,6 @@ _LANG_TO_CLASS: dict[str, Callable[[], ASTExtractor]] = {}
 
 def _build_class_map() -> None:
     """Lazily import and register all extractor classes."""
-    from .factory import ConfigurableExtractor
-    from ._queries import TREE_SITTER_QUERIES
-
     # Import markup/config extractors with custom logic (not tree-sitter based)
     from batho.modules.extraction.submodules.languages.css import CSSExtractor
     from batho.modules.extraction.submodules.languages.hcl import HCLExtractor
@@ -298,6 +295,9 @@ def _build_class_map() -> None:
     from batho.modules.extraction.submodules.languages.markdown import MarkdownExtractor
     from batho.modules.extraction.submodules.languages.toml import TOMLExtractor
     from batho.modules.extraction.submodules.languages.yaml import YAMLExtractor
+
+    from ._queries import TREE_SITTER_QUERIES
+    from .factory import ConfigurableExtractor
 
     # Register ConfigurableExtractor for all tree-sitter languages.
     # IMPORTANT: pass the tree-sitter identifier (from _TREE_SITTER_LANGUAGES),
@@ -348,7 +348,7 @@ def set_parsing_config(config: dict[str, Any]) -> None:
     _parsing_config = config
     # Update already-cached extractor instances with the new config
     for extractor in _instances.values():
-        if hasattr(extractor, 'set_parsing_config'):
+        if hasattr(extractor, "set_parsing_config"):
             extractor.set_parsing_config(config)
 
 
@@ -402,7 +402,7 @@ def _get_extractor_instance(language: str) -> ASTExtractor | None:
         # Extractor factory is either a class or a callable that returns an instance
         extractor = extractor_factory()
         # Pass parsing_config if the extractor supports it
-        if hasattr(extractor, 'set_parsing_config'):
+        if hasattr(extractor, "set_parsing_config"):
             extractor.set_parsing_config(_parsing_config)
         _instances[language] = extractor
 

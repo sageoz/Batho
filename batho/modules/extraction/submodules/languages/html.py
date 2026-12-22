@@ -20,12 +20,18 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from batho.core.schemas import (
+    Entity,
+    EntityType,
+    Relationship,
+    RelationshipType,
+    SymbolRole,
+)
 from batho.modules.extraction.extractor import (
     MarkupConfigExtractor,
     build_char_to_byte_offsets,
     make_line_resolver,
 )
-from batho.core.schemas import Entity, EntityType, Relationship, RelationshipType, SymbolRole
 
 # Precompiled regex patterns for performance
 _TAG_PATTERN = re.compile(

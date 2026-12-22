@@ -23,7 +23,13 @@ def _rule_match_overlap(a: RuleDefinition, b: RuleDefinition) -> list[str]:
     # Disjoint scopes: different entity types (excluding wildcard)
     a_types = set(a.match.entity_types)
     b_types = set(b.match.entity_types)
-    if a_types and b_types and not a_types.intersection(b_types) and "*" not in a_types and "*" not in b_types:
+    if (
+        a_types
+        and b_types
+        and not a_types.intersection(b_types)
+        and "*" not in a_types
+        and "*" not in b_types
+    ):
         return []
 
     # If neither rule has any scope restriction at all, they trivially overlap on everything.
@@ -61,9 +67,7 @@ def _rule_match_overlap(a: RuleDefinition, b: RuleDefinition) -> list[str]:
     reasons: list[str] = []
 
     # Metadata key conflict: same key, different constant values assigned.
-    shared_keys = set(a.actions.metadata.keys()).intersection(
-        b.actions.metadata.keys()
-    )
+    shared_keys = set(a.actions.metadata.keys()).intersection(b.actions.metadata.keys())
     for key in sorted(shared_keys):
         if a.actions.metadata[key] != b.actions.metadata[key]:
             reasons.append(

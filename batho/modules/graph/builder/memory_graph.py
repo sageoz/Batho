@@ -18,12 +18,12 @@ from batho.core.schemas import Entity, EntityType, Relationship, RelationshipTyp
 if TYPE_CHECKING:
     from batho.core.schemas import FileSnapshot
 
+
 def _entity_affects_structure(entity: Entity) -> bool:
     """Whether an entity can change hierarchy/structure derived indexes."""
     if entity.type not in (EntityType.EXTERNAL_SYMBOL, EntityType.UNRESOLVED):
         return True
     return entity.is_contextual_stub
-
 
 
 class InMemoryGraph:
@@ -87,7 +87,9 @@ class InMemoryGraph:
         self.entities[entity_id] = entity
         self._by_file[entity.file].add(entity_id)
         self._by_type[entity.type].add(entity_id)
-        if (old is not None and _entity_affects_structure(old)) or _entity_affects_structure(entity):
+        if (
+            old is not None and _entity_affects_structure(old)
+        ) or _entity_affects_structure(entity):
             self._entity_structure_version += 1
 
     def _detach_relationship_ids(
@@ -114,9 +116,7 @@ class InMemoryGraph:
             self._relationship_version += 1
         all_rels = list(rels or ()) + removed
         affected = {
-            endpoint
-            for rel in all_rels
-            for endpoint in (rel.source_id, rel.target_id)
+            endpoint for rel in all_rels for endpoint in (rel.source_id, rel.target_id)
         }
         for endpoint in affected:
             lst = self._rels_by_endpoint.get(endpoint)
@@ -149,9 +149,13 @@ class InMemoryGraph:
 
             # Incremental update instead of full invalidation
             if self._adj_out is not None:
-                self._adj_out.setdefault(relationship.source_id, []).append(relationship.target_id)
+                self._adj_out.setdefault(relationship.source_id, []).append(
+                    relationship.target_id
+                )
             if self._adj_in is not None:
-                self._adj_in.setdefault(relationship.target_id, []).append(relationship.source_id)
+                self._adj_in.setdefault(relationship.target_id, []).append(
+                    relationship.source_id
+                )
 
     def add_entities_batch(self, entities: list[Entity]) -> None:
         """Add multiple entities efficiently in a single operation."""
@@ -175,9 +179,13 @@ class InMemoryGraph:
 
                 # Incremental update instead of full invalidation
                 if self._adj_out is not None:
-                    self._adj_out.setdefault(relationship.source_id, []).append(relationship.target_id)
+                    self._adj_out.setdefault(relationship.source_id, []).append(
+                        relationship.target_id
+                    )
                 if self._adj_in is not None:
-                    self._adj_in.setdefault(relationship.target_id, []).append(relationship.source_id)
+                    self._adj_in.setdefault(relationship.target_id, []).append(
+                        relationship.source_id
+                    )
 
     def get_entity(self, entity_id: str) -> Entity | None:
         return self.entities.get(entity_id)
@@ -287,7 +295,11 @@ class InMemoryGraph:
         """Replace a single relationship (matched by id); add if missing."""
         with self._lock:
             idx = next(
-                (i for i, r in enumerate(self.relationships) if r.id == relationship.id),
+                (
+                    i
+                    for i, r in enumerate(self.relationships)
+                    if r.id == relationship.id
+                ),
                 None,
             )
             if idx is None:
@@ -299,9 +311,13 @@ class InMemoryGraph:
                 self._rels_by_endpoint[relationship.source_id].append(relationship)
                 self._rels_by_endpoint[relationship.target_id].append(relationship)
                 if self._adj_out is not None:
-                    self._adj_out.setdefault(relationship.source_id, []).append(relationship.target_id)
+                    self._adj_out.setdefault(relationship.source_id, []).append(
+                        relationship.target_id
+                    )
                 if self._adj_in is not None:
-                    self._adj_in.setdefault(relationship.target_id, []).append(relationship.source_id)
+                    self._adj_in.setdefault(relationship.target_id, []).append(
+                        relationship.source_id
+                    )
                 return
 
             old = self.relationships[idx]
@@ -410,7 +426,9 @@ class InMemoryGraph:
 
         relationship_types: dict[str, int] = {}
         for rel in self.relationships:
-            relationship_types[rel.type.value] = relationship_types.get(rel.type.value, 0) + 1
+            relationship_types[rel.type.value] = (
+                relationship_types.get(rel.type.value, 0) + 1
+            )
 
         return {
             "entity_count": len(self.entities),
@@ -444,10 +462,7 @@ class InMemoryGraph:
                             elif raw_bytes_val:
                                 updates["raw_bytes"] = raw_bytes_val
                         if updates:
-                            self.entities[entity_id] = entity.model_copy(
-                                update=updates
-                            )
-
+                            self.entities[entity_id] = entity.model_copy(update=updates)
 
     def __len__(self) -> int:
         return len(self.entities)
@@ -457,5 +472,3 @@ class InMemoryGraph:
 
     def __repr__(self) -> str:
         return f"InMemoryGraph(entities={len(self.entities)}, relationships={len(self.relationships)})"
-
-

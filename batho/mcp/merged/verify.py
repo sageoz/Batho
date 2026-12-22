@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import difflib
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 import pyarrow as pa
 import pyarrow.compute as pc
 from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
+from pydantic import WithJsonSchema
 
 from batho.mcp._support import (
     REPO_META_SCHEMA,
@@ -31,8 +32,8 @@ from batho.mcp._support import (
 from batho.mcp.community_summaries import load_communities
 from batho.mcp.errors import CLIENT_ERROR, err
 from batho.mcp.graph_builder import build_node_dict
-from batho.mcp.status import read_table_or_none, table_rows
 from batho.mcp.search_ranking import score_hit
+from batho.mcp.status import read_table_or_none, table_rows
 from batho.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -54,6 +55,21 @@ _TOKEN_SPLIT_RE = re.compile(r"[^A-Za-z0-9_]+")
 VALID_STATUSES: frozenset[str] = frozenset(
     {"verified", "not_found", "ambiguous", "stale_generation", "invalid_span"}
 )
+
+_VERIFY_ENTITY_ITEM_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "name": {"type": "string", "minLength": 1},
+        "file": {"type": "string", "minLength": 1},
+        "start_line": {"type": "integer"},
+        "end_line": {"type": "integer"},
+    },
+    "anyOf": [{"required": ["id"]}, {"required": ["name"]}],
+    "additionalProperties": True,
+}
+_VERIFY_ENTITY_ITEM = Annotated[Any, WithJsonSchema(_VERIFY_ENTITY_ITEM_SCHEMA)]
+_VERIFY_COMMUNITY_ITEM = Annotated[Any, WithJsonSchema({"type": "integer"})]
 
 _MATCH_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -135,14 +151,6 @@ SCHEMA: dict[str, Any] = mark_schema(
 )
 
 
-
-
-
-
-
-
-
-
 def _is_unresolved_row(row: dict[str, Any]) -> bool:
     return str(row.get("entity_id") or "").startswith("unresolved:")
 
@@ -187,9 +195,7 @@ def _span_status(
     ):
         return "invalid_span"
     if not (
-        entity_start <= start_line
-        and end_line <= entity_end
-        and start_line <= end_line
+        entity_start <= start_line and end_line <= entity_end and start_line <= end_line
     ):
         return "invalid_span"
     return "verified"
@@ -234,9 +240,7 @@ def _rank_nearest(
         mask = None
         for term in terms:
             try:
-                part = pc.match_substring(
-                    base.column("name"), term, ignore_case=True
-                )
+                part = pc.match_substring(base.column("name"), term, ignore_case=True)
             except Exception:
                 continue
             mask = part if mask is None else pc.or_(mask, part)
@@ -297,9 +301,11 @@ def _rank_nearest(
             -round(item[0], 6),
             str(item[1].get("entity_id") or ""),
             file_paths.get(item[1].get("file_id", -1), ""),
-            item[1].get("start_line")
-            if isinstance(item[1].get("start_line"), int)
-            else 0,
+            (
+                item[1].get("start_line")
+                if isinstance(item[1].get("start_line"), int)
+                else 0
+            ),
         )
     )
     seen: set[str] = set()
@@ -484,14 +490,10 @@ def _verify_entity(
     if entity_id is not None:
         row = rows_by_id.get(entity_id)
         if row is not None:
-            name_mismatch = (
-                name is not None and str(row.get("name") or "") != name
-            )
+            name_mismatch = name is not None and str(row.get("name") or "") != name
             file_mismatch = (
                 file_scope is not None
-                and normalize_file_path(
-                    file_paths.get(row.get("file_id", -1), "")
-                )
+                and normalize_file_path(file_paths.get(row.get("file_id", -1), ""))
                 != file_scope
             )
             if name_mismatch or file_mismatch:
@@ -519,9 +521,7 @@ def _verify_entity(
             matches = [
                 candidate
                 for candidate in matches
-                if normalize_file_path(
-                    file_paths.get(candidate.get("file_id", -1), "")
-                )
+                if normalize_file_path(file_paths.get(candidate.get("file_id", -1), ""))
                 == file_scope
             ]
         real_matches = [
@@ -559,9 +559,7 @@ def _verify_entity(
     return {
         "input_index": index,
         "status": status,
-        "canonical_entity_id": str(
-            node.get("id") or match.get("entity_id") or ""
-        ),
+        "canonical_entity_id": str(node.get("id") or match.get("entity_id") or ""),
         "entity_type": str(node.get("type") or match.get("entity_type") or ""),
         "file": match.get("file", ""),
         "start_line": match.get("start_line"),
@@ -643,21 +641,17 @@ def _render_markdown(
                 )
             elif result["status"] == "ambiguous":
                 ids = ", ".join(
-                    match["entity_id"]
-                    for match in result.get("nearest_matches", [])
+                    match["entity_id"] for match in result.get("nearest_matches", [])
                 )
                 if ids:
                     suffix = f" — candidates: {ids}"
             elif result["status"] == "not_found":
                 ids = ", ".join(
-                    match["entity_id"]
-                    for match in result.get("nearest_matches", [])
+                    match["entity_id"] for match in result.get("nearest_matches", [])
                 )
                 if ids:
                     suffix = f" — nearest: {ids}"
-            lines.append(
-                f"- [{result['input_index']}] {result['status']}{suffix}"
-            )
+            lines.append(f"- [{result['input_index']}] {result['status']}{suffix}")
     lines.extend(["", "### Communities"])
     if not community_results:
         lines.append("- (none)")
@@ -693,8 +687,8 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
     def batho_verify(
         repo: str | None = None,
         artifact_generation: int | None = None,
-        entities: list[Any] | None = None,
-        community_ids: list[Any] | None = None,
+        entities: list[_VERIFY_ENTITY_ITEM] | None = None,
+        community_ids: list[_VERIFY_COMMUNITY_ITEM] | None = None,
     ) -> ToolResult:
         """Deterministically verify citation entities, spans, and community ids.
 
@@ -711,7 +705,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         artifact_generation pin does not match. Nothing is written.
 
         Args:
-            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder: sticky default (set_default_repo) → sole repo with an artifact → most recently built repo with an artifact (deterministic). See batho_status.
+            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder: sticky default (set via batho_repos) → sole repo with an artifact → most recently built repo with an artifact (deterministic). See batho_status.
             artifact_generation: Optional expected artifact generation; mismatch marks every result stale_generation and reports a top-level error.
             entities: List (max 500) of {id?, name?, file?, start_line?, end_line?} citation entries; each entry needs at least id or name.
             community_ids: Optional list (max 500) of integer community ids to verify (including absorbed communities).
@@ -757,7 +751,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
-                hint="Call list_repos to see available repos.",
+                hint="Call batho_repos(action='list') to see available repos.",
             )
 
         registry = getattr(ctx, "registry", None)

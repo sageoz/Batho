@@ -18,7 +18,6 @@ from batho.mcp.errors import (
     sanitize_error_text,
     sanitize_error_value,
 )
-
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="mcp.tools.response_cap")
@@ -79,7 +78,9 @@ _FRAC_SCALE = 1_000_000
 
 
 def _json_bytes(value: Any) -> int:
-    return len(json.dumps(value, default=_json_default, ensure_ascii=False).encode("utf-8"))
+    return len(
+        json.dumps(value, default=_json_default, ensure_ascii=False).encode("utf-8")
+    )
 
 
 def _content_bytes(blocks: list[Any] | None) -> int:
@@ -122,12 +123,14 @@ def _normalize_tool_error(result: ToolResult, tool_name: str) -> ToolResult:
             content_texts.append(sanitized)
         else:
             new_content.append(block)
-    structured_out: dict[str, Any] = dict(structured) if isinstance(structured, dict) else {}
+    structured_out: dict[str, Any] = (
+        dict(structured) if isinstance(structured, dict) else {}
+    )
     combined = "\n".join(content_texts)
     if structured_out.get("message") is None:
         derived = combined.strip()
         if derived.startswith("Error:"):
-            derived = derived[len("Error:"):].strip()
+            derived = derived[len("Error:") :].strip()
         structured_out["message"] = sanitize_error_text(
             derived or f"Tool '{tool_name}' returned an error."
         )
@@ -138,7 +141,11 @@ def _normalize_tool_error(result: ToolResult, tool_name: str) -> ToolResult:
     if structured_out.get("details") is not None:
         structured_out["details"] = sanitize_error_value(structured_out["details"])
     structured_out["error"] = True
-    if structured_out.get("error_type") not in (CLIENT_ERROR, SERVER_ERROR, EXTERNAL_ERROR):
+    if structured_out.get("error_type") not in (
+        CLIENT_ERROR,
+        SERVER_ERROR,
+        EXTERNAL_ERROR,
+    ):
         lower = structured_out["message"].lower()
         if (
             "no batho artifact" in lower
@@ -298,7 +305,11 @@ def _enforce_response_cap(
                 return
             first_key, kept, original_len = cut_records[0]
             offsets = arguments if isinstance(arguments, dict) else {}
-            existing_pg = meta.get("pagination") if isinstance(meta.get("pagination"), dict) else {}
+            existing_pg = (
+                meta.get("pagination")
+                if isinstance(meta.get("pagination"), dict)
+                else {}
+            )
             offset_raw = meta.get("offset")
             if not isinstance(offset_raw, int):
                 pg_offset = existing_pg.get("offset")
@@ -316,13 +327,19 @@ def _enforce_response_cap(
                     total_raw = meta["total_nodes"]
                 elif first_key == "edges" and isinstance(meta.get("total_edges"), int):
                     total_raw = meta["total_edges"]
-                elif first_key == "rows" and isinstance(structured.get("total_unfiltered"), int):
+                elif first_key == "rows" and isinstance(
+                    structured.get("total_unfiltered"), int
+                ):
                     total_raw = structured["total_unfiltered"]
-                elif first_key == "results" and isinstance(meta.get("total_matches"), int):
+                elif first_key == "results" and isinstance(
+                    meta.get("total_matches"), int
+                ):
                     total_raw = meta["total_matches"]
                 elif first_key == "changes" and isinstance(meta.get("total"), int):
                     total_raw = meta["total"]
-                elif first_key == "runs" and isinstance(structured.get("total_runs"), int):
+                elif first_key == "runs" and isinstance(
+                    structured.get("total_runs"), int
+                ):
                     total_raw = structured["total_runs"]
                 else:
                     total_raw = original_len
@@ -333,15 +350,19 @@ def _enforce_response_cap(
                     limit_raw = pg_limit
                 else:
                     arg_limit = offsets.get("limit")
-                    limit_raw = arg_limit if isinstance(arg_limit, int) else original_len
+                    limit_raw = (
+                        arg_limit if isinstance(arg_limit, int) else original_len
+                    )
             pagination = dict(existing_pg)
-            pagination.update({
-                "offset": offset_raw,
-                "limit": limit_raw,
-                "total": total_raw,
-                "next_offset": offset_raw + kept,
-                "truncated": True,
-            })
+            pagination.update(
+                {
+                    "offset": offset_raw,
+                    "limit": limit_raw,
+                    "total": total_raw,
+                    "next_offset": offset_raw + kept,
+                    "truncated": True,
+                }
+            )
             meta["pagination"] = pagination
 
         # Meta fields (response_truncated + pagination) add bytes after array
@@ -349,7 +370,9 @@ def _enforce_response_cap(
         for _attempt in range(3):
             frac = _find_frac(max_bytes)
             if frac is None:
-                return _response_too_large_error(tool_name, _json_bytes(structured), max_bytes)
+                return _response_too_large_error(
+                    tool_name, _json_bytes(structured), max_bytes
+                )
             _stamp_truncation_meta()
             structured_size = _json_bytes(structured)
             if structured_size <= max_bytes:

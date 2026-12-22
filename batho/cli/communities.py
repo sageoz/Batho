@@ -38,11 +38,15 @@ def register_communities_parser(subparsers: argparse._SubParsersAction) -> None:
         help="List communities with hierarchy + labels",
     )
     p_list.add_argument(
-        "--tree", action="store_true",
+        "--tree",
+        action="store_true",
         help="Render the parent/level hierarchy as an indented tree.",
     )
     p_list.add_argument(
-        "--top", type=int, default=30, help="Max rows (default 30).",
+        "--top",
+        type=int,
+        default=30,
+        help="Max rows (default 30).",
     )
     add_json_flag(p_list)
 
@@ -59,16 +63,20 @@ def register_communities_parser(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     p_apply.add_argument(
-        "decisions", nargs="?", default=None,
+        "decisions",
+        nargs="?",
+        default=None,
         help="Path to decisions.json (default: .batho/agent/decisions/decisions.json).",
     )
     add_dry_run_flag(p_apply, help="Validate and preview the diff; no writes.")
     p_apply.add_argument(
-        "--source", default="cli",
+        "--source",
+        default="cli",
         help="Harness tag for label_source (e.g. claude-code, cursor, devin).",
     )
     p_apply.add_argument(
-        "--model", default="",
+        "--model",
+        default="",
         help="Model tag for label_model (free form).",
     )
     add_json_flag(p_apply)
@@ -87,14 +95,17 @@ def cmd_communities(args: argparse.Namespace) -> int:
         return _cmd_list(args, root)
     if args.communities_command == "apply":
         return _cmd_apply(args, root)
-    print(f"error: unknown communities command {args.communities_command!r}", file=sys.stderr)
+    print(
+        f"error: unknown communities command {args.communities_command!r}",
+        file=sys.stderr,
+    )
     return 2
 
 
 def _cmd_list(args: argparse.Namespace, root) -> int:
     """List communities — optional indented hierarchy view."""
-    from batho.modules.storage.arrow_bundle.bundle import BathoBundle
     from batho.mcp.community_summaries import load_communities
+    from batho.modules.storage.arrow_bundle.bundle import BathoBundle
 
     db = BathoBundle(root)
     rows = load_communities(db.artifact_dir)
@@ -117,10 +128,13 @@ def _cmd_list(args: argparse.Namespace, root) -> int:
         # readable count of tombstones excluded from rows (0 when none),
         # so consumers can distinguish "no absorbed rows" from "absorbed
         # rows hidden" (finding 1b3c54093451).
-        print(json.dumps(
-            {"rows": rows, "hidden_absorbed": len(absorbed)},
-            indent=2, default=str,
-        ))
+        print(
+            json.dumps(
+                {"rows": rows, "hidden_absorbed": len(absorbed)},
+                indent=2,
+                default=str,
+            )
+        )
         return 0
 
     if args.tree:
@@ -146,31 +160,43 @@ def _cmd_list(args: argparse.Namespace, root) -> int:
             stack.extend(c.get("community_id") for c in children.get(cid, []))
         orphans = sum(1 for r in rows if r.get("community_id") not in reachable)
         if orphans:
-            print(f"({orphans} live rows unreachable from any root — parent "
-                  "chain passes through a hidden or dangling row)")
-        roots.sort(key=lambda r: (-(r.get("entity_count") or 0), r.get("community_id", 0)))
+            print(
+                f"({orphans} live rows unreachable from any root — parent "
+                "chain passes through a hidden or dangling row)"
+            )
+        roots.sort(
+            key=lambda r: (-(r.get("entity_count") or 0), r.get("community_id", 0))
+        )
         printed = [0]
 
         def _emit(r, indent):
             if printed[0] >= args.top:
                 return
-            print(f"{'  ' * indent}#{r.get('community_id')} {_disp(r)} "
-                  f"({r.get('entity_count', 0)} entities, level {r.get('level') or 0})")
+            print(
+                f"{'  ' * indent}#{r.get('community_id')} {_disp(r)} "
+                f"({r.get('entity_count', 0)} entities, level {r.get('level') or 0})"
+            )
             printed[0] += 1
-            for c in sorted(children.get(r.get("community_id"), []),
-                            key=lambda x: (-(x.get("entity_count") or 0), x.get("community_id", 0))):
+            for c in sorted(
+                children.get(r.get("community_id"), []),
+                key=lambda x: (-(x.get("entity_count") or 0), x.get("community_id", 0)),
+            ):
                 _emit(c, indent + 1)
 
         for r in roots:
             _emit(r, 0)
         return 0
 
-    rows_sorted = sorted(rows, key=lambda r: (-(r.get("entity_count") or 0), r.get("community_id", 0)))
+    rows_sorted = sorted(
+        rows, key=lambda r: (-(r.get("entity_count") or 0), r.get("community_id", 0))
+    )
     for r in rows_sorted[: args.top]:
         pid = r.get("parent_id")
         src = r.get("label_source") or "-"
-        print(f"#{r.get('community_id'):<4} L{r.get('level') or 0} {_disp(r):<36} "
-              f"{r.get('entity_count', 0):>5} entities  parent={pid if pid is not None else '-':<4} src={src}")
+        print(
+            f"#{r.get('community_id'):<4} L{r.get('level') or 0} {_disp(r):<36} "
+            f"{r.get('entity_count', 0):>5} entities  parent={pid if pid is not None else '-':<4} src={src}"
+        )
     return 0
 
 
@@ -198,13 +224,17 @@ def _cmd_apply(args: argparse.Namespace, root) -> int:
         print(f"error: {result.error}", file=sys.stderr)
         return 1
     if status == "no_decisions_file":
-        print(f"error: decisions file not found: {result.decisions_path}", file=sys.stderr)
+        print(
+            f"error: decisions file not found: {result.decisions_path}", file=sys.stderr
+        )
         return 2
     if status == "invalid_decisions":
         print(f"error: {result.error}", file=sys.stderr)
         return 2
     if status == "no_communities":
-        print("no communities.ipc — run `batho build` (with communities enabled) first.")
+        print(
+            "no communities.ipc — run `batho build` (with communities enabled) first."
+        )
         return 0
     if status == "rejected":
         if args.json_output:
@@ -230,15 +260,18 @@ def _cmd_apply(args: argparse.Namespace, root) -> int:
                 )
             else:
                 print(
-                    f"already applied — no-op "
-                    f"({stats['skipped']} entries skipped)."
+                    f"already applied — no-op " f"({stats['skipped']} entries skipped)."
                 )
             _print_outcome_summary(stats)
         return 0
 
     if status == "dry_run":
         if args.json_output:
-            print(json.dumps({**stats, "dry_run": True, "changed_rows": result.changed_rows}))
+            print(
+                json.dumps(
+                    {**stats, "dry_run": True, "changed_rows": result.changed_rows}
+                )
+            )
         else:
             print(
                 f"dry-run OK — would apply {stats['applied']} entries "

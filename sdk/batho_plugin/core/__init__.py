@@ -22,8 +22,8 @@ from typing import Any
 from batho_plugin.hooks import (
     CommentClassifyHook,
     LanguageDetectHook,
-    PruneStubHook,
     PropertyClassifyHook,
+    PruneStubHook,
     StampLanguageHook,
 )
 from batho_plugin.packs import load_pack_dir, load_rule_pack_plugins

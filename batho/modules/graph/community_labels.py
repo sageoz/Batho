@@ -165,21 +165,15 @@ def _dir_label_from_relative(
     if not dir_counts:
         return None
     # Deterministic plurality: count desc, then path asc.
-    dominant = min(
-        dir_counts.items(), key=lambda kv: (-kv[1], kv[0])
-    )[0]
+    dominant = min(dir_counts.items(), key=lambda kv: (-kv[1], kv[0]))[0]
     if dominant == "":
         return _ROOT_DIR_LABEL
     segments = [
-        seg
-        for seg in dominant.split("/")
-        if seg and seg.lower() not in blocklist
+        seg for seg in dominant.split("/") if seg and seg.lower() not in blocklist
     ]
     if not segments:
         return None
-    return _title_case(
-        " ".join(segments[-2:]).replace("-", "_").replace("_", " ")
-    )
+    return _title_case(" ".join(segments[-2:]).replace("-", "_").replace("_", " "))
 
 
 def _dir_label(
@@ -198,12 +192,8 @@ def _dir_label(
         rel = _root_relative_path(path, resolved_root)
         if rel is not None:
             relative.append(rel)
-    include_root = any(
-        Path(path).is_absolute() for path in file_paths if path
-    )
-    return _dir_label_from_relative(
-        relative, blocklist, include_root=include_root
-    )
+    include_root = any(Path(path).is_absolute() for path in file_paths if path)
+    return _dir_label_from_relative(relative, blocklist, include_root=include_root)
 
 
 def _ctfidf_label(
@@ -292,9 +282,7 @@ def label_communities(
     labels: list[str] = []
     for i, comm in enumerate(communities):
         member_names = [
-            entities[eid].name
-            for eid in comm.member_entity_ids
-            if eid in entities
+            entities[eid].name for eid in comm.member_entity_ids if eid in entities
         ]
         relative_paths = [
             rel
@@ -305,11 +293,7 @@ def label_communities(
             )
             if rel is not None
         ]
-        include_root = any(
-            Path(path).is_absolute()
-            for path in comm.file_paths
-            if path
-        )
+        include_root = any(Path(path).is_absolute() for path in comm.file_paths if path)
         label = _dir_label_from_relative(
             relative_paths,
             generic_dir_blocklist,
@@ -336,9 +320,7 @@ def label_communities(
     for i, label in enumerate(labels):
         count = seen.get(label, 0) + 1
         seen[label] = count
-        communities[i].heuristic_label = (
-            label if count == 1 else f"{label} ({count})"
-        )
+        communities[i].heuristic_label = label if count == 1 else f"{label} ({count})"
 
 
 def community_edge_profiles(
@@ -402,11 +384,13 @@ def build_community_card(
         ent = entities.get(eid)
         if ent is None:
             continue
-        top_entries.append({
-            "name": getattr(ent, "name", ""),
-            "type": str(getattr(ent, "type", "")),
-            "signature": getattr(ent, "signature", None),
-        })
+        top_entries.append(
+            {
+                "name": getattr(ent, "name", ""),
+                "type": str(getattr(ent, "type", "")),
+                "signature": getattr(ent, "signature", None),
+            }
+        )
 
     # dominant dirs / file names. Each dir is normalized against the
     # active root BEFORE tail-truncation (display_path): row file_paths
@@ -532,10 +516,12 @@ def card_input_hash(card: dict[str, Any]) -> str:
     """
     import hashlib
     import json as _json
+
     return hashlib.sha256(
         _json.dumps(
             {k: v for k, v in card.items() if k != "community_id"},
-            sort_keys=True, default=str,
+            sort_keys=True,
+            default=str,
         ).encode()
     ).hexdigest()[:16]
 
@@ -578,12 +564,14 @@ def carry_forward_labels(
     edge_profiles = community_edge_profiles(graph, rows)
     for row in ordered:
         parent = by_id.get(row.get("parent_id"))
-        parent_label = (
-            (parent or {}).get("llm_label")
-            or (parent or {}).get("heuristic_label")
+        parent_label = (parent or {}).get("llm_label") or (parent or {}).get(
+            "heuristic_label"
         )
         card = build_community_card(
-            row, graph, parent_label, max_card_tokens,
+            row,
+            graph,
+            parent_label,
+            max_card_tokens,
             edge_profile=edge_profiles.get(row.get("community_id")),
         )
         digest = card_input_hash(card)

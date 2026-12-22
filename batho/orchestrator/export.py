@@ -17,9 +17,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
+from batho.core.config import set_active_root
 from batho.orchestrator.lifecycle import dependency_edge_lists
 from batho.utils.logging import get_logger
-from batho.core.config import set_active_root
 
 LOGGER = get_logger(__name__, component="orchestrator.export")
 
@@ -97,9 +97,9 @@ def _load_bsg_map_from_bundle(
     bundle_dir: Path, run_id: str | None, root: Path
 ) -> "BSGMap | None":
     """Load and reconstruct a BSGMap from file artifacts in the Arrow Bundle."""
-    from batho.modules.storage.arrow_bundle import get_bundle
-    from batho.modules.compression.bsg_map import BSGMap
     from batho.core.schemas import Entity, EntityType, FileSnapshot, Relationship
+    from batho.modules.compression.bsg_map import BSGMap
+    from batho.modules.storage.arrow_bundle import get_bundle
 
     db = get_bundle(root)
 
@@ -136,7 +136,9 @@ def _load_bsg_map_from_bundle(
                             e["leading_whitespace"] = ""
                         if e.get("trailing_whitespace") is None:
                             e["trailing_whitespace"] = ""
-                entities = [Entity.from_dict(e) for e in entities_data if isinstance(e, dict)]
+                entities = [
+                    Entity.from_dict(e) for e in entities_data if isinstance(e, dict)
+                ]
 
                 if entities:
                     by_file[file_path] = sorted(entities, key=lambda e: e.start_line)
@@ -171,9 +173,7 @@ def _load_bsg_map_from_bundle(
                 if source_file != target_file:
                     dependencies.setdefault(source_file, set()).add(target_file)
 
-    sorted_deps = {
-        path: sorted(list(deps)) for path, deps in dependencies.items()
-    }
+    sorted_deps = {path: sorted(list(deps)) for path, deps in dependencies.items()}
 
     # Load opaque snapshots from file_tracking for unindexed files
     opaque_snapshots: list[FileSnapshot] = []
@@ -233,9 +233,7 @@ def _apply_filters(
     return BSGMap(
         _root=bsg_map.root,
         _by_file=filtered,
-        _dependencies={
-            k: v for k, v in bsg_map.dependencies.items() if k in filtered
-        },
+        _dependencies={k: v for k, v in bsg_map.dependencies.items() if k in filtered},
         _relationships=bsg_map.relationships,
         _opaque_snapshots=bsg_map.opaque_snapshots,
     )
@@ -268,14 +266,16 @@ def _generate_symbols_view(bsg_map: "BSGMap") -> dict:
     symbols = []
     for file_path in sorted(bsg_map.by_file.keys()):
         for entity in bsg_map.by_file[file_path]:
-            symbols.append({
-                "id": entity.id,
-                "name": entity.name,
-                "type": entity.type.name,
-                "file": file_path,
-                "line": entity.start_line,
-                "signature": entity.signature,
-            })
+            symbols.append(
+                {
+                    "id": entity.id,
+                    "name": entity.name,
+                    "type": entity.type.name,
+                    "file": file_path,
+                    "line": entity.start_line,
+                    "signature": entity.signature,
+                }
+            )
 
     return {
         "view_type": "symbols",
@@ -310,7 +310,9 @@ def _generate_delta_view(
     try:
         file_size = baseline_path.stat().st_size
         if file_size > MAX_BASELINE_SIZE:
-            raise ValueError(f"Baseline file size exceeds limit of 50 MB ({file_size} bytes)")
+            raise ValueError(
+                f"Baseline file size exceeds limit of 50 MB ({file_size} bytes)"
+            )
     except OSError as exc:
         raise ValueError(f"Cannot access baseline file {baseline_path}: {exc}") from exc
 
@@ -402,7 +404,7 @@ def run_export(options: ExportOptions) -> ExportResult:
     """
     t0 = time.monotonic()
     root = options.root.resolve()
-    
+
     if not root.exists():
         return ExportResult(
             success=False,
@@ -418,14 +420,16 @@ def run_export(options: ExportOptions) -> ExportResult:
 
     # --- Pack mode: produce transport ZIP and return early ---
     if options.pack:
-        from batho.modules.storage.arrow_bundle.manager import BathoBundleManager
         from batho.modules.storage.arrow_bundle import resolve_bundle_dir
+        from batho.modules.storage.arrow_bundle.manager import BathoBundleManager
 
         bundle_dir = resolve_bundle_dir(root)
         if not (bundle_dir / "meta.json").exists():
             return ExportResult(
                 success=False,
-                errors=[f"No artifact bundle found at {root}. Run: batho build --root {root}"],
+                errors=[
+                    f"No artifact bundle found at {root}. Run: batho build --root {root}"
+                ],
             )
 
         root_name = root.resolve().name
@@ -450,9 +454,7 @@ def run_export(options: ExportOptions) -> ExportResult:
     if view not in VALID_VIEWS:
         return ExportResult(
             success=False,
-            errors=[
-                f"Unknown view '{options.view}'. Valid: {sorted(VALID_VIEWS)}"
-            ],
+            errors=[f"Unknown view '{options.view}'. Valid: {sorted(VALID_VIEWS)}"],
         )
 
     # --- Validate category ---
@@ -555,9 +557,7 @@ def _generate_view(bsg_map: "BSGMap", view: str, options: ExportOptions) -> dict
         data = bsg_map.render_storage_view()
 
     elif view == "agent":
-        view_dict, _stats = bsg_map.render_agent_view(
-            token_budget=options.token_budget
-        )
+        view_dict, _stats = bsg_map.render_agent_view(token_budget=options.token_budget)
         data = view_dict
 
     elif view == "overview":
@@ -587,9 +587,7 @@ def _generate_view(bsg_map: "BSGMap", view: str, options: ExportOptions) -> dict
         from batho.modules.agent_layer.journal import read_journal
         from batho.modules.enrich.scoring import attempts_summary
 
-        entries = [
-            e for e in read_journal(options.root) if e.get("op") == ATTEMPT_OP
-        ]
+        entries = [e for e in read_journal(options.root) if e.get("op") == ATTEMPT_OP]
         data = {
             "schema": "batho.refine_attempts.v1",
             "root": str(options.root),

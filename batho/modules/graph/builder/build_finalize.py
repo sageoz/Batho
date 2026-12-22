@@ -14,9 +14,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from batho.core.schemas import EntityType, FileSnapshot
-from batho.utils.file_io import read_file_bytes
-from batho.utils.hash import compute_bytes_hash
-
 from batho.modules.graph.builder.build_context import (
     BuildSettings,
     MaterializationResult,
@@ -25,10 +22,13 @@ from batho.modules.graph.builder.build_context import (
 from batho.modules.graph.builder.resolution.external import (
     materialize_external_symbols,
 )
+from batho.utils.file_io import read_file_bytes
+from batho.utils.hash import compute_bytes_hash
 
 if TYPE_CHECKING:
     from batho.modules.extraction.scope_manager import ScopeManager
     from batho.modules.graph.builder.protocol import GraphBackend
+
 
 class BuildFinalizeMixin:
     """Resolution/derivation, rule telemetry, and finalization phases."""
@@ -126,7 +126,9 @@ class BuildFinalizeMixin:
         t_stub_res = time.monotonic()
         if symbol_resolution_enabled:
             stub_resolved_count, _ = self.resolve_contextual_stubs(
-                graph, scope_manager, lazy=lazy_stub_resolution,
+                graph,
+                scope_manager,
+                lazy=lazy_stub_resolution,
             )
             stub_resolution_ms = (time.monotonic() - t_stub_res) * 1000
         else:
@@ -141,9 +143,7 @@ class BuildFinalizeMixin:
         # Materialize EXTERNAL_SYMBOL entities in the graph from the scope
         # manager (after stub resolution so only symbols actually used as
         # resolution targets are kept).
-        external_symbol_count = materialize_external_symbols(
-            graph, scope_manager
-        )
+        external_symbol_count = materialize_external_symbols(graph, scope_manager)
 
         # Second stub resolution pass: now that EXTERNAL_SYMBOL entities
         # exist in the graph, stubs whose targets were just materialized can
@@ -155,9 +155,7 @@ class BuildFinalizeMixin:
         ):
             scope_manager.clear_failed_lookups()
             t_stub_res_2 = time.monotonic()
-            second_resolved, _ = self.resolve_contextual_stubs(
-                graph, scope_manager
-            )
+            second_resolved, _ = self.resolve_contextual_stubs(graph, scope_manager)
             stub_resolved_count += second_resolved
             # Add only the second pass's own duration to avoid double-counting.
             stub_resolution_ms += (time.monotonic() - t_stub_res_2) * 1000
@@ -251,13 +249,17 @@ class BuildFinalizeMixin:
                 {
                     "rule_id": rule_name,
                     "rule": getattr(loaded_rule_defs.get(rule_name), "name", rule_name),
-                    "plugin": getattr(loaded_rule_defs.get(rule_name), "plugin", "") or "",
-                    "severity": getattr(loaded_rule_defs.get(rule_name), "severity", "") or "",
+                    "plugin": getattr(loaded_rule_defs.get(rule_name), "plugin", "")
+                    or "",
+                    "severity": getattr(loaded_rule_defs.get(rule_name), "severity", "")
+                    or "",
                     "entities_matched": hits,
                     "files_touched": mat.total_rule_files.get(rule_name, 0),
-                    "tags_emitted": sorted(
-                        loaded_rule_defs[rule_name].actions.add_usn_tags
-                    ) if rule_name in loaded_rule_defs else [],
+                    "tags_emitted": (
+                        sorted(loaded_rule_defs[rule_name].actions.add_usn_tags)
+                        if rule_name in loaded_rule_defs
+                        else []
+                    ),
                 }
                 for rule_name, hits in sorted(mat.total_rule_hits.items())
             ]
@@ -270,9 +272,7 @@ class BuildFinalizeMixin:
                 pid: pdata.get("interceptions", 0)
                 for pid, pdata in (merged_audit.get("plugins") or {}).items()
             }
-            hits_by_rule = {
-                row["rule_id"]: row["entities_matched"] for row in per_rule
-            }
+            hits_by_rule = {row["rule_id"]: row["entities_matched"] for row in per_rule}
             # Every LOADED rule gets a rule_perf entry — rules never evaluated
             # in workers (bidirectional-only or when-gated) have no worker
             # timing but still need plugin attribution for the fitness rollup.
@@ -282,15 +282,14 @@ class BuildFinalizeMixin:
                 match_calls = int(perf.get("match_calls") or 0)
                 total_ns = int(perf.get("total_ns") or 0)
                 rule_perf_rows[rule_name] = {
-                    "plugin": getattr(
-                        loaded_rule_defs.get(rule_name), "plugin", ""
-                    ) or "",
+                    "plugin": getattr(loaded_rule_defs.get(rule_name), "plugin", "")
+                    or "",
                     "hits": int(hits_by_rule.get(rule_name, 0)),
                     "match_calls": match_calls,
                     "total_ns": total_ns,
-                    "avg_ns": int(total_ns / match_calls)
-                    if match_calls and total_ns
-                    else 0,
+                    "avg_ns": (
+                        int(total_ns / match_calls) if match_calls and total_ns else 0
+                    ),
                 }
             rules_payload = {
                 "schema_version": "rule-stats.v1",
@@ -492,9 +491,7 @@ class BuildFinalizeMixin:
             if (import_cycle_count or inherit_cycle_count) and (
                 cycle_fatal or settings.strict_mode or settings.fail_on_warning
             ):
-                raise RuntimeError(
-                    "Initial graph build detected cyclic dependencies"
-                )
+                raise RuntimeError("Initial graph build detected cyclic dependencies")
 
         self._indexed_files = mat.indexed_files
         self._graph = graph

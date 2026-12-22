@@ -117,7 +117,11 @@ def load_ignore_spec(
     """
     patterns_file_path: Path | None = None
     if default_patterns_file:
-        patterns_file_path = Path(default_patterns_file) if isinstance(default_patterns_file, str) else default_patterns_file
+        patterns_file_path = (
+            Path(default_patterns_file)
+            if isinstance(default_patterns_file, str)
+            else default_patterns_file
+        )
 
     patterns: list[str] = []
     if use_defaults:
@@ -274,6 +278,7 @@ def walk_ignored_filtered(
         spec = load_ignore_spec(root)
 
     import os
+
     for dirpath_str, dirnames, filenames in os.walk(str(root)):
         dirnames.sort()
         filenames.sort()

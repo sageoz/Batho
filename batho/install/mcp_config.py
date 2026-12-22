@@ -158,7 +158,9 @@ def install_mcp_config(
         try:
             status = _write_target(target)
         except (McpConfigError, OSError, ValueError, re.error) as exc:
-            records.append(McpRecord(target.agent_id, target.config_path, f"error({exc})"))
+            records.append(
+                McpRecord(target.agent_id, target.config_path, f"error({exc})")
+            )
             continue
         records.append(McpRecord(target.agent_id, target.config_path, status))
     return records
@@ -168,7 +170,9 @@ def _write_target(target: McpTarget) -> str:
     argv = server_argv()
     if target.fmt == "toml":
         return _merge_toml(target.config_path, argv)
-    return _merge_json(target.config_path, target.key, _json_entry(argv, target.entry_shape))
+    return _merge_json(
+        target.config_path, target.key, _json_entry(argv, target.entry_shape)
+    )
 
 
 def _json_entry(argv: list[str], shape: str) -> dict[str, Any]:
@@ -193,7 +197,9 @@ def _merge_json(path: Path, key: str, entry: dict[str, Any]) -> str:
     if servers is None:
         servers = {}
     if not isinstance(servers, dict):
-        raise McpConfigError(f"{path}: '{key}' is not an object — refusing to overwrite")
+        raise McpConfigError(
+            f"{path}: '{key}' is not an object — refusing to overwrite"
+        )
     existed = MCP_SERVER_NAME in servers
     servers[MCP_SERVER_NAME] = entry
     data[key] = servers
@@ -269,9 +275,7 @@ def _merge_toml(path: Path, argv: list[str]) -> str:
     try:
         verified = tomllib.loads(merged_text)
     except tomllib.TOMLDecodeError as exc:
-        raise McpConfigError(
-            f"{path}: refusing to write invalid TOML ({exc})"
-        ) from exc
+        raise McpConfigError(f"{path}: refusing to write invalid TOML ({exc})") from exc
     merged_servers = verified.get("mcp_servers")
     merged_entry = (
         merged_servers.get(MCP_SERVER_NAME)
@@ -282,9 +286,8 @@ def _merge_toml(path: Path, argv: list[str]) -> str:
         raise McpConfigError(
             f"{path}: merged 'mcp_servers.{MCP_SERVER_NAME}' is not a table"
         )
-    if (
-        merged_entry.get("command") != argv[0]
-        or merged_entry.get("args") != list(argv[1:])
+    if merged_entry.get("command") != argv[0] or merged_entry.get("args") != list(
+        argv[1:]
     ):
         raise McpConfigError(
             f"{path}: merged 'mcp_servers.{MCP_SERVER_NAME}' entry did not verify"

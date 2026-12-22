@@ -241,9 +241,7 @@ def _compile_candidate_content(
 
         load_raw = _require_rule_engine_attr("_load_plugin_document_raw")
         default_schema_version = _require_rule_engine_attr("_SCHEMA_VERSION")
-        rule_from_plugin_rule = _require_rule_engine_attr(
-            "_rule_from_plugin_rule"
-        )
+        rule_from_plugin_rule = _require_rule_engine_attr("_rule_from_plugin_rule")
         register_rule = _require_rule_engine_attr("_register_rule")
 
         plugin_stem = Path(source_name).stem or source_name
@@ -336,9 +334,7 @@ def _core_class_errors(plugin_meta: dict) -> list:
     plugin_id = str(plugin_meta.get("plugin_id") or "")
     version = plugin_meta.get("version")
     if not _pinned_version_ok(version):
-        errors.append(
-            f"class:core requires a pinned semver version, got {version!r}"
-        )
+        errors.append(f"class:core requires a pinned semver version, got {version!r}")
     if plugin_id not in _golden_registry():
         errors.append(
             f"class:core plugin '{plugin_id}' is not registered in the "
@@ -384,17 +380,14 @@ def load_gate_sample_graph(root: Path, sample_size: int = 2000):
     sorted_ids = sorted(graph.entities.keys())
     step = max(1, len(sorted_ids) // max(sample_size, 1))
     sample_ids = set(sorted_ids[::step][:sample_size])
-    sample_entities = {
-        eid: graph.entities[eid] for eid in sample_ids
-    }
+    sample_entities = {eid: graph.entities[eid] for eid in sample_ids}
     sample_rels = [
-        r for r in graph.relationships
+        r
+        for r in graph.relationships
         if r.source_id in sample_ids and r.target_id in sample_ids
     ]
     return (
-        InMemoryGraph(
-            entities=dict(sample_entities), relationships=list(sample_rels)
-        ),
+        InMemoryGraph(entities=dict(sample_entities), relationships=list(sample_rels)),
         None,
     )
 
@@ -468,6 +461,7 @@ def fixture_gate(
         load_effective_rules,
         rule_sort_key,
     )
+
     from batho.modules.graph.builder.codegraph import InMemoryGraph
 
     detect_rule_conflicts = _require_rule_engine_attr("_detect_rule_conflicts")
@@ -497,6 +491,16 @@ def fixture_gate(
     else:
         plugin_meta = _candidate_plugin_meta(plugin_path)
     plugin_class = str(plugin_meta.get("class") or "standard")
+    # Per-file selectivity permit (bsg-plugin.v2 `selectivity_pct`): the cap
+    # a file legitimately needs travels in the document — without it, every
+    # re-validation of an already-accepted broad-population file fails the
+    # default cap and blocks unrelated publications. Schema-validated range
+    # (0, 50]; the clamp here is defensive for hand-edited/gate-only paths.
+    file_permit = plugin_meta.get("selectivity_pct")
+    if isinstance(file_permit, (int, float)) and not isinstance(file_permit, bool):
+        permit = float(file_permit)
+        if 0 < permit <= 50:
+            selectivity_pct = permit
     core_errors = _core_class_errors(plugin_meta)
     if core_errors:
         return _failure_result(
@@ -511,16 +515,12 @@ def fixture_gate(
     # sample across plugin files must still gate each file against the
     # pristine pre-apply state.
     sample_graph = InMemoryGraph(
-        entities={
-            eid: deepcopy(ent) for eid, ent in sample_graph.entities.items()
-        },
+        entities={eid: deepcopy(ent) for eid, ent in sample_graph.entities.items()},
         relationships=[deepcopy(r) for r in sample_graph.relationships],
     )
 
     if content_mode:
-        rules, load_stats = _compile_candidate_content(
-            content, source_name, root
-        )
+        rules, load_stats = _compile_candidate_content(content, source_name, root)
         rules_cfg = _inline_rules_config()
     else:
         rules_cfg = _candidate_rules_config(plugin_path)
@@ -552,13 +552,13 @@ def fixture_gate(
         list(builtin_rules) + list(rules) + list(extra_candidate_rules or [])
     )
     candidate_conflicts = [
-        w for w in conflicts_all
+        w
+        for w in conflicts_all
         if w.get("rule_a") in candidate_ids or w.get("rule_b") in candidate_ids
     ]
 
     before_meta = {
-        eid: dict(ent.metadata or {})
-        for eid, ent in sample_graph.entities.items()
+        eid: dict(ent.metadata or {}) for eid, ent in sample_graph.entities.items()
     }
     if content_mode:
         with _rule_engine_guard(write_cache=False, preloaded_rules=rules):
@@ -598,20 +598,28 @@ def fixture_gate(
 
         # entities that gained this rule in bsg.rules
         hit_eids = [
-            eid for eid, ent in sample_graph.entities.items()
+            eid
+            for eid, ent in sample_graph.entities.items()
             if rule_id in ((ent.metadata or {}).get("bsg.rules") or [])
         ]
         # metadata delta beyond the bsg.rules stamp
-        delta_nonempty = any(
-            {
-                k: v for k, v in (sample_graph.entities[eid].metadata or {}).items()
-                if k != "bsg.rules"
-            } != {
-                k: v for k, v in before_meta.get(eid, {}).items()
-                if k != "bsg.rules"
-            }
-            for eid in hit_eids
-        ) if hit_eids else False
+        delta_nonempty = (
+            any(
+                {
+                    k: v
+                    for k, v in (sample_graph.entities[eid].metadata or {}).items()
+                    if k != "bsg.rules"
+                }
+                != {
+                    k: v
+                    for k, v in before_meta.get(eid, {}).items()
+                    if k != "bsg.rules"
+                }
+                for eid in hit_eids
+            )
+            if hit_eids
+            else False
+        )
 
         reasons = []
         verdict = "pass"
@@ -661,17 +669,19 @@ def fixture_gate(
         if verdict == "fail":
             gate_pass = False
 
-        rule_verdicts.append({
-            "rule": name,
-            "rule_id": rule_id,
-            "hits": int(hits),
-            "hit_pct": float(hit_pct),
-            "entities_matched": len(hit_eids),
-            "delta_nonempty": delta_nonempty,
-            "verdict": verdict,
-            "reasons": reasons,
-            "evidence": sorted(hit_eids)[:5],
-        })
+        rule_verdicts.append(
+            {
+                "rule": name,
+                "rule_id": rule_id,
+                "hits": int(hits),
+                "hit_pct": float(hit_pct),
+                "entities_matched": len(hit_eids),
+                "delta_nonempty": delta_nonempty,
+                "verdict": verdict,
+                "reasons": reasons,
+                "evidence": sorted(hit_eids)[:5],
+            }
+        )
 
     return {
         "passed": gate_pass,
@@ -802,10 +812,7 @@ def run_fixture_gates_batch(
             load_err = f"builtin rules load failed: {exc}"
 
     if load_err is not None:
-        return {
-            key: _failure_result([load_err], selectivity_pct)
-            for key in keys
-        }
+        return {key: _failure_result([load_err], selectivity_pct) for key in keys}
 
     compiled_siblings: dict[Any, list] = {}
     if len(candidates) > 1:
@@ -844,6 +851,7 @@ def run_fixture_gates_batch(
             )
     return gates
 
+
 def validate_plugin_batch(
     files: list[tuple[str, str | dict[str, Any]]],
     root: Path,
@@ -869,9 +877,7 @@ def validate_plugin_batch(
     entries: list[dict[str, Any]] = []
     results: list[dict[str, Any]] = []
     for index, (source_name, content) in enumerate(files):
-        strict = validate_plugin_content(
-            content, source_name=source_name, strict=True
-        )
+        strict = validate_plugin_content(content, source_name=source_name, strict=True)
         if strict.get("valid"):
             gate_eligible = True
         else:

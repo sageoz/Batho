@@ -19,7 +19,6 @@ from batho.modules.extraction.package_roots import (
     manifest_roots_and_aliases,
 )
 from batho.modules.extraction.scope_manager import ScopeManager, SymbolInfo
-
 from batho.modules.graph.builder.resolution.common import (
     _CALLABLE_MEMBER_TYPES,
     _TYPE_LIKE_ENTITY_TYPES,
@@ -76,6 +75,7 @@ class ReceiverResolutionMixin:
         from batho.modules.extraction.submodules.parser_factory.registry import (
             get_language_for_extension,
         )
+
         return get_language_for_extension(Path(stub_file).suffix.lower())
 
     def _resolve_method_call(
@@ -98,8 +98,12 @@ class ReceiverResolutionMixin:
         (annotated param vs assignment flow vs hints) reach the edge metadata.
         """
         res = self._resolve_method_call_with_tier(
-            stub, graph, scope_manager, lang_hint,
-            _file_param_type_cache, _assigned_by_scope_var,
+            stub,
+            graph,
+            scope_manager,
+            lang_hint,
+            _file_param_type_cache,
+            _assigned_by_scope_var,
         )
         return res[0] if res else None
 
@@ -142,9 +146,13 @@ class ReceiverResolutionMixin:
         # `Enclosing.execute`-style edges.
         if "." in receiver_var:
             attr_type = self._resolve_receiver_attr_type(
-                receiver_var, stub, graph, scope_manager,
+                receiver_var,
+                stub,
+                graph,
+                scope_manager,
                 lang_hint,
-                _file_param_type_cache, _assigned_by_scope_var,
+                _file_param_type_cache,
+                _assigned_by_scope_var,
             )
             if not attr_type:
                 return None
@@ -152,8 +160,13 @@ class ReceiverResolutionMixin:
         else:
             # 1. Infer the receiver variable's declared type
             inferred = self._infer_variable_type_with_source(
-                receiver_var, stub, graph, scope_manager,
-                lang_hint, _file_param_type_cache, _assigned_by_scope_var,
+                receiver_var,
+                stub,
+                graph,
+                scope_manager,
+                lang_hint,
+                _file_param_type_cache,
+                _assigned_by_scope_var,
             )
             if not inferred:
                 return None
@@ -169,9 +182,7 @@ class ReceiverResolutionMixin:
                 # Synthesized external members aren't verified export hits;
                 # route them through the shared registration+materialization
                 # helper so endpoint/provenance invariants stay identical.
-                _register_synthesized_external(
-                    graph, scope_manager, result, qualified
-                )
+                _register_synthesized_external(graph, scope_manager, result, qualified)
             return result, tier
 
         # 2b. Member scan — method entity names carry `_[paramhash]` suffixes
@@ -187,27 +198,37 @@ class ReceiverResolutionMixin:
                     prefix = f"{type_ent.name}.{method_name}"
                     match = self._find_member_callable(graph, type_ent.file, prefix)
                     if match is not None:
-                        return SymbolInfo(
-                            symbol_id=match.id,
-                            symbol_type=match.type.name,
-                            scope_path=match.file,
-                            is_external=False,
-                        ), tier
+                        return (
+                            SymbolInfo(
+                                symbol_id=match.id,
+                                symbol_type=match.type.name,
+                                scope_path=match.file,
+                                is_external=False,
+                            ),
+                            tier,
+                        )
                 elif type_ent.type in (EntityType.MODULE, EntityType.NAMESPACE):
-                    match = self._find_member_callable(graph, type_ent.file, method_name)
+                    match = self._find_member_callable(
+                        graph, type_ent.file, method_name
+                    )
                     if match is not None:
-                        return SymbolInfo(
-                            symbol_id=match.id,
-                            symbol_type=match.type.name,
-                            scope_path=match.file,
-                            is_external=False,
-                        ), tier
+                        return (
+                            SymbolInfo(
+                                symbol_id=match.id,
+                                symbol_type=match.type.name,
+                                scope_path=match.file,
+                                is_external=False,
+                            ),
+                            tier,
+                        )
 
         # 3. Check stdlib method table for the inferred type. The hit came
         # from the stdlib lookup, not receiver-type inference — stamp
         # `stdlib_method` (0.90 tier) so provenance and confidence survive
         # instead of flattening to the weakest `receiver_type` tier.
-        stdlib = self._check_stdlib_method(var_type, method_name, scope_manager, lang_hint)
+        stdlib = self._check_stdlib_method(
+            var_type, method_name, scope_manager, lang_hint
+        )
         return (stdlib, "stdlib_method") if stdlib is not None else None
 
     @staticmethod
@@ -222,7 +243,8 @@ class ReceiverResolutionMixin:
         # Collect all matches, prefer an exact-name hit over a paramhash
         # suffix, tie-break by entity id so the pick is deterministic.
         matches = [
-            ent for ent in graph.entities_by_file(file_path)
+            ent
+            for ent in graph.entities_by_file(file_path)
             if ent.type in _CALLABLE_MEMBER_TYPES
             and _member_name_matches(ent.name, expected_name)
         ]
@@ -248,8 +270,13 @@ class ReceiverResolutionMixin:
         and tests that only need the type name).
         """
         res = self._infer_variable_type_with_source(
-            var_name, stub, graph, scope_manager,
-            lang_hint, _file_param_type_cache, _assigned_by_scope_var,
+            var_name,
+            stub,
+            graph,
+            scope_manager,
+            lang_hint,
+            _file_param_type_cache,
+            _assigned_by_scope_var,
         )
         return res[0] if res else None
 
@@ -301,7 +328,10 @@ class ReceiverResolutionMixin:
                     continue
                 result = scope_manager.resolve_symbol_strict(seg)
                 if result and result.symbol_type in (
-                    "CLASS", "STRUCT", "TRAIT", "INTERFACE",
+                    "CLASS",
+                    "STRUCT",
+                    "TRAIT",
+                    "INTERFACE",
                 ):
                     return seg, "receiver_type"
             # 1b: enclosing class via the caller entity's parent chain —
@@ -333,7 +363,9 @@ class ReceiverResolutionMixin:
                     if picked:
                         return picked, "receiver_param"
                 if default:
-                    picked = self._default_expr_type(default, graph, scope_manager, lang_hint)
+                    picked = self._default_expr_type(
+                        default, graph, scope_manager, lang_hint
+                    )
                     if picked:
                         return picked, "receiver_assignment"
 
@@ -423,7 +455,9 @@ class ReceiverResolutionMixin:
                         esig = getattr(entity, "signature", None)
                         if not esig:
                             continue
-                        for pname, (ann, _default) in _signature_param_map(esig).items():
+                        for pname, (ann, _default) in _signature_param_map(
+                            esig
+                        ).items():
                             if ann and pname not in fmap:
                                 picked = _pick_type_ident(ann)
                                 if picked:
@@ -459,8 +493,13 @@ class ReceiverResolutionMixin:
         base, _, rest = receiver_chain.partition(".")
         if base in ("self", "this", "cls") and rest:
             enclosing = self._infer_variable_type_with_source(
-                base, stub, graph, scope_manager,
-                lang_hint, _file_param_type_cache, _assigned_by_scope_var,
+                base,
+                stub,
+                graph,
+                scope_manager,
+                lang_hint,
+                _file_param_type_cache,
+                _assigned_by_scope_var,
             )
             if enclosing:
                 candidates.insert(0, f"{enclosing[0]}.{rest}")
@@ -472,7 +511,8 @@ class ReceiverResolutionMixin:
             if ent is None:
                 continue
             if ent.type in _TYPE_LIKE_ENTITY_TYPES or ent.type in (
-                EntityType.MODULE, EntityType.NAMESPACE
+                EntityType.MODULE,
+                EntityType.NAMESPACE,
             ):
                 return cand
         return None
@@ -501,7 +541,9 @@ class ReceiverResolutionMixin:
             picked = self._call_result_type(
                 m.group(1),
                 _single_call_arg_ident(default_text, m.end()),
-                graph, scope_manager, lang_hint,
+                graph,
+                scope_manager,
+                lang_hint,
             )
             if picked:
                 return picked
@@ -592,8 +634,7 @@ class ReceiverResolutionMixin:
                     )
                 qname = _external_qualified_name(ent.id)
                 if qname and (
-                    qname.rsplit(".", 1)[-1][:1].isupper()
-                    or ent.id.endswith("/")
+                    qname.rsplit(".", 1)[-1][:1].isupper() or ent.id.endswith("/")
                 ):
                     # Module externals (`pa = pyarrow`) type the binding
                     # regardless of case — the member lookup synthesizes
@@ -601,7 +642,9 @@ class ReceiverResolutionMixin:
                     return qname
 
         if inner_callee:
-            return self._call_result_type(inner_callee, None, graph, scope_manager, lang_hint)
+            return self._call_result_type(
+                inner_callee, None, graph, scope_manager, lang_hint
+            )
         return None
 
     def _resolve_package_alias(
@@ -663,7 +706,10 @@ class ReceiverResolutionMixin:
         return None
 
     def _check_stdlib_method(
-        self, var_type: str, method_name: str, scope_manager: ScopeManager,
+        self,
+        var_type: str,
+        method_name: str,
+        scope_manager: ScopeManager,
         lang_hint: str | None = None,
     ) -> Any | None:
         """Check if method_name is a known stdlib method on var_type.

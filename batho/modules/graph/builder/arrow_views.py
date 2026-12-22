@@ -13,6 +13,7 @@ from batho.core.schemas import Entity, Relationship
 if TYPE_CHECKING:
     from batho.modules.graph.builder.arrow_graph import ArrowGraph
 
+
 class ArrowEntityView:
     """Dict-like view over an :class:`ArrowGraph`'s entities.
 

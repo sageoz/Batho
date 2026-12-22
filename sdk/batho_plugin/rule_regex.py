@@ -19,28 +19,28 @@ def _split_alternatives(text: str) -> list[str]:
             current.append(c)
             skip = False
             continue
-        if c == '\\':
+        if c == "\\":
             current.append(c)
             skip = True
             continue
         if in_class:
-            if c == ']':
+            if c == "]":
                 in_class = False
             current.append(c)
             continue
-        if c == '[':
+        if c == "[":
             in_class = True
             current.append(c)
             continue
-        if c == '(':
+        if c == "(":
             depth += 1
             current.append(c)
             continue
-        if c == ')':
+        if c == ")":
             depth -= 1
             current.append(c)
             continue
-        if c == '|' and depth == 0:
+        if c == "|" and depth == 0:
             alts.append("".join(current))
             current = []
         else:
@@ -56,7 +56,7 @@ def _is_safe_regex(pattern: str) -> bool:
     stack = []
     skip_next = False
     in_char_class = False
-    
+
     i = 0
     while i < len(pattern):
         char = pattern[i]
@@ -64,56 +64,58 @@ def _is_safe_regex(pattern: str) -> bool:
             skip_next = False
             i += 1
             continue
-        if char == '\\':
+        if char == "\\":
             # Skip the next character — it is the escaped literal, not a metachar.
             skip_next = True
             i += 1
             continue
 
         if in_char_class:
-            if char == ']':
+            if char == "]":
                 in_char_class = False
             i += 1
             continue
 
-        if char == '[':
+        if char == "[":
             in_char_class = True
             i += 1
             continue
 
-        if char == '(':
-            stack.append({'has_quantifier': False, 'start_idx': i})
-        elif char == ')':
+        if char == "(":
+            stack.append({"has_quantifier": False, "start_idx": i})
+        elif char == ")":
             if stack:
                 group_info = stack.pop()
                 next_char = None
                 if i + 1 < len(pattern):
-                    next_char = pattern[i+1]
+                    next_char = pattern[i + 1]
 
-                is_group_quantified = next_char in ('*', '+', '?') or (next_char == '{')
+                is_group_quantified = next_char in ("*", "+", "?") or (next_char == "{")
 
-                if group_info['has_quantifier'] and is_group_quantified:
+                if group_info["has_quantifier"] and is_group_quantified:
                     return False
 
                 if is_group_quantified:
-                    group_text = pattern[group_info['start_idx'] + 1 : i]
+                    group_text = pattern[group_info["start_idx"] + 1 : i]
                     alts = _split_alternatives(group_text)
                     if len(alts) > 1:
                         cleaned_alts = []
                         for alt in alts:
-                            alt_stripped = alt.lstrip('^$()[]\\')
+                            alt_stripped = alt.lstrip("^$()[]\\")
                             if alt_stripped:
                                 cleaned_alts.append(alt_stripped)
                         for idx1, alt1 in enumerate(cleaned_alts):
                             for idx2, alt2 in enumerate(cleaned_alts):
-                                if idx1 != idx2 and (alt2.startswith(alt1) or alt1.startswith(alt2)):
+                                if idx1 != idx2 and (
+                                    alt2.startswith(alt1) or alt1.startswith(alt2)
+                                ):
                                     return False
 
-                if stack and (group_info['has_quantifier'] or is_group_quantified):
-                    stack[-1]['has_quantifier'] = True
-        elif char in ('*', '+', '?', '{'):
+                if stack and (group_info["has_quantifier"] or is_group_quantified):
+                    stack[-1]["has_quantifier"] = True
+        elif char in ("*", "+", "?", "{"):
             if stack:
-                stack[-1]['has_quantifier'] = True
+                stack[-1]["has_quantifier"] = True
 
         i += 1
 
@@ -125,17 +127,17 @@ def _is_safe_regex(pattern: str) -> bool:
         if skip_next:
             skip_next = False
             continue
-        if char == '\\':
+        if char == "\\":
             skip_next = True
             continue
         if in_char_class:
-            if char == ']':
+            if char == "]":
                 in_char_class = False
             continue
-        if char == '[':
+        if char == "[":
             in_char_class = True
             continue
-        if char in ('*', '+', '?', '{'):
+        if char in ("*", "+", "?", "{"):
             quantifier_count += 1
 
     if quantifier_count > 8:

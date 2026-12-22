@@ -18,15 +18,12 @@ from batho.core.schemas import Entity, EntityType
 from batho.modules.extraction.extractor import ASTExtractor
 from batho.modules.extraction.package_roots import (
     derived_module_variants,
+)
+from batho.modules.extraction.package_roots import (
     reset_caches as reset_package_root_caches,
 )
 from batho.modules.extraction.pipeline import extract_and_emit_parallel
 from batho.modules.extraction.scope_manager import ScopeManager
-from batho.modules.storage.cache.unified_cache import BathoCache
-from batho.utils.ignore import walk_ignored_filtered
-from batho.utils.logging import get_logger
-from batho.utils.memory_monitor import memory_monitor
-
 from batho.modules.graph.builder import reexports
 from batho.modules.graph.builder.build_context import (
     BuildRequest,
@@ -81,6 +78,10 @@ from batho.modules.graph.builder.resolution.relative import (
     PythonRelativeResolutionMixin,
 )
 from batho.modules.graph.builder.updater import IncrementalGraphUpdater
+from batho.modules.storage.cache.unified_cache import BathoCache
+from batho.utils.ignore import walk_ignored_filtered
+from batho.utils.logging import get_logger
+from batho.utils.memory_monitor import large_allocation_scope, memory_monitor
 
 if TYPE_CHECKING:
     from batho.modules.graph.builder.arrow_graph import ArrowGraph
@@ -173,7 +174,9 @@ class CodeGraphIndexer(
         self._precompiled_hashes: dict[str, str] = {}
         self._resolution_ctx = ResolutionContext()
         self.rule_completion_stats: dict[str, Any] = {
-            "evaluated": 0, "hits": {}, "plugins": {},
+            "evaluated": 0,
+            "hits": {},
+            "plugins": {},
         }
         self._stub_file_norm: dict[str, str] = {}
         self._bsg_rules_loaded: list | None = None
@@ -228,10 +231,13 @@ class CodeGraphIndexer(
             rules: list = []
             cfg = resolve_runtime_config(self._root)
             from batho_plugin.rule_engine import effective_rules_config
+
             rules_cfg = effective_rules_config(cfg)
-            self._bsg_fail_on_rule_error = bool(
-                rules_cfg.get("fail_on_rule_error", False)
-            ) if isinstance(rules_cfg, dict) else False
+            self._bsg_fail_on_rule_error = (
+                bool(rules_cfg.get("fail_on_rule_error", False))
+                if isinstance(rules_cfg, dict)
+                else False
+            )
             if isinstance(rules_cfg, dict) and rules_cfg.get("enabled", False):
                 try:
                     from batho_plugin.rule_engine import (
@@ -266,7 +272,9 @@ class CodeGraphIndexer(
         if "extract_parameters" in extraction_cfg:
             parsing_cfg["extract_parameters"] = extraction_cfg["extract_parameters"]
         if "extract_type_parameters" in extraction_cfg:
-            parsing_cfg["extract_type_parameters"] = extraction_cfg["extract_type_parameters"]
+            parsing_cfg["extract_type_parameters"] = extraction_cfg[
+                "extract_type_parameters"
+            ]
         # T5 rationale layer: marker list + case sensitivity flow through to
         # the extractor's parsing config.
         if "rationale_markers" in extraction_cfg:
@@ -277,21 +285,27 @@ class CodeGraphIndexer(
             ]
         return parsing_cfg
 
-
     # Entity types that should be registered as global symbols for cross-file
     # resolution. Mirrors rust-analyzer's DefMap and Pyright's binder: every
     # project-defined function/class/method/struct is globally resolvable.
-    _GLOBAL_SYMBOL_ENTITY_TYPES = frozenset({
-        EntityType.FUNCTION,
-        EntityType.METHOD,
-        EntityType.CLASS,
-        EntityType.STRUCT,
-        EntityType.INTERFACE,
-        EntityType.ENUM,
-        EntityType.TRAIT,
-    })
+    _GLOBAL_SYMBOL_ENTITY_TYPES = frozenset(
+        {
+            EntityType.FUNCTION,
+            EntityType.METHOD,
+            EntityType.CLASS,
+            EntityType.STRUCT,
+            EntityType.INTERFACE,
+            EntityType.ENUM,
+            EntityType.TRAIT,
+        }
+    )
 
-    def _register_project_symbols(self, graph: "GraphBackend", scope_manager: ScopeManager, root: Path | None = None) -> int:
+    def _register_project_symbols(
+        self,
+        graph: "GraphBackend",
+        scope_manager: ScopeManager,
+        root: Path | None = None,
+    ) -> int:
         """Register all project-internal definitions as global symbols.
 
         After extraction, every project-defined function, class, method,
@@ -344,7 +358,6 @@ class CodeGraphIndexer(
         )
         return registered
 
-
     # File-classification and re-export tables live in the dedicated
     # reexports module (verified per-language syntax, dependency-light).
     _INIT_STEMS = reexports.INIT_STEMS
@@ -354,7 +367,9 @@ class CodeGraphIndexer(
     _RS_INIT_NAMES = reexports.RS_INIT_NAMES
 
     def _register_module_entities(
-        self, graph: "GraphBackend", scope_manager: ScopeManager,
+        self,
+        graph: "GraphBackend",
+        scope_manager: ScopeManager,
         root: Path | None = None,
     ) -> dict[str, list[str]] | None:
         """Mint a MODULE entity per source file and register its dotted path.
@@ -384,7 +399,9 @@ class CodeGraphIndexer(
                 continue
             ent_path = Path(ent.file)
             try:
-                ent_rel = ent_path.relative_to(root) if ent_path.is_absolute() else ent_path
+                ent_rel = (
+                    ent_path.relative_to(root) if ent_path.is_absolute() else ent_path
+                )
             except ValueError:
                 try:
                     ent_rel = ent_path.resolve().relative_to(root)
@@ -394,9 +411,8 @@ class CodeGraphIndexer(
             prefix_by_topdir.setdefault(
                 topdir, " ".join(ent.id.split(" ", 4)[:4]) + " "
             )
-        default_prefix = (
-            prefix_by_topdir.get("")
-            or (prefix_by_topdir[min(prefix_by_topdir)] if prefix_by_topdir else "")
+        default_prefix = prefix_by_topdir.get("") or (
+            prefix_by_topdir[min(prefix_by_topdir)] if prefix_by_topdir else ""
         )
         if not prefix_by_topdir:
             return {"_modules": []}
@@ -462,7 +478,9 @@ class CodeGraphIndexer(
                 for dv in derived_module_variants(root, parts):
                     dv_dotted = ".".join(dv)
                     if dv_dotted != dotted:
-                        scope_manager.define_symbol(dv_dotted, mod_id, "MODULE", is_global=True)
+                        scope_manager.define_symbol(
+                            dv_dotted, mod_id, "MODULE", is_global=True
+                        )
                         if fp.suffix.lower() == ".rs":
                             scope_manager.define_symbol(
                                 f"crate.{dv_dotted}", mod_id, "MODULE", is_global=True
@@ -594,56 +612,50 @@ class CodeGraphIndexer(
 
         self._reset_build_state()
         root_path, cfg, memory_cfg = self._build_prepare(runtime, request)
-        warning_threshold_mb = float(
-            memory_cfg.get("warning_threshold_mb", 800.0)
-        )
-        critical_threshold_mb = float(
-            memory_cfg.get("critical_threshold_mb", 1500.0)
-        )
+        warning_threshold_mb = float(memory_cfg.get("warning_threshold_mb", 800.0))
+        critical_threshold_mb = float(memory_cfg.get("critical_threshold_mb", 1500.0))
 
         with memory_monitor(
             "build_graph",
             warning_threshold_mb=warning_threshold_mb,
             critical_threshold_mb=critical_threshold_mb,
-        ) as monitor:
+        ):
             settings = self._build_settings(
                 runtime, root_path, cfg, memory_cfg, request
             )
             candidates = self._build_collect_candidates(runtime, settings)
             actual_workers = self._build_worker_count(settings, len(candidates))
-            self._build_maybe_force_gc(
-                monitor, settings.rss_flush_threshold_mb
-            )
-            start_ts = os.times().elapsed if hasattr(os, "times") else 0.0
+            with large_allocation_scope():
+                start_ts = os.times().elapsed if hasattr(os, "times") else 0.0
 
-            graph, _resolved_backend, _staging_dir = self._build_create_backend(
-                settings, len(candidates)
-            )
-            try:
-                results, extract_errors, merged_audit = self._build_extract(
-                    runtime, settings, candidates
+                graph, _resolved_backend, _staging_dir = self._build_create_backend(
+                    settings, len(candidates)
                 )
-                scope_manager = self._build_scope_manager(
-                    results, request.external_scope_manager, settings.root_path
-                )
-                mat = self._build_materialize(graph, results, settings)
-                outcome = self._build_resolve_and_derive(
-                    graph, scope_manager, settings
-                )
-                rule_stats = self._build_rule_telemetry(
-                    settings, mat, merged_audit
-                )
-                return self._build_finalize(
-                    graph,
-                    settings,
-                    mat,
-                    outcome,
-                    rule_stats,
-                    candidate_count=len(candidates),
-                    actual_workers=actual_workers,
-                    extract_errors=extract_errors,
-                    start_ts=start_ts,
-                )
-            except BaseException:
-                graph.close()
-                raise
+                try:
+                    results, extract_errors, merged_audit = self._build_extract(
+                        runtime, settings, candidates
+                    )
+                    scope_manager = self._build_scope_manager(
+                        results, request.external_scope_manager, settings.root_path
+                    )
+                    mat = self._build_materialize(graph, results, settings)
+                    outcome = self._build_resolve_and_derive(
+                        graph, scope_manager, settings
+                    )
+                    rule_stats = self._build_rule_telemetry(
+                        settings, mat, merged_audit
+                    )
+                    return self._build_finalize(
+                        graph,
+                        settings,
+                        mat,
+                        outcome,
+                        rule_stats,
+                        candidate_count=len(candidates),
+                        actual_workers=actual_workers,
+                        extract_errors=extract_errors,
+                        start_ts=start_ts,
+                    )
+                except BaseException:
+                    graph.close()
+                    raise

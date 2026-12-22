@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Any
 from batho.core.schemas import Entity, EntityType
 from batho.modules.extraction.package_roots import relative_import_candidates
 from batho.modules.extraction.scope_manager import ScopeManager, SymbolInfo
-
 from batho.modules.graph.builder.resolution.common import (
     _BOUNDED_REL_TYPES,
     _PY_IDENTIFIER_RE,
@@ -67,7 +66,10 @@ class PythonRelativeResolutionMixin:
             if len(member_parts) > 1:
                 continue
             candidates = relative_import_candidates(
-                self._root, importer_parts, dots, mod_parts,
+                self._root,
+                importer_parts,
+                dots,
+                mod_parts,
             )
             if candidates is None:
                 # Package-context failure is shape-independent — no split
@@ -112,7 +114,9 @@ class PythonRelativeResolutionMixin:
         return None
 
     def _enclosing_class_entity(
-        self, stub: "Entity", graph: "GraphBackend",
+        self,
+        stub: "Entity",
+        graph: "GraphBackend",
     ) -> "Entity | None":
         """The class entity enclosing the stub's caller, or None.
 
@@ -152,7 +156,11 @@ class PythonRelativeResolutionMixin:
         matches = []
         for ent in self._class_name_index(graph).get(tail, ()):
             ent_rel = self._norm_rel_path(getattr(ent, "file", "") or "") or ""
-            if not dir_hint or ent_rel == dir_hint or ent_rel.startswith(dir_hint + "/"):
+            if (
+                not dir_hint
+                or ent_rel == dir_hint
+                or ent_rel.startswith(dir_hint + "/")
+            ):
                 matches.append(ent)
         # Ambiguous fallback matches stay unresolved (no id/name winner).
         return matches[0] if len(matches) == 1 else None
@@ -178,14 +186,16 @@ class PythonRelativeResolutionMixin:
         target_name = stub.metadata.get("target_name") or ""
         if not target_name.startswith("self.") or target_name.count(".") != 1:
             return None
-        member = target_name[len("self."):]
+        member = target_name[len("self.") :]
         if not _PY_IDENTIFIER_RE.fullmatch(member):
             return None
         class_ent = self._enclosing_class_entity(stub, graph)
         if class_ent is None:
             return None
         match = self._find_member_callable(
-            graph, class_ent.file, f"{class_ent.name}.{member}",
+            graph,
+            class_ent.file,
+            f"{class_ent.name}.{member}",
         )
         if match is None:
             match = self._mro_member_lookup(graph, class_ent, member)
@@ -303,7 +313,10 @@ class PythonRelativeResolutionMixin:
         tail: list[str] = []
         for k in range(len(parts) - 1, 0, -1):
             mod_ent = self._module_entity_for_dotted(
-                graph, scope_manager, mod_map, ".".join(parts[:k]),
+                graph,
+                scope_manager,
+                mod_map,
+                ".".join(parts[:k]),
             )
             if mod_ent is None:
                 continue

@@ -34,17 +34,13 @@ def find_latest_patch_run(reader: BathoBundleReader) -> str | None:
     if not runs:
         return None
     patch_runs = [
-        row
-        for row in runs
-        if str(row.get("run_uuid") or "").startswith("patch_")
+        row for row in runs if str(row.get("run_uuid") or "").startswith("patch_")
     ]
     candidates = patch_runs or runs
     latest = min(
         candidates,
         key=lambda row: (
-            -parse_timestamp_epoch(
-                row.get("completed_at") or row.get("started_at")
-            ),
+            -parse_timestamp_epoch(row.get("completed_at") or row.get("started_at")),
             str(row.get("run_uuid") or ""),
         ),
     )
@@ -78,7 +74,7 @@ def read_delta_page(
         all_changes = [c for c in all_changes if c.get("change_kind") == change_kind]
 
     total = len(all_changes)
-    changes = all_changes[offset:offset + limit]
+    changes = all_changes[offset : offset + limit]
 
     delta_stats: dict[str, Any] = {}
     run_info: dict[str, Any] | None = None
@@ -162,8 +158,16 @@ def format_delta_markdown(
         lines.append("")
 
     lines.append("## Delta Summary")
-    for key in ["nodes_added", "nodes_removed", "nodes_modified", "nodes_renamed",
-                "files_changed", "files_added", "files_deleted", "churn_pct"]:
+    for key in [
+        "nodes_added",
+        "nodes_removed",
+        "nodes_modified",
+        "nodes_renamed",
+        "files_changed",
+        "files_added",
+        "files_deleted",
+        "churn_pct",
+    ]:
         val = delta_stats.get(key)
         if val is not None:
             label = key.replace("_", " ").title()

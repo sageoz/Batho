@@ -8,7 +8,6 @@ from typing import Any
 from batho.core.config.models import McpLimitsConfig
 from batho.mcp._support import McpAppContext
 from batho.mcp.registry import RepoRegistry
-
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="mcp.tools.runtime")

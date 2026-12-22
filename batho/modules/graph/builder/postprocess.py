@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, Any
 
 from batho.core.schemas import Entity, EntityType, Relationship, RelationshipType
 from batho.modules.graph.builder.build_context import resolve_runtime_config
-
 from batho.modules.graph.builder.resolution.common import (
     DOC_LINK_MAX_BYTES,
     DOC_LINK_MAX_TARGETS,
@@ -55,7 +54,10 @@ class PostProcessMixin:
         adjacency: dict[str, list[str]] = defaultdict(list)
         for rel in graph.relationships:
             if rel.type == relationship_type:
-                if rel.source_id == rel.target_id and relationship_type == RelationshipType.IMPORTS:
+                if (
+                    rel.source_id == rel.target_id
+                    and relationship_type == RelationshipType.IMPORTS
+                ):
                     continue  # skip self-loops for imports (recursion, not a cycle)
                 adjacency[rel.source_id].append(rel.target_id)
 
@@ -111,7 +113,9 @@ class PostProcessMixin:
     ) -> tuple[list[str], dict[str, int], bool, bool]:
         cfg = resolve_runtime_config(getattr(self, "_root", None))
         graph_cfg = cfg.get("graph", {}) if isinstance(cfg, dict) else {}
-        cycle_cfg = graph_cfg.get("cycle_detection", {}) if isinstance(graph_cfg, dict) else {}
+        cycle_cfg = (
+            graph_cfg.get("cycle_detection", {}) if isinstance(graph_cfg, dict) else {}
+        )
         cycle_enabled = bool(cycle_cfg.get("enabled", True))
         cycle_fatal = bool(cycle_cfg.get("fatal", False))
 
@@ -178,7 +182,9 @@ class PostProcessMixin:
 
         cfg = resolve_runtime_config(getattr(self, "_root", None))
         graph_cfg = cfg.get("graph", {}) if isinstance(cfg, dict) else {}
-        orphan_cfg = graph_cfg.get("orphan_pruning", {}) if isinstance(graph_cfg, dict) else {}
+        orphan_cfg = (
+            graph_cfg.get("orphan_pruning", {}) if isinstance(graph_cfg, dict) else {}
+        )
         keep_entry = (
             keep_entry_points
             if keep_entry_points is not None
@@ -208,7 +214,9 @@ class PostProcessMixin:
     ) -> int:
         cfg = resolve_runtime_config(getattr(self, "_root", None))
         graph_cfg = cfg.get("graph", {}) if isinstance(cfg, dict) else {}
-        orphan_cfg = graph_cfg.get("orphan_pruning", {}) if isinstance(graph_cfg, dict) else {}
+        orphan_cfg = (
+            graph_cfg.get("orphan_pruning", {}) if isinstance(graph_cfg, dict) else {}
+        )
         if not bool(orphan_cfg.get("enabled", True)):
             return 0
 
@@ -247,7 +255,10 @@ class PostProcessMixin:
             # resolution benchmarks can find them in the artifact.
             # T13: contextual stubs are EXTERNAL_SYMBOL too — resolved stubs
             # lose their edge (retargeted) and must still be pruned as orphans.
-            if entity.type == EntityType.EXTERNAL_SYMBOL and not entity.is_contextual_stub:
+            if (
+                entity.type == EntityType.EXTERNAL_SYMBOL
+                and not entity.is_contextual_stub
+            ):
                 continue
             if keep_exports_flag and self._is_exported_entity(entity):
                 continue
@@ -393,7 +404,10 @@ class PostProcessMixin:
 
                     if relation_type == "bases":
                         target_ent = graph.get_entity(target_id)
-                        if target_ent is not None and target_ent.type == EntityType.INTERFACE:
+                        if (
+                            target_ent is not None
+                            and target_ent.type == EntityType.INTERFACE
+                        ):
                             resolved_type = RelationshipType.IMPLEMENTS
                         else:
                             resolved_type = RelationshipType.INHERITS
@@ -460,7 +474,9 @@ class PostProcessMixin:
             if ent.type == EntityType.MODULE:
                 parts = [
                     p
-                    for p in str((ent.metadata or {}).get("module_path") or "").split(".")
+                    for p in str((ent.metadata or {}).get("module_path") or "").split(
+                        "."
+                    )
                     if p
                 ]
                 if parts:

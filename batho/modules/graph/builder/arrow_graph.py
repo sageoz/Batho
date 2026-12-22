@@ -48,17 +48,15 @@ from batho.core.schemas import (
     Relationship,
     RelationshipType,
 )
-from batho.utils.logging import get_logger
-
 from batho.modules.graph.builder.arrow_compact import ArrowCompactMixin
 from batho.modules.graph.builder.arrow_query import ArrowQueryMixin
 from batho.modules.graph.builder.arrow_schema import (
-    ENTITY_ARROW_SCHEMA,
-    REL_ARROW_SCHEMA,
     _ENTITY_CORE,
     _ENTITY_EXTRAS_EXCLUDE,
     _REL_CORE,
     _REL_EXTRAS_EXCLUDE,
+    ENTITY_ARROW_SCHEMA,
+    REL_ARROW_SCHEMA,
     _entity_affects_structure,
     _entity_arrays,
     _entity_batch,
@@ -83,6 +81,7 @@ from batho.modules.graph.builder.arrow_staging import (
     _unlink_staging_artifacts,
 )
 from batho.modules.graph.builder.arrow_views import ArrowEntityView, ArrowRelView
+from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="arrow_graph")
 
@@ -343,7 +342,9 @@ class ArrowGraph(ArrowCompactMixin, ArrowQueryMixin):
         self._entity_dicts[entity_id] = entity
         self._by_file.setdefault(entity.file, set()).add(entity_id)
         self._by_type.setdefault(entity.type, set()).add(entity_id)
-        if (old is not None and _entity_affects_structure(old)) or _entity_affects_structure(entity):
+        if (
+            old is not None and _entity_affects_structure(old)
+        ) or _entity_affects_structure(entity):
             self._entity_structure_version += 1
 
     def update_entity(self, entity_id: str, entity: Entity) -> None:
@@ -455,9 +456,7 @@ class ArrowGraph(ArrowCompactMixin, ArrowQueryMixin):
                         elif raw_bytes_val:
                             updates["raw_bytes"] = raw_bytes_val
                     if updates:
-                        self._put_entity(
-                            entity_id, entity.model_copy(update=updates)
-                        )
+                        self._put_entity(entity_id, entity.model_copy(update=updates))
 
     def close(self) -> None:
         """Release mmap handles and remove the staging directory (idempotent)."""
@@ -472,9 +471,7 @@ class ArrowGraph(ArrowCompactMixin, ArrowQueryMixin):
                 try:
                     mmap_file.close()
                 except Exception as exc:
-                    LOGGER.debug(
-                        "arrow_graph_mmap_close_failed", error=str(exc)
-                    )
+                    LOGGER.debug("arrow_graph_mmap_close_failed", error=str(exc))
         self._entity_mmap = None
         self._rel_mmap = None
         self._entity_columns = {}

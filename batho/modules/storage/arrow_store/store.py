@@ -35,6 +35,8 @@ from batho.utils.logging import get_logger
 
 from ..durability import write_text_atomic
 from .compaction import (
+    _read_stream_zst,
+    _write_stream_zst,
     compact_dangling,
     compact_entities,
     compact_entity_dict,
@@ -45,8 +47,6 @@ from .compaction import (
     rows_to_entities_table,
     rows_to_relationships_table,
     write_empty_dangling,
-    _read_stream_zst,
-    _write_stream_zst,
 )
 from .schemas import SCHEMA_VERSION
 
@@ -237,8 +237,17 @@ class BsgScratchStore:
             is_exported = tbl.column("is_exported").to_pylist()
             return [
                 (ek, ri, en, et, fq, fp, ln, sg, bool(ie))
-                for ek, ri, en, et, fq, fp, ln, sg, ie
-                in zip(entity_key, run_id, entity_name, entity_type, fqn, file_path, line_number, signature, is_exported)
+                for ek, ri, en, et, fq, fp, ln, sg, ie in zip(
+                    entity_key,
+                    run_id,
+                    entity_name,
+                    entity_type,
+                    fqn,
+                    file_path,
+                    line_number,
+                    signature,
+                    is_exported,
+                )
             ]
         except Exception as exc:
             LOGGER.warning(
@@ -300,9 +309,15 @@ class BsgScratchStore:
             rel_stream_path = self._stream_dir / "relationships_stream.ipc.zst"
             dan_stream_path = self._stream_dir / "dangling_stream.ipc.zst"
 
-            all_entity_rows = self._load_stream_rows_entities(ent_stream_path) + self._entity_rows
-            all_rel_rows = self._load_stream_rows_generic(rel_stream_path) + self._rel_rows
-            all_dangling_rows = self._load_stream_rows_dangling(dan_stream_path) + self._dangling_rows
+            all_entity_rows = (
+                self._load_stream_rows_entities(ent_stream_path) + self._entity_rows
+            )
+            all_rel_rows = (
+                self._load_stream_rows_generic(rel_stream_path) + self._rel_rows
+            )
+            all_dangling_rows = (
+                self._load_stream_rows_dangling(dan_stream_path) + self._dangling_rows
+            )
 
             # Deduplicate entities by (entity_key, run_id)
             seen_ent: set[tuple] = set()
@@ -431,7 +446,11 @@ class BsgScratchStore:
         def lookup_candidates(ref_text: str) -> list[str]:
             normalized = ref_text.strip().strip(",;")
             normalized = re.sub(r"\s+as\s+\w+$", "", normalized).strip()
-            if len(normalized) >= 2 and normalized[0] == normalized[-1] and normalized[0] in {'"', "'", "`"}:
+            if (
+                len(normalized) >= 2
+                and normalized[0] == normalized[-1]
+                and normalized[0] in {'"', "'", "`"}
+            ):
                 normalized = normalized[1:-1].strip()
             normalized = normalized.replace("::", ".").strip()
             if not normalized:
@@ -458,7 +477,9 @@ class BsgScratchStore:
                 depth += 1
             return depth
 
-        def choose_best(candidate_ids: list[str], source_file: str | None) -> str | None:
+        def choose_best(
+            candidate_ids: list[str], source_file: str | None
+        ) -> str | None:
             if not candidate_ids:
                 return None
             if len(candidate_ids) == 1:
@@ -489,7 +510,9 @@ class BsgScratchStore:
 
         rels_to_insert: list[tuple] = []
 
-        for src_key, ref_name, rel_type in zip(src_keys_list, tgt_names_list, rel_types_list):
+        for src_key, ref_name, rel_type in zip(
+            src_keys_list, tgt_names_list, rel_types_list
+        ):
             if not ref_name or not rel_type:
                 continue
             src_file = src_key_to_file.get(src_key)
@@ -505,7 +528,9 @@ class BsgScratchStore:
             if target_id:
                 tgt_key = id_to_key.get(target_id)
                 if tgt_key is not None:
-                    rels_to_insert.append((src_key, tgt_key, rel_type, self.run_internal_id, "{}"))
+                    rels_to_insert.append(
+                        (src_key, tgt_key, rel_type, self.run_internal_id, "{}")
+                    )
 
         if rels_to_insert:
             # Deduplicate against existing relationships
@@ -517,12 +542,14 @@ class BsgScratchStore:
                         ["source_key", "target_key", "relation_type", "run_id"],
                     )
                     for i in range(len(existing_tbl)):
-                        existing_rel_keys.add((
-                            existing_tbl.column("source_key")[i].as_py(),
-                            existing_tbl.column("target_key")[i].as_py(),
-                            existing_tbl.column("relation_type")[i].as_py(),
-                            existing_tbl.column("run_id")[i].as_py(),
-                        ))
+                        existing_rel_keys.add(
+                            (
+                                existing_tbl.column("source_key")[i].as_py(),
+                                existing_tbl.column("target_key")[i].as_py(),
+                                existing_tbl.column("relation_type")[i].as_py(),
+                                existing_tbl.column("run_id")[i].as_py(),
+                            )
+                        )
                 except Exception as exc:
                     LOGGER.warning(
                         "existing_relationships_read_failed",
@@ -532,7 +559,8 @@ class BsgScratchStore:
                     )
 
             new_rels = [
-                r for r in rels_to_insert
+                r
+                for r in rels_to_insert
                 if (r[0], r[1], r[2], r[3]) not in existing_rel_keys
             ]
             if new_rels:
@@ -701,16 +729,22 @@ class BsgScratchStore:
                 rel_types = rel_tbl.column("relation_type").to_pylist()
                 meta_jsons = rel_tbl.column("metadata_json").to_pylist()
 
-                for src_k, tgt_k, r_type, meta in zip(src_keys, tgt_keys, rel_types, meta_jsons):
+                for src_k, tgt_k, r_type, meta in zip(
+                    src_keys, tgt_keys, rel_types, meta_jsons
+                ):
                     if kept_entity_keys and (src_k not in kept_entity_keys):
                         continue
-                    current_store._rel_rows.append((src_k, tgt_k, r_type, new_run_internal_id, meta or "{}"))
+                    current_store._rel_rows.append(
+                        (src_k, tgt_k, r_type, new_run_internal_id, meta or "{}")
+                    )
                 current_store.rel_count = len(current_store._rel_rows)
             except Exception as exc:
                 LOGGER.warning("bsg_load_base_relationships_failed", error=str(exc))
 
         # entity_dict: write to disk now so it's available for key lookups
-        compact_entity_dict(list(current_store._entity_val.items()), current_store.entity_dict_path)
+        compact_entity_dict(
+            list(current_store._entity_val.items()), current_store.entity_dict_path
+        )
 
         current_store._write_meta()
         delta_store._write_meta()

@@ -13,6 +13,7 @@ from pathlib import Path
 def register_fix_parser(subparsers: argparse._SubParsersAction) -> None:
     """Register the `fix` subcommand."""
     from batho.modules.integrity.cli import register_fix_parser as reg
+
     parser = reg(subparsers)
     parser.set_defaults(func=cmd_fix)
 
@@ -27,6 +28,7 @@ def cmd_fix(args: argparse.Namespace) -> int:
 
     # Check bundle exists
     from batho.modules.storage.arrow_bundle import resolve_bundle_dir
+
     bundle_dir = resolve_bundle_dir(root)
     if not (bundle_dir / "meta.json").exists():
         print(f"error: No artifact bundle found in {root}", file=sys.stderr)

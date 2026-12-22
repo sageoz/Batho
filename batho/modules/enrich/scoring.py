@@ -76,10 +76,7 @@ def build_score_report(
     """
     from batho.orchestrator.shared import load_graph_from_artifact
 
-    run_rows = [
-        r for r in (db.list_runs() or [])
-        if r.get("status") == "completed"
-    ]
+    run_rows = [r for r in (db.list_runs() or []) if r.get("status") == "completed"]
     if not run_rows and not extra_telemetry:
         return None
 
@@ -100,9 +97,7 @@ def build_score_report(
     if (
         extra_telemetry
         and extra_telemetry["stats"].get("run_kind") != "patch"
-        and all(
-            t["run_uuid"] != extra_telemetry["run_uuid"] for t in telemetry
-        )
+        and all(t["run_uuid"] != extra_telemetry["run_uuid"] for t in telemetry)
     ):
         telemetry.append(extra_telemetry)
 
@@ -115,6 +110,28 @@ def build_score_report(
     # regressed rules are invisible (dead "regenerate"/"disable" verdicts).
     # `rules_loaded_names` (rule-stats.v1+) gives the loaded set; for legacy
     # payloads without it, previously-tracked rules are assumed still loaded.
+    #
+    # Identity canonicalization: legacy plugins_apply payloads wrote DISPLAY
+    # NAMES into rules_loaded_names while every other field is rule_id-keyed,
+    # which doubled every rule with name != rule_id into a hitting id-entry
+    # plus a zero-hit name-phantom (phantom regenerate verdicts for authored
+    # rules, phantom inactives for built-ins). per_rule rows carry BOTH keys
+    # (`rule` = display name, `rule_id` = stable id), so a name→id map built
+    # across the window heals historical telemetry instead of waiting N runs
+    # for clean payloads. Rules that never hit anywhere in the window have no
+    # per_rule row and stay unmapped — benign: both entries score the same
+    # zero-hit verdict, and the duplication ages out of the window.
+    name_to_id: dict[str, str] = {}
+    for t in telemetry:
+        for pr in t["stats"].get("per_rule") or []:
+            rid = str(pr.get("rule_id") or "")
+            rname = str(pr.get("rule") or "")
+            if rid and rname and rid != rname:
+                name_to_id[rname] = rid
+
+    def _canon(key: Any) -> str:
+        return name_to_id.get(str(key), str(key))
+
     rules: dict[str, dict] = {}
     plugin_files: dict[str, str] = {}
     for t in telemetry:
@@ -122,34 +139,45 @@ def build_score_report(
         plugin_files.update(stats.get("plugin_files") or {})
         hits = stats.get("rule_hits") or {}
         perf = stats.get("rule_perf") or {}
-        per_rule_meta = {
-            pr.get("rule"): pr for pr in (stats.get("per_rule") or [])
+        per_rule_meta_by_id = {
+            str(pr.get("rule_id") or ""): pr
+            for pr in (stats.get("per_rule") or [])
+            if pr.get("rule_id")
+        }
+        # Legacy rows may carry only the display name (`rule`, no rule_id) —
+        # keep the name-keyed map as a fallback so attribution never regresses
+        # for pre-rule-stats.v1 telemetry shapes.
+        per_rule_meta_by_name = {
+            str(pr.get("rule") or ""): pr for pr in (stats.get("per_rule") or [])
         }
         loaded_names = stats.get("rules_loaded_names")
         if isinstance(loaded_names, list) and loaded_names:
-            seen_this_run = {str(n) for n in loaded_names} | set(hits)
+            seen_this_run = {_canon(n) for n in loaded_names} | {_canon(k) for k in hits}
         else:
-            seen_this_run = set(hits) | set(rules)
+            seen_this_run = {_canon(k) for k in hits} | set(rules)
         for name in sorted(seen_this_run):
             pr_perf = perf.get(name) or {}
-            rec = rules.setdefault(name, {
-                "rule": name,
-                # rule_perf carries plugin attribution for every evaluated
-                # rule — including zero-hit rules, which never appear in
-                # per_rule (hit-only rows). Fall back to it so dead rules
-                # still roll up under their plugin instead of "(unknown)".
-                "plugin": (per_rule_meta.get(name) or {}).get("plugin", "")
-                or pr_perf.get("plugin", "")
-                or "",
-                "hits_per_run": [],
-                "avg_ns_per_run": [],
-                "runs_seen": 0,
-            })
+            rec = rules.setdefault(
+                name,
+                {
+                    "rule": name,
+                    # rule_perf carries plugin attribution for every evaluated
+                    # rule — including zero-hit rules, which never appear in
+                    # per_rule (hit-only rows). Fall back to it so dead rules
+                    # still roll up under their plugin instead of "(unknown)".
+                    "plugin": (per_rule_meta_by_id.get(name) or per_rule_meta_by_name.get(name) or {}).get("plugin", "")
+                    or pr_perf.get("plugin", "")
+                    or "",
+                    "hits_per_run": [],
+                    "avg_ns_per_run": [],
+                    "runs_seen": 0,
+                },
+            )
             rec["hits_per_run"].append(int(hits.get(name, 0)))
             rec["runs_seen"] += 1
             if pr_perf.get("avg_ns"):
                 rec["avg_ns_per_run"].append(int(pr_perf["avg_ns"]))
-            meta = per_rule_meta.get(name)
+            meta = per_rule_meta_by_id.get(name) or per_rule_meta_by_name.get(name)
             if meta and meta.get("plugin"):
                 rec["plugin"] = meta["plugin"]
             elif not rec["plugin"] and pr_perf.get("plugin"):
@@ -191,9 +219,12 @@ def build_score_report(
     if not latest_entities:
         try:
             if run_rows:
-                ov = (db.get_run_artifacts(
-                    db.get_run_internal_id(run_rows[-1].get("run_uuid"))
-                ) or {}).get("context_overview") or {}
+                ov = (
+                    db.get_run_artifacts(
+                        db.get_run_internal_id(run_rows[-1].get("run_uuid"))
+                    )
+                    or {}
+                ).get("context_overview") or {}
                 latest_entities = int(ov.get("total_entities") or 0)
         except Exception as exc:
             LOGGER.warning(
@@ -211,7 +242,8 @@ def build_score_report(
         trend = _trend(hits_series)
         avg_ns = (
             int(sum(rec["avg_ns_per_run"]) / len(rec["avg_ns_per_run"]))
-            if rec["avg_ns_per_run"] else 0
+            if rec["avg_ns_per_run"]
+            else 0
         )
         plugin = rec["plugin"]
         plugin_path = plugin_files.get(plugin)
@@ -220,8 +252,7 @@ def build_score_report(
         total_tagged = total_by_rule.get(name, 0)
         delta_utility = round(unique / total_tagged, 3) if total_tagged else None
         coverage_pct = (
-            round(100 * total_tagged / latest_entities, 2)
-            if latest_entities else None
+            round(100 * total_tagged / latest_entities, 2) if latest_entities else None
         )
 
         reasons = []
@@ -288,31 +319,42 @@ def build_score_report(
         if file_exists is False and verdict != "stale":
             reasons.append(f"note: plugin file missing: {plugin_path}")
 
-        rule_rows.append({
-            "rule": name,
-            "plugin": plugin,
-            "plugin_file": plugin_path,
-            "total_hits": total_hits,
-            "latest_hits": latest_hits,
-            "trend": trend,
-            "avg_ns": avg_ns,
-            "coverage_pct": coverage_pct,
-            "delta_utility": delta_utility,
-            "verdict": verdict,
-            "reasons": reasons,
-        })
+        rule_rows.append(
+            {
+                "rule": name,
+                "plugin": plugin,
+                "plugin_file": plugin_path,
+                "total_hits": total_hits,
+                "latest_hits": latest_hits,
+                "trend": trend,
+                "avg_ns": avg_ns,
+                "coverage_pct": coverage_pct,
+                "delta_utility": delta_utility,
+                "verdict": verdict,
+                "reasons": reasons,
+            }
+        )
 
     # --- per-plugin rollup ---
     plugins: dict[str, dict] = {}
     for rr in rule_rows:
-        p = plugins.setdefault(rr["plugin"] or "(unknown)", {
-            "plugin": rr["plugin"] or "(unknown)",
-            "plugin_file": rr["plugin_file"],
-            "rules": 0,
-            "verdicts": {"promote": 0, "shadow": 0, "regenerate": 0,
-                         "disable": 0, "stale": 0, "inactive": 0},
-            "total_hits": 0,
-        })
+        p = plugins.setdefault(
+            rr["plugin"] or "(unknown)",
+            {
+                "plugin": rr["plugin"] or "(unknown)",
+                "plugin_file": rr["plugin_file"],
+                "rules": 0,
+                "verdicts": {
+                    "promote": 0,
+                    "shadow": 0,
+                    "regenerate": 0,
+                    "disable": 0,
+                    "stale": 0,
+                    "inactive": 0,
+                },
+                "total_hits": 0,
+            },
+        )
         p["rules"] += 1
         p["total_hits"] += rr["total_hits"]
         p["verdicts"][rr["verdict"]] += 1
@@ -414,17 +456,13 @@ def _component_pressures(
     active.append("stub")
     # hidden — protected anti-gaming axis (quarantined-but-internal stubs).
     rq = profile.get("resolution_quality") or {}
-    components["hidden"] = round(
-        _ratio(rq.get("quarantined_internal_stubs") or 0), 6
-    )
+    components["hidden"] = round(_ratio(rq.get("quarantined_internal_stubs") or 0), 6)
     active.append("hidden")
     # noise / miscat — plugin-actionable targets.
     noise = profile.get("noise") or {}
     components["noise"] = round(_ratio(noise.get("unquarantined_noise") or 0), 6)
     active.append("noise")
-    components["miscat"] = round(
-        _ratio(totals.get("miscategorized_source") or 0), 6
-    )
+    components["miscat"] = round(_ratio(totals.get("miscategorized_source") or 0), 6)
     active.append("miscat")
     # taxonomy — continuous coverage pressure.
     coverage = profile.get("coverage") or {}
@@ -452,8 +490,7 @@ def _component_pressures(
         all_rules = score.get("rules") or []
         denominators["rules_scored"] = len(all_rules)
         agent_rules = [
-            r for r in all_rules
-            if str(r.get("plugin") or "").startswith("custom_dir:")
+            r for r in all_rules if str(r.get("plugin") or "").startswith("custom_dir:")
         ]
         denominators["rules_scored_agent_scope"] = len(agent_rules)
         if agent_rules:
@@ -547,13 +584,9 @@ def build_val_bpb(
     if violations:
         val_bpb = 100.0
     else:
-        val_bpb = round(
-            100.0 * sum(weights[k] * components[k] for k in active), 2
-        )
+        val_bpb = round(100.0 * sum(weights[k] * components[k] for k in active), 2)
 
-    gaps_firing = sorted(
-        str(g.get("gap")) for g in (profile.get("gaps") or [])
-    )
+    gaps_firing = sorted(str(g.get("gap")) for g in (profile.get("gaps") or []))
     return {
         "schema": REFINE_EVAL_SCHEMA,
         "evaluator_version": _evaluator_version(),
@@ -590,9 +623,10 @@ def evaluate_acceptance(
     be recomputed, never published (EC-4).
     """
     cfg = _refinement_cfg_dict(refinement_cfg)
-    if before.get("schema") != REFINE_EVAL_SCHEMA or after.get(
-        "schema"
-    ) != REFINE_EVAL_SCHEMA:
+    if (
+        before.get("schema") != REFINE_EVAL_SCHEMA
+        or after.get("schema") != REFINE_EVAL_SCHEMA
+    ):
         return False, "stale_comparison"
     if cfg.get("strict_comparability") and sorted(
         before.get("components_active") or []
@@ -645,9 +679,7 @@ def attempts_summary(entries: list[dict[str, Any]]) -> dict[str, Any]:
     ]
     best = None
     if accepted:
-        best_entry = min(
-            accepted, key=lambda e: e["payload"]["eval"]["val_bpb"]
-        )
+        best_entry = min(accepted, key=lambda e: e["payload"]["eval"]["val_bpb"])
         best = {
             "val_bpb": best_entry["payload"]["eval"]["val_bpb"],
             "attempt_id": best_entry["payload"].get("attempt_id", ""),
@@ -693,9 +725,11 @@ def render_score_section(
         "| metric | value |",
         "|---|---|",
         f"| `val_bpb` | {eval_record['val_bpb']:.2f} |",
-        f"| best (accepted) | {best['val_bpb']:.2f} @ attempt `{best['attempt_id']}`"
-        if best
-        else "| best (accepted) | — |",
+        (
+            f"| best (accepted) | {best['val_bpb']:.2f} @ attempt `{best['attempt_id']}`"
+            if best
+            else "| best (accepted) | — |"
+        ),
         f"| Δ vs best | {delta or '—'} |",
         f"| attempts recorded | {summary['recorded']} |",
         f"| integrity | {integrity_str} |",

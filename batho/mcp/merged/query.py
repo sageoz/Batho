@@ -139,8 +139,6 @@ def _row_sort_key(row: dict[str, Any], file_paths: dict[int, str]) -> tuple[Any,
     )
 
 
-
-
 def _register_batho_query(app: FastMCP, ctx: Any) -> None:
     registry = getattr(ctx, "registry", None)
     default_root = getattr(ctx, "default_root", None)
@@ -187,7 +185,7 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
         filters, deterministic edges, field/metadata projection, and pagination.
         DO NOT USE for single-entity dossiers (use ``batho_entity``), file
         dossiers (use ``batho_file``), or raw table access (use
-        ``read_artifact_table``). Returns dual-output markdown content plus
+        ``batho_table``). Returns dual-output markdown content plus
         structured graph nodes/edges and meta (pagination, applied_filters,
         artifact_generation).
 
@@ -214,7 +212,11 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
             response_format: 'concise' (default) or 'detailed' markdown content.
             max_tokens: Token budget for markdown content. Default 25000.
         """
-        if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= MAX_QUERY_LIMIT):
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or not (1 <= limit <= MAX_QUERY_LIMIT)
+        ):
             return err(
                 f"limit must be an integer between 1 and {MAX_QUERY_LIMIT} (got {limit}).",
                 error_type=CLIENT_ERROR,
@@ -228,7 +230,11 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
                 retryable=False,
                 hint="Use offset=0 for the first page and advance by returned node count.",
             )
-        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
+        if (
+            isinstance(max_tokens, bool)
+            or not isinstance(max_tokens, int)
+            or max_tokens < 1
+        ):
             return err(
                 f"max_tokens must be a positive integer (got {max_tokens}).",
                 error_type=CLIENT_ERROR,
@@ -327,7 +333,7 @@ def _register_batho_query(app: FastMCP, ctx: Any) -> None:
                 str(exc),
                 error_type=CLIENT_ERROR,
                 retryable=False,
-                hint="Call list_repos to see available repos.",
+                hint="Call batho_repos(action='list') to see available repos.",
             )
 
         entry = registry.get(repo_name) if registry else None

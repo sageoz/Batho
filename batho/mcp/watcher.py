@@ -14,23 +14,23 @@ lost events are recovered by the next patch rather than a poisoned state.
 from __future__ import annotations
 
 import datetime
-from dataclasses import dataclass, field
 import os
-from pathlib import Path
 import sys
 import threading
 import time
-from typing import Any, TYPE_CHECKING
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from batho.mcp import git_sentinel
-from batho.mcp.registry import RepoRegistry, RepoEntry
-from batho.utils.ignore import load_ignore_spec, should_ignore_path
+from batho.mcp.registry import RepoEntry, RepoRegistry
 from batho.utils.hash import compute_file_hash
+from batho.utils.ignore import load_ignore_spec, should_ignore_path
 
 if TYPE_CHECKING:
-    from watchdog.events import FileSystemEventHandler, FileSystemEvent
+    from watchdog.events import FileSystemEvent, FileSystemEventHandler
     from watchdog.observers import Observer
 
 LOGGER = structlog.get_logger(__name__)
@@ -46,7 +46,7 @@ def _require_watchdog():
     optional watchdog dependency is absent.
     """
     try:
-        from watchdog.events import FileSystemEventHandler, FileSystemEvent
+        from watchdog.events import FileSystemEvent, FileSystemEventHandler
         from watchdog.observers import Observer
     except ImportError as exc:
         raise ImportError(
@@ -102,10 +102,7 @@ def _watch_cfg(repo_path: Path) -> dict[str, Any]:
 
 def _is_hidden_path(rel_path: str) -> bool:
     """Cheap dot-component check — mirrors should_ignore_path(include_hidden=True)."""
-    return any(
-        p.startswith(".") and p not in (".", "..")
-        for p in Path(rel_path).parts
-    )
+    return any(p.startswith(".") and p not in (".", "..") for p in Path(rel_path).parts)
 
 
 def _schedule_worktree_watches(
@@ -134,8 +131,7 @@ def _schedule_worktree_watches(
                 children = [
                     Path(de.path)
                     for de in it
-                    if de.is_dir(follow_symlinks=False)
-                    and not de.name.startswith(".")
+                    if de.is_dir(follow_symlinks=False) and not de.name.startswith(".")
                 ]
         except OSError:
             continue
@@ -147,9 +143,7 @@ def _schedule_worktree_watches(
             if hasattr(ignore_spec, "match_file"):
                 if ignore_spec.match_file(rel_child + "/"):
                     continue
-            elif should_ignore_path(
-                child, repo_path, ignore_spec, include_hidden=True
-            ):
+            elif should_ignore_path(child, repo_path, ignore_spec, include_hidden=True):
                 continue
             stack.append(child)
 
@@ -219,7 +213,11 @@ def _make_event_handler_class(base_handler_cls: Any, event_cls: Any) -> Any:
 
                 self.engine._on_change(self.repo_name, rel_path, event_path)
 
-                if hasattr(event, "dest_path") and event.dest_path and event.dest_path != event.src_path:
+                if (
+                    hasattr(event, "dest_path")
+                    and event.dest_path
+                    and event.dest_path != event.src_path
+                ):
                     dest_path = Path(event.dest_path)
                     try:
                         dest_rel = dest_path.relative_to(self.root_path).as_posix()
@@ -269,7 +267,9 @@ class BathoWatcherEngine:
         # _on_change for every other watched repo.
         repo_path = Path(entry.path).resolve()
         if not repo_path.exists() or not repo_path.is_dir():
-            LOGGER.warning("watcher_path_not_found", repo=entry.name, path=str(repo_path))
+            LOGGER.warning(
+                "watcher_path_not_found", repo=entry.name, path=str(repo_path)
+            )
             return
 
         watch_cfg = _watch_cfg(repo_path)
@@ -326,7 +326,9 @@ class BathoWatcherEngine:
             ignore_spec=ignore_spec,
         )
 
-        handler_cls = _make_event_handler_class(FileSystemEventHandler, _FileSystemEvent)
+        handler_cls = _make_event_handler_class(
+            FileSystemEventHandler, _FileSystemEvent
+        )
         handler = handler_cls(self, entry.name, repo_path)
         observer = Observer()
         _schedule_worktree_watches(observer, handler, repo_path, ignore_spec)
@@ -356,7 +358,9 @@ class BathoWatcherEngine:
                 if key in scheduled or not resolved_base.is_dir():
                     continue
                 scheduled.add(key)
-                git_observer.schedule(sent_handler, str(resolved_base), recursive=recursive)
+                git_observer.schedule(
+                    sent_handler, str(resolved_base), recursive=recursive
+                )
             git_observer.daemon = True
             watch_entry.git_observer = git_observer
 
@@ -377,7 +381,12 @@ class BathoWatcherEngine:
                 return
             old = self._watches.pop(entry.name, None)
             if old is not None:
-                for attr in ("debounce_timer", "staleness_timer", "settle_timer", "hold_timer"):
+                for attr in (
+                    "debounce_timer",
+                    "staleness_timer",
+                    "settle_timer",
+                    "hold_timer",
+                ):
                     timer = getattr(old, attr)
                     if timer is not None:
                         timer.cancel()
@@ -390,7 +399,9 @@ class BathoWatcherEngine:
                         obs.stop()
                         obs.join(timeout=2.0)
                     except Exception as exc:
-                        LOGGER.warning("watcher_stop_error", repo=entry.name, error=str(exc))
+                        LOGGER.warning(
+                            "watcher_stop_error", repo=entry.name, error=str(exc)
+                        )
 
         try:
             observer.start()
@@ -452,7 +463,12 @@ class BathoWatcherEngine:
                 return
             self._repo_locks.pop(repo_name, None)
 
-            for attr in ("debounce_timer", "staleness_timer", "settle_timer", "hold_timer"):
+            for attr in (
+                "debounce_timer",
+                "staleness_timer",
+                "settle_timer",
+                "hold_timer",
+            ):
                 timer = getattr(watch, attr)
                 if timer is not None:
                     timer.cancel()
@@ -486,7 +502,9 @@ class BathoWatcherEngine:
         for repo_name in repo_names:
             self.unwatch(repo_name)
 
-    def _arm_timer(self, watch: WatchEntry, attr: str, delay_ms: int, reason: str) -> None:
+    def _arm_timer(
+        self, watch: WatchEntry, attr: str, delay_ms: int, reason: str
+    ) -> None:
         """(Re)arm a named daemon timer to fire _run_patch. Caller holds self._lock."""
         old = getattr(watch, attr)
         if old is not None:
@@ -536,7 +554,9 @@ class BathoWatcherEngine:
                 return
 
             # Check if file should be ignored (default ignore spec already excludes .batho/)
-            if should_ignore_path(full_path, watch.path, watch.ignore_spec, include_hidden=True):
+            if should_ignore_path(
+                full_path, watch.path, watch.ignore_spec, include_hidden=True
+            ):
                 return
 
             # Check file size limit if configured
@@ -544,7 +564,12 @@ class BathoWatcherEngine:
                 try:
                     file_size_kb = full_path.stat().st_size / 1024.0
                     if file_size_kb > watch.max_file_size_kb:
-                        LOGGER.debug("watcher_file_exceeds_max_size", repo=repo_name, file=rel_path, size_kb=file_size_kb)
+                        LOGGER.debug(
+                            "watcher_file_exceeds_max_size",
+                            repo=repo_name,
+                            file=rel_path,
+                            size_kb=file_size_kb,
+                        )
                         return
                 except OSError as exc:
                     LOGGER.debug(
@@ -563,7 +588,9 @@ class BathoWatcherEngine:
             if watch.first_pending_ts is None:
                 watch.first_pending_ts = time.monotonic()
                 if watch.mode != "off":
-                    self._arm_timer(watch, "staleness_timer", watch.max_staleness_ms, "staleness")
+                    self._arm_timer(
+                        watch, "staleness_timer", watch.max_staleness_ms, "staleness"
+                    )
             if watch.sync_state != "pending":
                 watch.sync_state = "pending"
                 persist_pending = True
@@ -574,12 +601,16 @@ class BathoWatcherEngine:
                 if len(watch.pending_files) >= watch.flush_threshold:
                     self._arm_timer(watch, "debounce_timer", 0, "threshold")
                 else:
-                    self._arm_timer(watch, "debounce_timer", watch.debounce_ms, "debounce")
+                    self._arm_timer(
+                        watch, "debounce_timer", watch.debounce_ms, "debounce"
+                    )
         if persist_pending:
             # File I/O stays OUTSIDE the engine-wide lock (ARCH-MCP-031).
             self.registry.update_sync_state(repo_name, "pending")
 
-    def _on_git_event(self, repo_name: str, full_path: Path, is_dir: bool, event_type: str) -> None:
+    def _on_git_event(
+        self, repo_name: str, full_path: Path, is_dir: bool, event_type: str
+    ) -> None:
         """Callback from the git sentinel observer — boundary events flush the queue."""
         # Compute the VCS-op predicate BEFORE the engine-wide lock: it performs
         # filesystem stat() calls on .git that can stall on a slow/broken FS
@@ -611,7 +642,9 @@ class BathoWatcherEngine:
             if kind == "boundary":
                 watch.boundary_pending = True
                 if watch.mode != "off":
-                    self._arm_timer(watch, "settle_timer", watch.git_settle_ms, "boundary")
+                    self._arm_timer(
+                        watch, "settle_timer", watch.git_settle_ms, "boundary"
+                    )
             elif (
                 kind == "lock"
                 and event_type == "deleted"
@@ -665,17 +698,15 @@ class BathoWatcherEngine:
             # mid-flight (rebase writes the index dozens of times). Age-capped
             # so a stale index.lock after a crash can't starve the queue; lock
             # files are never deleted or touched.
-            if (
-                watch.mode == "git"
-                and watch.git_dir is not None
-                and vcs_hold
-            ):
+            if watch.mode == "git" and watch.git_dir is not None and vcs_hold:
                 now = time.monotonic()
                 if watch.hold_started_ts is None:
                     watch.hold_started_ts = now
                     LOGGER.info("watcher_vcs_hold_start", repo=repo_name)
                 if (now - watch.hold_started_ts) * 1000.0 < watch.vcs_op_hold_ms:
-                    self._arm_timer(watch, "hold_timer", max(watch.git_settle_ms, 500), reason)
+                    self._arm_timer(
+                        watch, "hold_timer", max(watch.git_settle_ms, 500), reason
+                    )
                     return
                 LOGGER.warning(
                     "watcher_vcs_hold_expired",
@@ -694,7 +725,12 @@ class BathoWatcherEngine:
             had_dirty = watch.dirty
             watch.boundary_pending = False
             watch.dirty = False
-            for attr in ("staleness_timer", "debounce_timer", "settle_timer", "hold_timer"):
+            for attr in (
+                "staleness_timer",
+                "debounce_timer",
+                "settle_timer",
+                "hold_timer",
+            ):
                 timer = getattr(watch, attr)
                 if timer is not None:
                     timer.cancel()
@@ -703,9 +739,8 @@ class BathoWatcherEngine:
             # A stale timer (e.g. a hold timer that outlived its flush) firing
             # with nothing queued must not trigger an O(repo) no-op scan.
             # manual/catchup always run — they carry their own reason to scan.
-            if (
-                reason not in ("manual", "catchup")
-                and not (watch.inflight_files or had_boundary or had_dirty)
+            if reason not in ("manual", "catchup") and not (
+                watch.inflight_files or had_boundary or had_dirty
             ):
                 # Only a pending run may be downgraded — a concurrent patch
                 # or a previously recorded failure owns the state; a stale
@@ -747,7 +782,8 @@ class BathoWatcherEngine:
                 # must NOT take the success path and silently drop the queue.
                 if not getattr(res, "success", False):
                     raise RuntimeError(
-                        "; ".join(getattr(res, "warnings", None) or []) or "patch failed"
+                        "; ".join(getattr(res, "warnings", None) or [])
+                        or "patch failed"
                     )
 
         except Exception as exc:
@@ -778,9 +814,13 @@ class BathoWatcherEngine:
                     if watch.mode != "off" and (
                         watch.pending_files or watch.boundary_pending or watch.dirty
                     ):
-                        elapsed_ms = (time.monotonic() - watch.first_pending_ts) * 1000.0
+                        elapsed_ms = (
+                            time.monotonic() - watch.first_pending_ts
+                        ) * 1000.0
                         remaining_ms = max(0.0, watch.max_staleness_ms - elapsed_ms)
-                        self._arm_timer(watch, "staleness_timer", int(remaining_ms), "staleness")
+                        self._arm_timer(
+                            watch, "staleness_timer", int(remaining_ms), "staleness"
+                        )
             if persist_error:
                 self.registry.update_sync_state(repo_name, "error")
             LOGGER.error("watcher_patch_failed", repo=repo_name, error=str(exc))
@@ -816,9 +856,9 @@ class BathoWatcherEngine:
 
         # Invalidate reader pool for this repo
         import batho.mcp.tools as tools_mod
+
         tools_mod.invalidate_reader_pool(repo_name)
         LOGGER.info("watcher_patch_success", repo=repo_name, synced_at=iso_ts)
-
 
     def is_pending(self, repo_name: str, rel_path: str) -> bool:
         """Check if a file is pending re-index."""
@@ -828,14 +868,18 @@ class BathoWatcherEngine:
                 return False
             return rel_path in watch.pending_files or rel_path in watch.inflight_files
 
-    def get_staleness_banner(self, repo_name: str, file_path: str | None = None) -> str | None:
+    def get_staleness_banner(
+        self, repo_name: str, file_path: str | None = None
+    ) -> str | None:
         """Return a staleness warning string if the repo or file is pending."""
         with self._lock:
             watch = self._watches.get(repo_name)
             if not watch:
                 return None
             if watch.sync_state == "patching":
-                return "⚠️ Artifact is currently being re-patched. Results may be stale."
+                return (
+                    "⚠️ Artifact is currently being re-patched. Results may be stale."
+                )
             if watch.mode == "git" and watch.hold_started_ts is not None:
                 return "⚠️ Git operation in progress — re-index deferred."
             if file_path and file_path in watch.pending_files:
@@ -846,7 +890,9 @@ class BathoWatcherEngine:
                     return f"⚠️ {count} file{'s' if count != 1 else ''} pending re-index. Results may be stale."
                 return "⚠️ Some files are pending re-index. Results may be stale."
             if watch.sync_state == "error":
-                return f"⚠️ Auto-patch failed: {watch.error_message or 'Unknown error'}."
+                return (
+                    f"⚠️ Auto-patch failed: {watch.error_message or 'Unknown error'}."
+                )
         return None
 
     def status(self) -> dict[str, Any]:
@@ -904,12 +950,13 @@ class BathoWatcherEngine:
 
         try:
             from batho.modules.storage.arrow_bundle.reader import BathoBundleReader
+
             reader = BathoBundleReader(artifact_dir)
             ft_table = reader.read_table("file_tracking")
 
             repo_path = Path(entry.path).resolve()
             ignore_spec = _repo_ignore_spec(repo_path)
-            
+
             stored_hashes: dict[str, str] = {}
             for row in ft_table.to_pylist():
                 stored_hashes[row["file_path"]] = row["content_hash"]
@@ -935,7 +982,10 @@ class BathoWatcherEngine:
             if not needs_patch:
                 # Check for untracked new files on disk
                 from batho.utils.ignore import walk_ignored_filtered
-                for dirpath, _, filenames in walk_ignored_filtered(repo_path, spec=ignore_spec, skip_hidden=True):
+
+                for dirpath, _, filenames in walk_ignored_filtered(
+                    repo_path, spec=ignore_spec, skip_hidden=True
+                ):
                     for filename in filenames:
                         full_f = dirpath / filename
                         try:

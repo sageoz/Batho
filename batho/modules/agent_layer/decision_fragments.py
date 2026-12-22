@@ -64,10 +64,12 @@ CANONICAL_SOURCE = "decisions.json"
 # hash optional there, while v1 keeps the file-fatal hash gate.
 DEFAULT_FRAGMENT_SCHEMA = "batho.community_decisions.v2"
 
-VALID_DECISION_SCHEMAS = frozenset({
-    "batho.community_decisions.v1",
-    "batho.community_decisions.v2",
-})
+VALID_DECISION_SCHEMAS = frozenset(
+    {
+        "batho.community_decisions.v1",
+        "batho.community_decisions.v2",
+    }
+)
 
 # Section → per-entry kind (singular), matching the outcome "kind" values
 # emitted by the decisions classifier. Iteration order is the merged
@@ -165,9 +167,7 @@ def merge_decisions(
 
     if canonical_doc is not None:
         if not isinstance(canonical_doc, dict):
-            raise FragmentError(
-                "canonical decisions document must be a JSON object"
-            )
+            raise FragmentError("canonical decisions document must be a JSON object")
         _absorb_document(
             canonical_doc,
             CANONICAL_SOURCE,
@@ -362,17 +362,13 @@ def _absorb_document(
         declarations.setdefault(_entry_identity(kind, entry), []).append(source)
 
 
-def _infer_flat_section(
-    error_prefix: str, index: int, entry: dict[str, Any]
-) -> str:
+def _infer_flat_section(error_prefix: str, index: int, entry: dict[str, Any]) -> str:
     """Section for a flat ``entries`` item — the three decision schemas
     have disjoint required fields (``into`` for merges, ``sub_groups`` for
     splits, ``name`` for labels), so inference is deterministic for every
     well-formed entry; anything else fails closed with attribution."""
     if not isinstance(entry, dict):
-        raise FragmentError(
-            f"{error_prefix}: entries[{index}] must be a JSON object"
-        )
+        raise FragmentError(f"{error_prefix}: entries[{index}] must be a JSON object")
     if "into" in entry:
         return "merges"
     if "sub_groups" in entry:

@@ -32,10 +32,10 @@ from .schemas import (
     RELATIONSHIPS_SCHEMA,
 )
 
-
 # ---------------------------------------------------------------------------
 # Row-tuple → pa.Table builders (single source of schema column order/types)
 # ---------------------------------------------------------------------------
+
 
 def _rows_to_table(rows: list[tuple[Any, ...]], schema: pa.Schema) -> pa.Table:
     """Build a pa.Table from positional row tuples matching *schema* order."""
@@ -70,6 +70,7 @@ def rows_to_dangling_table(rows: list[tuple[Any, ...]]) -> pa.Table:
 # Plain IPC File helpers (at-rest compacted files: bsg/current/*.ipc)
 # ---------------------------------------------------------------------------
 
+
 def write_ipc(table: pa.Table, path: Path) -> None:
     """Write a PyArrow Table to a plain Arrow IPC File (mmap-readable)."""
     tmp = path.with_suffix(".ipc.tmp")
@@ -96,6 +97,7 @@ def read_ipc_columns(path: Path, columns: list[str]) -> pa.Table:
 # IPC Stream + zstd helpers (transient _stream/ staging files only)
 # ---------------------------------------------------------------------------
 
+
 def _write_stream_zst(table: pa.Table, path: Path) -> None:
     """Write a PyArrow Table to a zstd-compressed IPC Stream (for _stream/ staging)."""
     buf = io.BytesIO()
@@ -118,6 +120,7 @@ def _read_stream_zst(path: Path) -> pa.Table:
 # ---------------------------------------------------------------------------
 # Compact functions — produce plain .ipc files
 # ---------------------------------------------------------------------------
+
 
 def compact_entity_dict(rows: list[tuple[Any, ...]], path: Path) -> None:
     """Compact entity_dict rows → entity_dict.ipc (plain IPC File)."""
@@ -145,12 +148,15 @@ def compact_entities(rows: list[tuple[Any, ...]], path: Path) -> None:
     if tbl.num_rows > 0:
         import pyarrow.compute as pc
 
-        sort_tbl = pa.table({
-            "entity_name": tbl.column("entity_name").cast(pa.utf8()),
-            "entity_type": tbl.column("entity_type").cast(pa.utf8()),
-        })
+        sort_tbl = pa.table(
+            {
+                "entity_name": tbl.column("entity_name").cast(pa.utf8()),
+                "entity_type": tbl.column("entity_type").cast(pa.utf8()),
+            }
+        )
         sort_indices = pc.sort_indices(
-            sort_tbl, sort_keys=[("entity_name", "ascending"), ("entity_type", "ascending")]
+            sort_tbl,
+            sort_keys=[("entity_name", "ascending"), ("entity_type", "ascending")],
         )
         tbl = tbl.take(sort_indices)
     write_ipc(tbl, path)

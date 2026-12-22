@@ -81,14 +81,48 @@ INIT_STEMS: dict[str, frozenset[str]] = {
     "main": frozenset({".rs"}),
 }
 
-MODULE_ENTITY_EXTS: frozenset[str] = frozenset({
-    ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
-    ".go", ".rs", ".java", ".kt", ".kts", ".scala",
-    ".rb", ".php", ".cs", ".swift", ".dart", ".lua",
-    ".c", ".h", ".cc", ".cpp", ".hpp", ".zig",
-    ".jl", ".ex", ".exs", ".erl", ".hs", ".clj", ".cljs",
-    ".fs", ".fsx", ".r", ".m", ".mm",
-})
+MODULE_ENTITY_EXTS: frozenset[str] = frozenset(
+    {
+        ".py",
+        ".pyi",
+        ".js",
+        ".jsx",
+        ".ts",
+        ".tsx",
+        ".mjs",
+        ".cjs",
+        ".go",
+        ".rs",
+        ".java",
+        ".kt",
+        ".kts",
+        ".scala",
+        ".rb",
+        ".php",
+        ".cs",
+        ".swift",
+        ".dart",
+        ".lua",
+        ".c",
+        ".h",
+        ".cc",
+        ".cpp",
+        ".hpp",
+        ".zig",
+        ".jl",
+        ".ex",
+        ".exs",
+        ".erl",
+        ".hs",
+        ".clj",
+        ".cljs",
+        ".fs",
+        ".fsx",
+        ".r",
+        ".m",
+        ".mm",
+    }
+)
 
 
 def reset_caches() -> None:
@@ -180,7 +214,11 @@ def _pyproject_roots(path: Path) -> tuple[list[tuple[str, ...]], list[tuple[str,
         for v in pkg_dir.values():
             if isinstance(v, str) and v:
                 roots.append(tuple(v.replace("\\", "/").strip("/").split("/")))
-        find = st.get("packages", {}).get("find", {}) if isinstance(st.get("packages"), dict) else {}
+        find = (
+            st.get("packages", {}).get("find", {})
+            if isinstance(st.get("packages"), dict)
+            else {}
+        )
         where = find.get("where") or []
         if isinstance(where, str):
             where = [where]
@@ -208,7 +246,9 @@ def _setup_cfg_roots(path: Path) -> tuple[list[tuple[str, ...]], list[tuple[str,
     return roots, []
 
 
-def _cargo_roots(manifest: Path, root: Path) -> tuple[list[tuple[str, ...]], list[tuple[str, str]]]:
+def _cargo_roots(
+    manifest: Path, root: Path
+) -> tuple[list[tuple[str, ...]], list[tuple[str, str]]]:
     """Cargo defines the crate root as ``<pkgdir>/src`` (ecosystem spec).
 
     Returns the manifest-dir-relative root ``("src",)`` — the caller
@@ -217,7 +257,9 @@ def _cargo_roots(manifest: Path, root: Path) -> tuple[list[tuple[str, ...]], lis
     return [("src",)], []
 
 
-def _go_roots(manifest: Path, root: Path) -> tuple[list[tuple[str, ...]], list[tuple[str, str]]]:
+def _go_roots(
+    manifest: Path, root: Path
+) -> tuple[list[tuple[str, ...]], list[tuple[str, str]]]:
     """``go.mod`` ``module <path>`` → declared import prefix ↔ dir mapping."""
     try:
         for line in manifest.read_text(encoding="utf-8").splitlines():
@@ -274,7 +316,9 @@ def _strip_jsonc_comments(text: str) -> str:
     return "".join(out)
 
 
-def _tsconfig_aliases(path: Path, root: Path) -> tuple[list[tuple[str, ...]], list[tuple[str, str]]]:
+def _tsconfig_aliases(
+    path: Path, root: Path
+) -> tuple[list[tuple[str, ...]], list[tuple[str, str]]]:
     """``compilerOptions.baseUrl`` root + ``paths`` alias patterns.
 
     ``paths: {"@/*": ["./src/*"]}`` → alias pair ``("@/", "src/")`` applied to
@@ -308,13 +352,19 @@ def _tsconfig_aliases(path: Path, root: Path) -> tuple[list[tuple[str, ...]], li
             is_wildcard = pat.endswith("*")
             pat_prefix = pat[:-1] if is_wildcard else pat
             tgt = targets[0]
-            tgt_prefix = tgt[:-1] if isinstance(tgt, str) and tgt.endswith("*") else (tgt or "")
-            joined = "/".join(base_rel + (tgt_prefix.strip("./").rstrip("/"),)).strip("/")
+            tgt_prefix = (
+                tgt[:-1] if isinstance(tgt, str) and tgt.endswith("*") else (tgt or "")
+            )
+            joined = "/".join(base_rel + (tgt_prefix.strip("./").rstrip("/"),)).strip(
+                "/"
+            )
             # Wildcard subs carry the trailing separator (ref text is appended
             # verbatim); exact keys join on "." in alias_candidates, which
             # relies on this trailing "/" to tell wildcard pairs from exact
             # ones when enforcing segment boundaries.
-            aliases.append((pat_prefix, joined + "/" if (joined and is_wildcard) else joined))
+            aliases.append(
+                (pat_prefix, joined + "/" if (joined and is_wildcard) else joined)
+            )
     except Exception as exc:
         LOGGER.debug("tsconfig_roots_parse_failed", path=str(path), error=str(exc))
     return roots, aliases
@@ -382,15 +432,17 @@ def configured_roots() -> list[tuple[str, ...]]:
         raw = get_config_cached().get("indexer", {}).get("package_roots") or []
         for item in raw:
             if isinstance(item, str) and item.strip():
-                roots.append(tuple(item.replace("\\", "/").replace(".", "/").strip("/").split("/")))
+                roots.append(
+                    tuple(
+                        item.replace("\\", "/").replace(".", "/").strip("/").split("/")
+                    )
+                )
     except Exception as exc:
         LOGGER.debug("package_roots_config_read_failed", error=str(exc))
     return roots
 
 
-def derived_module_variants(
-    root: Path | None, parts: list[str]
-) -> list[list[str]]:
+def derived_module_variants(root: Path | None, parts: list[str]) -> list[list[str]]:
     """Alternate module-path spellings for a file, all evidence-derived.
 
     ``parts`` are the file's repo-relative path segments (stem last, no
@@ -494,9 +546,7 @@ def build_module_suffix_index(scope_manager: Any) -> dict[str, set[str]]:
     return index
 
 
-def alias_candidates(
-    target_name: str, alias_pairs: list[tuple[str, str]]
-) -> list[str]:
+def alias_candidates(target_name: str, alias_pairs: list[tuple[str, str]]) -> list[str]:
     """Rewrite a ref through manifest-declared alias prefixes.
 
     ``@/components/x.Button`` with pair ``("@/", "src/")`` →

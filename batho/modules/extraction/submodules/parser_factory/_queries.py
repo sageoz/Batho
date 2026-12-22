@@ -16,7 +16,6 @@ from __future__ import annotations
 # Import common query fragments
 from ._common import CommonQueries
 
-
 # =============================================================================
 # Python
 # =============================================================================

@@ -28,9 +28,11 @@ def _node_text(node: Any, source: bytes | None) -> str:
     """Engine parity: slice raw bytes and decode (extractor.py:300-306)."""
     if source is None:
         return ""
-    return source[node.start_byte : node.end_byte].decode(
-        "utf-8", errors="replace"
-    ).strip()
+    return (
+        source[node.start_byte : node.end_byte]
+        .decode("utf-8", errors="replace")
+        .strip()
+    )
 
 
 def infer_access_type(

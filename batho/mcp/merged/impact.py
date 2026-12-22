@@ -163,47 +163,35 @@ _SCHEMA_META: dict[str, Any] = {
     "additionalProperties": True,
 }
 
-SCHEMA: dict[str, Any] = mark_schema({
-    "type": "object",
-    "properties": {
-        "scope": _SCHEMA_SCOPE,
-        "affected_entities": {"type": "array", "items": _SCHEMA_ENTITY},
-        "affected_files": {"type": "array", "items": _SCHEMA_FILE},
-        "affected_communities": {"type": "array", "items": _SCHEMA_COMMUNITY},
-        "relation_counts": {
-            "type": "object",
-            "additionalProperties": {"type": "integer"},
+SCHEMA: dict[str, Any] = mark_schema(
+    {
+        "type": "object",
+        "properties": {
+            "scope": _SCHEMA_SCOPE,
+            "affected_entities": {"type": "array", "items": _SCHEMA_ENTITY},
+            "affected_files": {"type": "array", "items": _SCHEMA_FILE},
+            "affected_communities": {"type": "array", "items": _SCHEMA_COMMUNITY},
+            "relation_counts": {
+                "type": "object",
+                "additionalProperties": {"type": "integer"},
+            },
+            "risk_hints": {"type": "array", "items": _SCHEMA_RISK_HINT},
+            "meta": _SCHEMA_META,
         },
-        "risk_hints": {"type": "array", "items": _SCHEMA_RISK_HINT},
-        "meta": _SCHEMA_META,
-    },
-    "required": [
-        "scope",
-        "affected_entities",
-        "affected_files",
-        "affected_communities",
-        "relation_counts",
-        "risk_hints",
-        "meta",
-    ],
-    "additionalProperties": True,
-})
+        "required": [
+            "scope",
+            "affected_entities",
+            "affected_files",
+            "affected_communities",
+            "relation_counts",
+            "risk_hints",
+            "meta",
+        ],
+        "additionalProperties": True,
+    }
+)
 
 IMPACT_OUTPUT_SCHEMA = SCHEMA
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def _rank_nearest(
@@ -225,8 +213,12 @@ def _rank_nearest(
             base = base.filter(
                 pc.invert(pc.starts_with(base.column("entity_id"), "unresolved:"))
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            LOGGER.debug(
+                "merged_stub_filter_skipped",
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
     if base.num_rows == 0:
         return []
     tail = query.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
@@ -267,9 +259,7 @@ def _rank_nearest(
         )
         close_lower = {name.lower() for name in close}
         candidate_rows = [
-            row
-            for row in all_rows
-            if str(row.get("name") or "").lower() in close_lower
+            row for row in all_rows if str(row.get("name") or "").lower() in close_lower
         ]
         if not candidate_rows:
             return []
@@ -340,9 +330,7 @@ def _resolve_entity_scope(
             key=lambda row: (
                 file_paths.get(row.get("file_id", -1), ""),
                 row.get("start_line") is None,
-                row.get("start_line")
-                if row.get("start_line") is not None
-                else 0,
+                row.get("start_line") if row.get("start_line") is not None else 0,
                 str(row.get("entity_id") or ""),
             )
         )
@@ -353,11 +341,7 @@ def _resolve_entity_scope(
         ).to_pylist()
     except Exception:
         exact = []
-    real = [
-        row
-        for row in exact
-        if not is_unresolved(str(row.get("entity_id") or ""))
-    ]
+    real = [row for row in exact if not is_unresolved(str(row.get("entity_id") or ""))]
     pool = real if real else exact
     if len(pool) == 1:
         return pool[0], None
@@ -380,7 +364,7 @@ def _resolve_entity_scope(
     return None, err(
         f"ENTITY_NOT_FOUND: no entity with id or name '{value}' found.",
         error_type=CLIENT_ERROR,
-        hint="Use search_entities or graph_query to find the correct entity name or id.",
+        hint="Use batho_query to find the correct entity name or id.",
         details={
             "code": "ENTITY_NOT_FOUND",
             "error_code": "ENTITY_NOT_FOUND",
@@ -399,10 +383,7 @@ def _rows_for_ids(agent_table: pa.Table, ids: set[str]) -> dict[str, dict[str, A
         id_col = agent_table.column("entity_id")
         value_set = pa.array(sorted(ids), type=id_col.type)
         filtered = agent_table.filter(pc.is_in(id_col, value_set=value_set))
-        return {
-            str(row.get("entity_id") or ""): row
-            for row in filtered.to_pylist()
-        }
+        return {str(row.get("entity_id") or ""): row for row in filtered.to_pylist()}
     except Exception as exc:
         LOGGER.warning(
             "impact_rows_for_ids_failed",
@@ -442,8 +423,6 @@ def _load_communities(reader: Any) -> list[dict[str, Any]] | None:
         )
         return None
     return list(rows) if isinstance(rows, list) else []
-
-
 
 
 def _empty_indexed_rel_table() -> pa.Table:
@@ -494,9 +473,7 @@ def _prepare_rel_scan(
     table = base
     rel_col = table.column("relation_type")
     if relation_filter is None:
-        allowed = sorted(
-            TRACE_TRAVERSABLE_RELATIONS | DEPRECATED_RELATIONSHIP_TYPES
-        )
+        allowed = sorted(TRACE_TRAVERSABLE_RELATIONS | DEPRECATED_RELATIONSHIP_TYPES)
         try:
             table = table.filter(
                 pc.is_in(rel_col, value_set=pa.array(allowed, type=rel_col.type))
@@ -505,16 +482,11 @@ def _prepare_rel_scan(
             table = table.slice(0, 0)
     else:
         inverse_map = {
-            forward.name: legacy
-            for legacy, forward in INVERSE_TO_FORWARD.items()
+            forward.name: legacy for legacy, forward in INVERSE_TO_FORWARD.items()
         }
         names_to_match = sorted(
             set(relation_filter)
-            | {
-                inverse_map[rt]
-                for rt in relation_filter
-                if rt in inverse_map
-            }
+            | {inverse_map[rt] for rt in relation_filter if rt in inverse_map}
         )
         mask = None
         for name in names_to_match:
@@ -528,9 +500,7 @@ def _prepare_rel_scan(
         roles_col = pc.fill_null(
             table.column("roles"), pa.scalar(0, type=roles_field.type)
         )
-        bit = pc.bit_wise_and(
-            roles_col, pa.scalar(role_mask, type=roles_field.type)
-        )
+        bit = pc.bit_wise_and(roles_col, pa.scalar(role_mask, type=roles_field.type))
         table = table.filter(pc.not_equal(bit, 0))
     if table.num_rows == 0:
         return _empty_indexed_rel_table(), tested
@@ -580,17 +550,17 @@ def _tested_by_incident_from_table(
             pc.starts_with(src_col, "unresolved:"),
             pc.starts_with(tgt_col, "unresolved:"),
         )
-        unresolved_rows = tested_table.filter(unresolved_mask).select(
-            ["source_id", "target_id"]
-        ).to_pylist()
+        unresolved_rows = (
+            tested_table.filter(unresolved_mask)
+            .select(["source_id", "target_id"])
+            .to_pylist()
+        )
     except Exception as exc:
         LOGGER.debug(
             "impact_tested_by_filter_failed",
             error_type=type(exc).__name__,
         )
-        unresolved_rows = tested_table.select(
-            ["source_id", "target_id"]
-        ).to_pylist()
+        unresolved_rows = tested_table.select(["source_id", "target_id"]).to_pylist()
     cache: dict[str, str] = {}
     for row in unresolved_rows:
         sid = str(row.get("source_id") or "")
@@ -731,9 +701,7 @@ def _collect_frontier_edges(
     resolver: EndpointResolver | None,
     redirect_cache: dict[str, str],
 ) -> tuple[list[dict[str, str]], dict[str, int], set[str]]:
-    aliases = _unresolved_alias_map(
-        traversal_table, resolver, redirect_cache
-    )
+    aliases = _unresolved_alias_map(traversal_table, resolver, redirect_cache)
     depth_map: dict[str, int] = {seed_id: 0 for seed_id in seed_ids}
     visited = set(seed_ids)
     frontier = set(seed_ids)
@@ -741,9 +709,7 @@ def _collect_frontier_edges(
     edge_by_idx: dict[int, dict[str, str]] = {}
     frontier_depth = 0
     while frontier and frontier_depth < max_depth:
-        candidates = _fetch_frontier_table(
-            traversal_table, frontier, aliases
-        )
+        candidates = _fetch_frontier_table(traversal_table, frontier, aliases)
         new_edges: list[tuple[int, dict[str, str]]] = []
         if candidates.num_rows:
             for row in candidates.to_pylist():
@@ -831,11 +797,13 @@ def _build_risk_hints(
 ) -> list[dict[str, Any]]:
     hints: list[dict[str, Any]] = []
     all_rows = seed_rows + affected_rows
-    public_ids = sorted({
-        str(row.get("entity_id") or "")
-        for row in all_rows
-        if row.get("is_exported") is True
-    })
+    public_ids = sorted(
+        {
+            str(row.get("entity_id") or "")
+            for row in all_rows
+            if row.get("is_exported") is True
+        }
+    )
     if public_ids:
         hints.append(
             _hint(
@@ -844,11 +812,13 @@ def _build_risk_hints(
                 public_ids,
             )
         )
-    entry_ids = sorted({
-        str(row.get("entity_id") or "")
-        for row in all_rows
-        if str(row.get("entity_type") or "").upper() == "ENTRY_POINT"
-    })
+    entry_ids = sorted(
+        {
+            str(row.get("entity_id") or "")
+            for row in all_rows
+            if str(row.get("entity_type") or "").upper() == "ENTRY_POINT"
+        }
+    )
     if entry_ids:
         hints.append(
             _hint(
@@ -874,9 +844,7 @@ def _build_risk_hints(
         if domains:
             domains_by_entity[eid] = domains
     all_domains = {
-        domain
-        for domains in domains_by_entity.values()
-        for domain in domains
+        domain for domains in domains_by_entity.values() for domain in domains
     }
     if len(all_domains) > 1:
         hints.append(
@@ -952,20 +920,18 @@ def _affected_communities(
         members = row.get("member_entity_ids") or []
         if not isinstance(members, (list, tuple, set)):
             members = []
-        member_ids = {
-            str(member)
-            for member in members
-            if member is not None
-        }
+        member_ids = {str(member) for member in members if member is not None}
         overlap = affected_ids.intersection(member_ids)
         if not overlap:
             continue
         label = community_label(row) or f"community-{cid}"
-        entries.append({
-            "community_id": cid,
-            "label": str(label),
-            "affected_entity_count": len(overlap),
-        })
+        entries.append(
+            {
+                "community_id": cid,
+                "label": str(label),
+                "affected_entity_count": len(overlap),
+            }
+        )
     entries.sort(
         key=lambda entry: (
             entry["community_id"],
@@ -983,9 +949,7 @@ def _render_markdown(structured: dict[str, Any], response_format: str) -> str:
     communities = structured["affected_communities"]
     relation_counts = structured["relation_counts"]
     risk_hints = structured["risk_hints"]
-    lines: list[str] = [
-        f"## Batho Impact — {scope.get('kind')}: {scope.get('value')}"
-    ]
+    lines: list[str] = [f"## Batho Impact — {scope.get('kind')}: {scope.get('value')}"]
     if scope.get("resolved_entity_id"):
         lines.append(f"- Resolved entity: `{scope['resolved_entity_id']}`")
     lines.append(
@@ -1173,7 +1137,11 @@ def register(app: FastMCP, ctx: Any) -> None:
                 error_type=CLIENT_ERROR,
                 hint="Use 'concise' (default) or 'detailed'.",
             )
-        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
+        if (
+            isinstance(max_tokens, bool)
+            or not isinstance(max_tokens, int)
+            or max_tokens < 1
+        ):
             return err(
                 "max_tokens must be a positive integer.",
                 error_type=CLIENT_ERROR,
@@ -1183,7 +1151,10 @@ def register(app: FastMCP, ctx: Any) -> None:
             ("relation_types", relation_types),
             ("symbol_roles", symbol_roles),
         ):
-            if isinstance(list_value, (list, tuple)) and len(list_value) > limits_obj.max_filter_list:
+            if (
+                isinstance(list_value, (list, tuple))
+                and len(list_value) > limits_obj.max_filter_list
+            ):
                 return err(
                     f"{list_name} exceeds the maximum of {limits_obj.max_filter_list} entries.",
                     error_type=CLIENT_ERROR,
@@ -1209,13 +1180,13 @@ def register(app: FastMCP, ctx: Any) -> None:
         )
         if filter_err is not None:
             return filter_err
-        relation_filter, rel_err = validate_relation_types(relation_types, structural_only=True)
+        relation_filter, rel_err = validate_relation_types(
+            relation_types, structural_only=True
+        )
         if rel_err is not None:
             return rel_err
         min_conf = (
-            float(confidence_threshold)
-            if confidence_threshold is not None
-            else None
+            float(confidence_threshold) if confidence_threshold is not None else None
         )
 
         try:
@@ -1224,7 +1195,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
-                hint="Call list_repos to see available repos.",
+                hint="Call batho_repos(action='list') to see available repos.",
             )
         entry = ctx.registry.get(repo_name) if getattr(ctx, "registry", None) else None
         artifact_err = artifact_preflight_error(repo_name, entry)
@@ -1360,9 +1331,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             )
 
             rows_by_id = _rows_for_ids(agent_table, affected_ids | seed_ids)
-            missing = {
-                eid for eid in affected_ids if eid not in rows_by_id
-            }
+            missing = {eid for eid in affected_ids if eid not in rows_by_id}
             if missing:
                 affected_ids -= missing
                 for eid in missing:
@@ -1386,15 +1355,17 @@ def register(app: FastMCP, ctx: Any) -> None:
                 if row is None:
                     continue
                 file_id = row.get("file_id", -1)
-                affected_records.append({
-                    "entity_id": eid,
-                    "name": str(row.get("name") or ""),
-                    "entity_type": str(row.get("entity_type") or ""),
-                    "file": file_paths.get(file_id, ""),
-                    "start_line": row.get("start_line"),
-                    "end_line": row.get("end_line"),
-                    "depth": int(depth_map.get(eid, 0)),
-                })
+                affected_records.append(
+                    {
+                        "entity_id": eid,
+                        "name": str(row.get("name") or ""),
+                        "entity_type": str(row.get("entity_type") or ""),
+                        "file": file_paths.get(file_id, ""),
+                        "start_line": row.get("start_line"),
+                        "end_line": row.get("end_line"),
+                        "depth": int(depth_map.get(eid, 0)),
+                    }
+                )
             affected_records.sort(
                 key=lambda record: (
                     record["depth"],
@@ -1440,18 +1411,12 @@ def register(app: FastMCP, ctx: Any) -> None:
                         and sid in affected_ids
                     ):
                         matched = True
-                if (
-                    not matched
-                    and sid in seed_ids
-                    and tid in seed_ids
-                ):
+                if not matched and sid in seed_ids and tid in seed_ids:
                     matched = True
                 if matched:
                     affected_edges.append(edge)
 
-            relation_counter = Counter(
-                edge["relation_type"] for edge in affected_edges
-            )
+            relation_counter = Counter(edge["relation_type"] for edge in affected_edges)
             relation_counts = {
                 rel_type: relation_counter[rel_type]
                 for rel_type in sorted(relation_counter)
@@ -1490,14 +1455,10 @@ def register(app: FastMCP, ctx: Any) -> None:
             ]
 
             seed_rows_final = [
-                rows_by_id[eid]
-                for eid in sorted(seed_ids)
-                if eid in rows_by_id
+                rows_by_id[eid] for eid in sorted(seed_ids) if eid in rows_by_id
             ]
             affected_rows_final = [
-                rows_by_id[eid]
-                for eid in sorted(affected_ids)
-                if eid in rows_by_id
+                rows_by_id[eid] for eid in sorted(affected_ids) if eid in rows_by_id
             ]
             tested_by_incident = _tested_by_incident_from_table(
                 tested_table, seed_ids, resolver
@@ -1514,8 +1475,8 @@ def register(app: FastMCP, ctx: Any) -> None:
 
             if include_communities:
                 community_rows = _load_communities(reader)
-                affected_communities, communities_unavailable = (
-                    _affected_communities(community_rows, affected_ids)
+                affected_communities, communities_unavailable = _affected_communities(
+                    community_rows, affected_ids
                 )
             else:
                 affected_communities = []

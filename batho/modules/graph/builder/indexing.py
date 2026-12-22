@@ -98,7 +98,9 @@ class IndexingMixin:
             ]
         )
 
-        content = read_file_bytes(filepath, max_size_kb=configured_max_file_size_kb, detect_binary=True)
+        content = read_file_bytes(
+            filepath, max_size_kb=configured_max_file_size_kb, detect_binary=True
+        )
         if content is None:
             return [], []
 
@@ -117,10 +119,9 @@ class IndexingMixin:
         if bsg_rules:
             try:
                 from batho_plugin.rule_engine import (
+                    RuleApplicationError,
                     apply_bsg_rules_to_entities,
                 )
-
-                from batho_plugin.rule_engine import RuleApplicationError
 
                 entities, _ = apply_bsg_rules_to_entities(
                     entities=entities,
@@ -142,9 +143,11 @@ class IndexingMixin:
                 )
 
         # Cache the extracted entities if cache is enabled
-        bsg_cache_cfg = resolve_runtime_config(getattr(self, "_root", None)).get(
-            "bsg", {}
-        ).get("cache", {})
+        bsg_cache_cfg = (
+            resolve_runtime_config(getattr(self, "_root", None))
+            .get("bsg", {})
+            .get("cache", {})
+        )
         if bsg_cache_cfg.get("enabled"):
             try:
                 stat_info = Path(filepath).stat()

@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Any
 
 from batho.core.schemas import Entity, EntityType
 from batho.modules.extraction.scope_manager import ScopeManager
-
 from batho.modules.graph.builder.resolution.common import (
     _PRUNABLE_METHOD_NAMES,
     _RESOLUTION_CONFIDENCE,
@@ -87,9 +86,9 @@ class BatchResolutionMixin:
         self.logger.info("stubs_found_in_graph", count=len(stubs))
         if getattr(graph, "_compacted", False):
             pending = sum(
-                1 for s in stubs
-                if s.metadata.get("stub_resolution_state")
-                not in ("resolved", "pruned")
+                1
+                for s in stubs
+                if s.metadata.get("stub_resolution_state") not in ("resolved", "pruned")
             )
             self.logger.warning(
                 "stub_resolution_skipped_compacted_graph",
@@ -102,7 +101,8 @@ class BatchResolutionMixin:
         # Stubs will be resolved on-demand by resolve_stub_on_demand().
         if lazy:
             pending = sum(
-                1 for s in stubs
+                1
+                for s in stubs
                 if s.metadata.get("stub_resolution_state") not in ("resolved", "pruned")
             )
             self.logger.info(
@@ -133,7 +133,9 @@ class BatchResolutionMixin:
         # edge metadata. The line (edge ``line_number``) orders bindings so
         # the latest assignment at or before a call site wins.
         _file_param_type_cache: dict[str, dict[str, str]] = {}
-        _assigned_by_scope_var: dict[tuple[str, str], list[tuple[int | None, str, str | None]]] = defaultdict(list)
+        _assigned_by_scope_var: dict[
+            tuple[str, str], list[tuple[int | None, str, str | None]]
+        ] = defaultdict(list)
         for rel in graph.relationships:
             _md = rel.metadata or {}
             _bound = _md.get("assigned_to")
@@ -160,17 +162,30 @@ class BatchResolutionMixin:
                 continue
             caller_scope = stub.metadata.get("caller_scope")
             target_name = stub.metadata.get("target_name")
-            self.logger.debug("checking_stub", stub_id=stub.id, target_name=target_name, caller_scope=caller_scope)
+            self.logger.debug(
+                "checking_stub",
+                stub_id=stub.id,
+                target_name=target_name,
+                caller_scope=caller_scope,
+            )
             if not target_name:
                 continue
 
-            resolved_info, strategy, all_candidates = self._resolve_stub_with_candidates(
-                stub, graph, scope_manager, siblings_by_scope,
-                _file_param_type_cache, _assigned_by_scope_var,
+            resolved_info, strategy, all_candidates = (
+                self._resolve_stub_with_candidates(
+                    stub,
+                    graph,
+                    scope_manager,
+                    siblings_by_scope,
+                    _file_param_type_cache,
+                    _assigned_by_scope_var,
+                )
             )
 
             if resolved_info:
-                self.logger.debug("stub_resolved", stub_id=stub.id, target_id=resolved_info.symbol_id)
+                self.logger.debug(
+                    "stub_resolved", stub_id=stub.id, target_id=resolved_info.symbol_id
+                )
                 stub_to_target[stub.id] = resolved_info.symbol_id
                 stub_to_strategy[stub.id] = strategy
                 # T08: Check for ambiguous resolution (cheap set-difference on
@@ -271,7 +286,9 @@ class BatchResolutionMixin:
                 updated_meta["stub_resolution_state"] = "resolved"
                 updated_meta["resolved_target_id"] = target_id
                 updated_meta["resolution_strategy"] = strategy
-                updated_meta["resolution_confidence"] = self._resolution_confidence_map().get(strategy, 0.5)
+                updated_meta["resolution_confidence"] = (
+                    self._resolution_confidence_map().get(strategy, 0.5)
+                )
                 # T08: Add ambiguous metadata to the stub
                 amb_meta = stub_to_ambiguous.get(stub_id)
                 if amb_meta:
@@ -291,12 +308,14 @@ class BatchResolutionMixin:
             # Entity-row half of the T5 contract: the same state the in-memory
             # stub entity was just tagged with, persisted into agent_views.
             entity_meta = dict(stub_to_ambiguous.get(stub_id) or {})
-            entity_meta.update({
-                "stub_resolution_state": "resolved",
-                "resolved_target_id": target_id,
-                "resolution_strategy": strategy,
-                "resolution_confidence": confidence,
-            })
+            entity_meta.update(
+                {
+                    "stub_resolution_state": "resolved",
+                    "resolved_target_id": target_id,
+                    "resolution_strategy": strategy,
+                    "resolution_confidence": confidence,
+                }
+            )
             self.stub_entity_meta[stub_id] = entity_meta
 
         # Phase 4: Conservative pruning — mark common stdlib method names on
@@ -394,12 +413,14 @@ class BatchResolutionMixin:
                 _bound = _md.get("assigned_to")
                 if _bound and rel.source_id:
                     _assigned_by_scope_var[(rel.source_id, _bound)].append(
-                        (_md.get("line_number"), rel.target_id, _md.get("assigned_inner"))
+                        (
+                            _md.get("line_number"),
+                            rel.target_id,
+                            _md.get("assigned_inner"),
+                        )
                     )
             for etype in (EntityType.EXTERNAL_SYMBOL, EntityType.UNRESOLVED):
-                for s in sorted(
-                    graph.entities_by_type(etype), key=lambda ent: ent.id
-                ):
+                for s in sorted(graph.entities_by_type(etype), key=lambda ent: ent.id):
                     if s.is_contextual_stub:
                         sib_scope = s.metadata.get("caller_scope")
                         if sib_scope:
@@ -413,8 +434,12 @@ class BatchResolutionMixin:
         # Run resolution pipeline for this single stub (collects candidates
         # for ambiguity detection in a single pass — no re-resolution)
         resolved_info, strategy, all_candidates = self._resolve_stub_with_candidates(
-            stub, graph, scope_manager,
-            siblings_by_scope, _file_param_type_cache, _assigned_by_scope_var,
+            stub,
+            graph,
+            scope_manager,
+            siblings_by_scope,
+            _file_param_type_cache,
+            _assigned_by_scope_var,
         )
 
         if resolved_info:
@@ -438,7 +463,9 @@ class BatchResolutionMixin:
             if extra_meta:
                 updated_meta.update(extra_meta)
             updated_meta["resolution_strategy"] = strategy
-            updated_meta["resolution_confidence"] = self._resolution_confidence_map().get(strategy, 0.5)
+            updated_meta["resolution_confidence"] = (
+                self._resolution_confidence_map().get(strategy, 0.5)
+            )
             graph.update_entity(stub.id, stub._evolve(metadata=updated_meta))
             return resolved_info.symbol_id
 

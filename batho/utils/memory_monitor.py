@@ -14,6 +14,7 @@ from typing import Any
 
 try:
     import psutil as _psutil
+
     _PSUTIL_AVAILABLE = True
 except ImportError:
     _psutil = None  # type: ignore[assignment]
@@ -22,6 +23,8 @@ except ImportError:
 from batho.utils.logging import get_logger
 
 logger = get_logger(__name__, component="memory_monitor")
+
+LARGE_ALLOCATION_GC_THRESHOLDS: tuple[int, int, int] = (50_000, 50, 50)
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,6 +203,19 @@ def memory_monitor(
     except Exception as e:
         logger.error("memory_monitor_error", operation=operation, error=str(e))
         raise
+
+
+@contextmanager
+def large_allocation_scope():
+    """Freeze pre-build objects and restore collector state after allocation."""
+    previous_thresholds = gc.get_threshold()
+    gc.set_threshold(*LARGE_ALLOCATION_GC_THRESHOLDS)
+    gc.freeze()
+    try:
+        yield
+    finally:
+        gc.unfreeze()
+        gc.set_threshold(*previous_thresholds)
 
 
 def force_garbage_collection() -> dict[str, Any]:

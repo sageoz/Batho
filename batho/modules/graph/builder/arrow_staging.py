@@ -106,9 +106,7 @@ def _claim_staging_dir(staging_dir: Path, token: str) -> None:
                 )
         staging_dir.mkdir(parents=True, exist_ok=True)
         try:
-            fd = os.open(
-                owner_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
-            )
+            fd = os.open(owner_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError as exc:
             raise StagingDirInUseError(
                 f"ArrowGraph staging directory is already in use by another "
@@ -130,9 +128,7 @@ def _claim_staging_dir(staging_dir: Path, token: str) -> None:
         _ACTIVE_STAGING_OWNERS[staging_dir] = token
 
 
-def _release_staging_dir(
-    staging_dir: Path, token: str, preexisted: bool
-) -> None:
+def _release_staging_dir(staging_dir: Path, token: str, preexisted: bool) -> None:
     owner_path = staging_dir / _STAGING_OWNER_FILENAME
     with _STAGING_OWNERS_LOCK:
         if _ACTIVE_STAGING_OWNERS.get(staging_dir) == token:
@@ -152,8 +148,6 @@ def _release_staging_dir(
             try:
                 staging_dir.rmdir()
             except OSError:
-                LOGGER.debug(
-                    "arrow_staging_dir_not_empty", path=str(staging_dir)
-                )
+                LOGGER.debug("arrow_staging_dir_not_empty", path=str(staging_dir))
         else:
             shutil.rmtree(staging_dir, ignore_errors=True)

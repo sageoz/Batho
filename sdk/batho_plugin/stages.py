@@ -54,10 +54,12 @@ class Stage(Enum):
 # Stages that run inside the extraction worker while tree.root_node is alive.
 # tree-sitter Nodes are process-local C pointers: contexts carrying tree_root
 # or source_bytes must never be pickled or serialized across processes.
-_AST_ALIVE_STAGES = frozenset({
-    Stage.ON_POST_PARSE,
-    Stage.ON_COMMENT_CLASSIFY,
-    Stage.ON_PROPERTY_CLASSIFY,
-    Stage.ON_PRE_STUB_CREATE,
-    Stage.ON_POST_ENTITIES,
-})
+_AST_ALIVE_STAGES = frozenset(
+    {
+        Stage.ON_POST_PARSE,
+        Stage.ON_COMMENT_CLASSIFY,
+        Stage.ON_PROPERTY_CLASSIFY,
+        Stage.ON_PRE_STUB_CREATE,
+        Stage.ON_POST_ENTITIES,
+    }
+)

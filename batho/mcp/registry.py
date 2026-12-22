@@ -85,9 +85,9 @@ class RepoRegistry:
     def __init__(self, config_path: Path | None = None) -> None:
         self.config_path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
         self._lock = threading.RLock()
-        self._doc_cache: tuple[
-            tuple[int, int, int], list[RepoEntry], str | None, bool
-        ] | None = None
+        self._doc_cache: (
+            tuple[tuple[int, int, int], list[RepoEntry], str | None, bool] | None
+        ) = None
 
     @contextmanager
     def _registry_file_lock(self):
@@ -156,7 +156,9 @@ class RepoRegistry:
         try:
             data = json.loads(self.config_path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError) as exc:
-            LOGGER.warning("registry_load_error", path=str(self.config_path), error=str(exc))
+            LOGGER.warning(
+                "registry_load_error", path=str(self.config_path), error=str(exc)
+            )
             return [], None, False
 
         repos = data.get("repos", []) if isinstance(data, dict) else []
@@ -177,7 +179,9 @@ class RepoRegistry:
                     max_file_size_kb = int(max_file_size_kb)
                 except (ValueError, TypeError):
                     max_file_size_kb = None
-            last_synced = str(r["last_synced"]) if r.get("last_synced") is not None else None
+            last_synced = (
+                str(r["last_synced"]) if r.get("last_synced") is not None else None
+            )
             sync_state = str(r.get("sync_state", "idle"))
             if sync_state not in self.VALID_SYNC_STATES:
                 sync_state = "idle"
@@ -185,8 +189,12 @@ class RepoRegistry:
             watch_mode = str(r.get("watch_mode", "auto"))
             if watch_mode not in self.VALID_WATCH_MODES:
                 watch_mode = "auto"
-            max_staleness_ms = self._clamp_optional_ms(r.get("max_staleness_ms"), 5_000, 600_000)
-            flush_threshold = self._clamp_optional_ms(r.get("flush_threshold"), 10, 100_000)
+            max_staleness_ms = self._clamp_optional_ms(
+                r.get("max_staleness_ms"), 5_000, 600_000
+            )
+            flush_threshold = self._clamp_optional_ms(
+                r.get("flush_threshold"), 10, 100_000
+            )
 
             # v3 fields — v2 entries are genuinely migrated, not just defaulted:
             # the dashboard keys/routes by `id`, so it must exist and persist.
@@ -239,9 +247,7 @@ class RepoRegistry:
                 status = str(r.get("status", "not_indexed"))
                 entry = replace(
                     entry,
-                    status=(
-                        status if status in self.VALID_STATUSES else "not_indexed"
-                    ),
+                    status=(status if status in self.VALID_STATUSES else "not_indexed"),
                     last_built_at=(
                         str(r["last_built_at"])
                         if r.get("last_built_at") is not None
@@ -253,7 +259,9 @@ class RepoRegistry:
         # v4: a sticky default naming an unregistered repo degrades to None
         # (DS-1) — warned, never fatal; the next save() drops it.
         if default_name is not None and default_name not in {e.name for e in entries}:
-            LOGGER.warning("default_cleared", reason="unknown repo", default=default_name)
+            LOGGER.warning(
+                "default_cleared", reason="unknown repo", default=default_name
+            )
             default_name = None
         with self._lock:
             self._doc_cache = (
@@ -278,9 +286,7 @@ class RepoRegistry:
             try:
                 self._save_doc(entries, default_name)
             except OSError as exc:
-                LOGGER.warning(
-                    "registry_migration_save_failed", error=str(exc)
-                )
+                LOGGER.warning("registry_migration_save_failed", error=str(exc))
                 raise
             LOGGER.info(
                 "registry_migrated_v3",
@@ -297,7 +303,9 @@ class RepoRegistry:
             "default": default_name,
             "repos": [asdict(e) for e in entries],
         }
-        fd, tmp_path = tempfile.mkstemp(dir=self.config_path.parent, prefix="mcp-repos.", suffix=".tmp")
+        fd, tmp_path = tempfile.mkstemp(
+            dir=self.config_path.parent, prefix="mcp-repos.", suffix=".tmp"
+        )
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(json.dumps(data, indent=2))
@@ -409,12 +417,18 @@ class RepoRegistry:
                     debounce_ms=clamped_debounce,
                     max_file_size_kb=max_file_size_kb,
                     watch_mode=watch_mode,
-                    max_staleness_ms=self._clamp_optional_ms(max_staleness_ms, 5_000, 600_000),
-                    flush_threshold=self._clamp_optional_ms(flush_threshold, 10, 100_000),
+                    max_staleness_ms=self._clamp_optional_ms(
+                        max_staleness_ms, 5_000, 600_000
+                    ),
+                    flush_threshold=self._clamp_optional_ms(
+                        flush_threshold, 10, 100_000
+                    ),
                     last_synced=existing.last_synced,
                     sync_state=existing.sync_state,
                     id=existing.id or uuid.uuid4().hex,
-                    mode=existing.mode if existing.mode in self.VALID_MODES else "local",
+                    mode=(
+                        existing.mode if existing.mode in self.VALID_MODES else "local"
+                    ),
                     branch=existing.branch,
                     status=(
                         existing.status
@@ -442,8 +456,12 @@ class RepoRegistry:
                     debounce_ms=clamped_debounce,
                     max_file_size_kb=max_file_size_kb,
                     watch_mode=watch_mode,
-                    max_staleness_ms=self._clamp_optional_ms(max_staleness_ms, 5_000, 600_000),
-                    flush_threshold=self._clamp_optional_ms(flush_threshold, 10, 100_000),
+                    max_staleness_ms=self._clamp_optional_ms(
+                        max_staleness_ms, 5_000, 600_000
+                    ),
+                    flush_threshold=self._clamp_optional_ms(
+                        flush_threshold, 10, 100_000
+                    ),
                     id=uuid.uuid4().hex,
                     created_at=datetime.now(timezone.utc).isoformat(),
                 )
@@ -462,7 +480,13 @@ class RepoRegistry:
             entries = [e for e in entries if e.name != name]
             entries.append(entry)
             self.save(entries)
-            LOGGER.info("registry_add", name=name, path=resolved, watch=watch, debounce_ms=clamped_debounce)
+            LOGGER.info(
+                "registry_add",
+                name=name,
+                path=resolved,
+                watch=watch,
+                debounce_ms=clamped_debounce,
+            )
             return entry
 
     def update_sync_state(
@@ -487,7 +511,12 @@ class RepoRegistry:
                     break
             if target_entry:
                 self.save(entries)
-                LOGGER.debug("registry_update_sync_state", name=name, sync_state=sync_state, last_synced=last_synced)
+                LOGGER.debug(
+                    "registry_update_sync_state",
+                    name=name,
+                    sync_state=sync_state,
+                    last_synced=last_synced,
+                )
             return target_entry
 
     def remove(self, name: str) -> bool:
@@ -560,4 +589,3 @@ class RepoRegistry:
     def has_artifact(entry: RepoEntry) -> bool:
         """Check if the repo has a resolved artifact directory."""
         return entry.artifact_dir.exists()
-

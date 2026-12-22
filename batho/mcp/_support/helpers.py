@@ -150,9 +150,7 @@ def validate_rel_filters(
                 hint="Use role names like 'WriteAccess', 'ReadAccess', 'Import', etc.",
             )
 
-    if confidence_threshold is not None and not (
-        0.0 <= confidence_threshold <= 1.0
-    ):
+    if confidence_threshold is not None and not (0.0 <= confidence_threshold <= 1.0):
         return None, err(
             f"confidence_threshold must be between 0.0 and 1.0 "
             f"(got {confidence_threshold}).",
@@ -253,11 +251,7 @@ def quarantined_entity_ids(table: pa.Table) -> set[str]:
 
 def file_paths_map(reader: Any) -> dict[int, str]:
     tracking = reader.get_all_file_tracking()
-    return {
-        tr.get("file_id", -1): fp
-        for fp, tr in tracking.items()
-        if "file_id" in tr
-    }
+    return {tr.get("file_id", -1): fp for fp, tr in tracking.items() if "file_id" in tr}
 
 
 def manifest_gen(reader: Any) -> int:
@@ -461,16 +455,14 @@ def validate_relation_types(
     requested = sorted(set(normalized))
     if not structural_only:
         return requested, None
-    traversable = [
-        rt for rt in requested if rt in TRACE_TRAVERSABLE_RELATIONS
-    ]
+    traversable = [rt for rt in requested if rt in TRACE_TRAVERSABLE_RELATIONS]
     if not traversable:
         return None, err(
             f"None of the requested relation_types are traversable structural edges: "
             f"{requested}. batho_impact only expands structural relations; "
-            "use graph_query(relation_types=...) for annotation/inferred edges.",
+            "use batho_query(relation_types=...) for annotation/inferred edges.",
             error_type=CLIENT_ERROR,
-            hint="Drop the non-structural types, or query them via graph_query.",
+            hint="Drop the non-structural types, or query them via batho_query.",
         )
     return traversable, None
 
@@ -542,9 +534,7 @@ def collect_relations(
 
         if file_path and fid is not None:
             resolver = get_resolver(reader)
-            stub_mask = pc.starts_with(
-                rels_table.column("target_id"), "unresolved:"
-            )
+            stub_mask = pc.starts_with(rels_table.column("target_id"), "unresolved:")
             for rel in rels_table.filter(stub_mask).to_pylist():
                 if resolver.file_id_for(rel.get("target_id", "")) != fid:
                     continue
@@ -564,9 +554,7 @@ def collect_relations(
     for rel in rels_rows:
         target_id = rel.get("target_id", "")
         if is_unresolved(target_id):
-            new_target = redirect_endpoint(
-                display_resolver, target_id, display_cache
-            )
+            new_target = redirect_endpoint(display_resolver, target_id, display_cache)
             if new_target != target_id:
                 rel["target_id"] = new_target
                 try:
@@ -578,34 +566,24 @@ def collect_relations(
 
     if relation_types:
         rels_rows = [
-            rel
-            for rel in rels_rows
-            if rel.get("relation_type") in relation_types
+            rel for rel in rels_rows if rel.get("relation_type") in relation_types
         ]
 
     if role_mask is not None:
         rels_rows = [
-            rel
-            for rel in rels_rows
-            if (rel.get("roles") or 0) & role_mask != 0
+            rel for rel in rels_rows if (rel.get("roles") or 0) & role_mask != 0
         ]
 
     if confidence_threshold is not None:
         rels_rows = [
             rel
             for rel in rels_rows
-            if (
-                rel.get("confidence")
-                if rel.get("confidence") is not None
-                else 1.0
-            )
+            if (rel.get("confidence") if rel.get("confidence") is not None else 1.0)
             >= confidence_threshold
         ]
 
     if relation_direction == "outgoing":
-        rels_rows = [
-            rel for rel in rels_rows if rel.get("source_id") in entity_ids
-        ]
+        rels_rows = [rel for rel in rels_rows if rel.get("source_id") in entity_ids]
     elif relation_direction == "incoming":
         if file_path and fid is not None:
             stub_resolver = get_resolver(reader)
@@ -616,15 +594,12 @@ def collect_relations(
                 or stub_resolver.file_id_for(rel.get("target_id", "")) == fid
             ]
         else:
-            rels_rows = [
-                rel for rel in rels_rows if rel.get("target_id") in entity_ids
-            ]
+            rels_rows = [rel for rel in rels_rows if rel.get("target_id") in entity_ids]
     else:
         rels_rows = [
             rel
             for rel in rels_rows
-            if rel.get("source_id") in entity_ids
-            or rel.get("target_id") in entity_ids
+            if rel.get("source_id") in entity_ids or rel.get("target_id") in entity_ids
         ]
 
     seen: set[tuple[str, str, str]] = set()
@@ -657,19 +632,31 @@ def validate_limit_offset(
     limit_name: str = "limit",
 ) -> tuple[int, int, Any | None]:
     """Validate ``limit`` (positive, capped) and ``offset`` (non-negative)."""
-    if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= max_limit):
-        return 0, 0, err(
-            f"{limit_name} must be an integer between 1 and {max_limit} (got {limit}).",
-            error_type=CLIENT_ERROR,
-            retryable=False,
-            hint=f"Use {limit_name} <= {max_limit} and paginate with offset.",
+    if (
+        isinstance(limit, bool)
+        or not isinstance(limit, int)
+        or not (1 <= limit <= max_limit)
+    ):
+        return (
+            0,
+            0,
+            err(
+                f"{limit_name} must be an integer between 1 and {max_limit} (got {limit}).",
+                error_type=CLIENT_ERROR,
+                retryable=False,
+                hint=f"Use {limit_name} <= {max_limit} and paginate with offset.",
+            ),
         )
     if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
-        return 0, 0, err(
-            f"offset must be a non-negative integer (got {offset}).",
-            error_type=CLIENT_ERROR,
-            retryable=False,
-            hint="Use offset=0 for the first page and advance by returned row count.",
+        return (
+            0,
+            0,
+            err(
+                f"offset must be a non-negative integer (got {offset}).",
+                error_type=CLIENT_ERROR,
+                retryable=False,
+                hint="Use offset=0 for the first page and advance by returned row count.",
+            ),
         )
     return limit, offset, None
 
@@ -689,7 +676,9 @@ def validate_response_format(
     return None
 
 
-def validate_positive_int(name: str, value: Any, *, hint: str | None = None) -> Any | None:
+def validate_positive_int(
+    name: str, value: Any, *, hint: str | None = None
+) -> Any | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         return err(
             f"{name} must be a positive integer (got {value}).",
@@ -755,7 +744,10 @@ def assess_regex_pattern(
             stack[-1] = stack[-1] or inner_has_quant
             nxt = pattern[i + 1] if i + 1 < len(pattern) else ""
             if nxt in {"+", "*", "{"} and inner_has_quant:
-                return "unsafe", "nested quantifier detected; falling back to literal match"
+                return (
+                    "unsafe",
+                    "nested quantifier detected; falling back to literal match",
+                )
             if nxt in {"+", "*", "{"}:
                 stack[-1] = True
             i += 1

@@ -24,43 +24,140 @@ _REVIEW_MD_REF = f"`{REVIEW_DIR}/review.md`"
 # canonical source is the ``noise-paths`` core pack (spec §5 row 6); when a
 # plugin host is active the pack data is consulted instead.
 _NOISE_PATH_MARKERS_FALLBACK = (
-    ".batho/", "graphify-out/", "node_modules/", "dist/", "build/",
-    "vendor/", ".venv/", "venv/", "__pycache__/", ".tox/",
-    "package-lock.json", "yarn.lock", "pipfile.lock", "poetry.lock",
-    "cargo.lock", "go.sum", "gemfile.lock", ".tsbuildinfo",
+    ".batho/",
+    "graphify-out/",
+    "node_modules/",
+    "dist/",
+    "build/",
+    "vendor/",
+    ".venv/",
+    "venv/",
+    "__pycache__/",
+    ".tox/",
+    "package-lock.json",
+    "yarn.lock",
+    "pipfile.lock",
+    "poetry.lock",
+    "cargo.lock",
+    "go.sum",
+    "gemfile.lock",
+    ".tsbuildinfo",
 )
 _NOISE_SUFFIXES_FALLBACK = (".lock", ".tsbuildinfo", ".min.js", ".map")
 _RATIONALE_PREFIXES = ("WHY:", "NOTE:", "FIXME:", "TODO:", "HACK:", "XXX:")
 
-# Dependency-manager tokens that mark a package-qualified stub id
-# (``unresolved:[<pkg> <manager> <version>] <scope>::<target>``) as an
-# EXTERNAL target — third-party/stdlib, where quarantine is a legitimate
-# disposition. Internal caller scopes never carry these tokens; an
-# unclassifiable stub counts as INTERNAL (the penalty side: degraded
-# classification under-credits quarantine rather than over-crediting it —
-# val_bpb spec VB-4). Pre-lowered at module load; O(1) set lookups.
-_DEPENDENCY_MANAGER_TOKENS = frozenset({
-    "pip", "poetry", "setuptools", "npm", "yarn", "pnpm", "cargo", "go",
-    "maven", "gradle", "gem", "bundler", "composer", "nuget", "pub",
-    "cran", "cabal", "spm", "zigmod", "rebar3", "opam", "luarocks",
-    "cpan", "julia", "agda",
-})
+# Well-known container directories whose second level carries the import
+# namespace rather than the first (``src/myapp/…`` → ``myapp``,
+# ``sdk/plugin_api/…`` → ``plugin_api``). Language-agnostic path heuristics —
+# over-inclusion is deliberate: it biases classification toward INTERNAL,
+# the conservative direction (VB-4: under-credit quarantine rather than
+# over-credit it).
+_NAMESPACE_CONTAINER_DIRS = frozenset(
+    {
+        "src",
+        "source",
+        "sdk",
+        "lib",
+        "libs",
+        "packages",
+        "apps",
+        "services",
+        "pkg",
+        "crates",
+        "modules",
+    }
+)
+
+# Receiver/relative reference shapes that are internal BY CONSTRUCTION in
+# every repo of the language — never quarantinable workload regardless of
+# the repo's package layout.
+_RECEIVER_TARGET_PREFIXES = ("self.", "this.", "super.")
 
 
-def _stub_target_is_external(e: Any) -> bool:
-    """Classify a stub's target: external (third-party/stdlib) vs internal.
+def first_party_segments_from_files(file_paths: Any) -> frozenset[str]:
+    """Derive first-party namespace roots from repo-relative file paths.
 
-    Deterministic and metadata-free: a package-qualified stub id carries a
-    dependency-manager token in its ``[<pkg> <manager> <version>]`` prefix.
+    Top-level directories, plus second-level directories under well-known
+    container dirs (``src/myapp/…`` yields both ``src`` and ``myapp``).
+    Deterministic: input order does not matter. Language-agnostic — the
+    heuristic judges path shape, never file content.
     """
+    segments: set[str] = set()
+    for raw in file_paths:
+        fp = str(raw or "").strip().strip("/")
+        if not fp:
+            continue
+        parts = [part for part in fp.split("/") if part]
+        if not parts:
+            continue
+        first = parts[0]
+        if first.startswith("."):
+            continue
+        if len(parts) == 1:
+            # A top-level module FILE (``batho_cli.py``) — its stem is an
+            # importable namespace root in most languages. Config/doc stems
+            # (``README``) over-include harmlessly: the conservative direction.
+            stem = first.split(".")[0]
+            if stem:
+                segments.add(stem.lower())
+            continue
+        segments.add(first.lower())
+        if first in _NAMESPACE_CONTAINER_DIRS and len(parts) > 2:
+            second = parts[1]
+            if second and not second.startswith(".") and "." not in second:
+                segments.add(second.lower())
+    return frozenset(segments)
+
+
+def stub_target_is_external(
+    target: str, first_party: frozenset[str] | set[str] | None = None
+) -> bool:
+    """Classify a stub target name: external namespace vs internal workload.
+
+    Externality is a property of the TARGET shape, not the importer context:
+    receiver/relative references (``self.x``, ``this.x``, ``./x``) are
+    internal in every repo; dotted targets rooted in a derived first-party
+    segment are the repo's own resolution workload; dotted targets rooted
+    elsewhere are external namespaces (third-party/stdlib); bare
+    package-manager-shaped names (``@scope/pkg``, ``hyphenated-pkg``,
+    ``host.tld/path``) are external packages. Bare simple names are
+    ambiguous and classify INTERNAL — the conservative direction (val_bpb
+    spec VB-4: degraded classification under-credits quarantine rather than
+    over-crediting it).
+    """
+    text = str(target or "").strip()
+    if not text:
+        return False
+    lowered = text.lower()
+    if lowered.startswith(_RECEIVER_TARGET_PREFIXES) or text.startswith("."):
+        return False
+    first = lowered.split(".")[0]
+    if first.startswith("@"):
+        return True
+    if first_party and first in first_party:
+        return False
+    if "." in lowered:
+        return True
+    if "/" in text or "-" in text:
+        return True
+    return False
+
+
+def _stub_target_text(e: Any) -> str:
+    """Extract the target side of a stub id (after the last ``::``)."""
     text = str(getattr(e, "id", "") or "")
     if text.startswith("unresolved:"):
-        text = text[len("unresolved:"):]
-    head = text.rsplit("::", 1)[0] if "::" in text else text
-    for token in head.lower().split():
-        if token in _DEPENDENCY_MANAGER_TOKENS:
-            return True
-    return False
+        text = text[len("unresolved:") :]
+    if "::" in text:
+        return text.rsplit("::", 1)[1]
+    return str(getattr(e, "name", "") or "")
+
+
+def _stub_target_is_external(
+    e: Any, first_party: frozenset[str] | set[str] | None = None
+) -> bool:
+    """Classify a stub entity's target: external vs internal (VB-4)."""
+    return stub_target_is_external(_stub_target_text(e), first_party)
 
 
 def _noise_sets() -> tuple[frozenset[str], frozenset[str]]:
@@ -79,9 +176,7 @@ def _noise_sets() -> tuple[frozenset[str], frozenset[str]]:
                 return markers, suffixes
         except Exception as exc:
             LOGGER.debug("noise_pack_lookup_failed", error=str(exc))
-    return frozenset(_NOISE_PATH_MARKERS_FALLBACK), frozenset(
-        _NOISE_SUFFIXES_FALLBACK
-    )
+    return frozenset(_NOISE_PATH_MARKERS_FALLBACK), frozenset(_NOISE_SUFFIXES_FALLBACK)
 
 
 def _path_matches_noise(
@@ -126,9 +221,7 @@ def _leaf_top_communities(communities: list[dict], k: int = 5) -> list[dict]:
     Sorted by entity_count desc, tie-break community_id asc; label fallback
     llm_label ?? heuristic_label ?? name."""
     live = [c for c in communities if c.get("absorbed_into") is None]
-    interior_ids = {
-        c.get("parent_id") for c in live if c.get("parent_id") is not None
-    }
+    interior_ids = {c.get("parent_id") for c in live if c.get("parent_id") is not None}
     return [
         {
             "community_id": c.get("community_id"),
@@ -155,8 +248,7 @@ def community_summary_payload(communities: list[dict]) -> dict:
     contain the just-created tombstones by construction."""
     live = [c for c in communities if c.get("absorbed_into") is None]
     comm_singletons = sum(
-        1 for c in live
-        if (c.get("entity_count") or 0) <= 1 or c.get("is_singleton")
+        1 for c in live if (c.get("entity_count") or 0) <= 1 or c.get("is_singleton")
     )
     return {
         "count": len(live),
@@ -164,6 +256,80 @@ def community_summary_payload(communities: list[dict]) -> dict:
         "singleton_ratio": round(comm_singletons / len(live), 3) if live else None,
         "top": _leaf_top_communities(live),
     }
+
+
+def sample_entity_id(entity) -> str:
+    """Entity id accessor tolerant of object- and dict-shaped records."""
+    if isinstance(entity, dict):
+        return str(entity.get("entity_id") or entity.get("id") or "")
+    return str(getattr(entity, "id", "") or "")
+
+
+def stratified_sample_ids(ents, key_fn, k):
+    """Deterministic proportional sample across key_fn strata.
+
+    First-k-in-iteration-order sampling surfaces whatever clumps first in
+    extraction order — for stub populations that is the exotic minority
+    tail, which misrepresents the population agents author rules from.
+    Slots are allocated proportionally across strata (largest remainder;
+    ties by larger stratum then key asc); within a stratum the first
+    members by sorted entity id are chosen. Same input ⇒ byte-identical
+    output. Members may be entity objects or record dicts.
+    """
+    if k <= 0 or not ents:
+        return []
+    if len(ents) <= k:
+        return sorted(sample_entity_id(e) for e in ents)
+    strata: dict[str, list] = {}
+    for e in ents:
+        strata.setdefault(key_fn(e), []).append(e)
+    total = len(ents)
+    alloc: dict[str, int] = {}
+    order: list[tuple[float, int, str]] = []
+    for key, members in strata.items():
+        share = len(members) * k / total
+        floor = min(int(share), len(members))
+        alloc[key] = floor
+        order.append((share - floor, len(members), key))
+    order.sort(key=lambda t: (-t[0], -t[1], t[2]))
+    leftover = k - sum(alloc.values())
+    while leftover > 0:
+        progressed = False
+        for _frac, size, key in order:
+            if leftover <= 0:
+                break
+            if alloc[key] < size:
+                alloc[key] += 1
+                leftover -= 1
+                progressed = True
+        if not progressed:
+            break
+    out: list[str] = []
+    for key in sorted(strata, key=lambda kk: (-len(strata[kk]), kk)):
+        members = sorted(strata[key], key=sample_entity_id)
+        out.extend(sample_entity_id(e) for e in members[: alloc[key]])
+    return sorted(out)
+
+
+def stub_class_key_from_name(name: str) -> str:
+    """Target-shape stratum key for one stub name.
+
+    Dotted targets group by first segment (`batho`, `self`, `db`); bare
+    targets keep their full name (identical bare names across call sites
+    are one meaningful class); dot-prefixed relative imports group as a
+    single class.
+    """
+    name = str(name or "")
+    if name.startswith("."):
+        return "<relative>"
+    return name.partition(".")[0]
+
+
+def stub_class_key(entity) -> str:
+    """Stratum key for unresolved-stub samples — object or dict record."""
+    if isinstance(entity, dict):
+        return stub_class_key_from_name(str(entity.get("name") or ""))
+    return stub_class_key_from_name(str(getattr(entity, "name", "") or ""))
 
 
 def build_gap_report(
@@ -187,9 +353,7 @@ def build_gap_report(
     if run_uuid is None:
         run_uuid = db.get_latest_run_id()
         if run_uuid is None:
-            raise RuntimeError(
-                "No artifact run found — run `batho build` first."
-            )
+            raise RuntimeError("No artifact run found — run `batho build` first.")
     if run_internal_id is None:
         run_internal_id = db.get_run_internal_id(run_uuid)
     if root is None:
@@ -236,7 +400,9 @@ def build_gap_report(
         not in ("resolved", "pruned")
     ]
     unresolved_names = Counter(e.name for e in unresolved)
-    external = [e for e in entities if "external" in str(getattr(e, "type", "")).lower()]
+    external = [
+        e for e in entities if "external" in str(getattr(e, "type", "")).lower()
+    ]
 
     # Resolution-quality metrics (T5 persistence): stub states, dangling
     # edges, and stub→stub/self pollution — the write-side health numbers.
@@ -260,18 +426,24 @@ def build_gap_report(
             stub_to_stub += 1
     # Quarantined-stub disposition split (val_bpb VB-4): external quarantine
     # is a legitimate closure; internal quarantine HIDES work — the `hidden`
-    # pressure axis counts only the internal side.
+    # pressure axis counts only the internal side. First-party namespace
+    # roots derive from the repo's own file layout (population scan, once)
+    # — never from the importer context embedded in stub ids.
+    first_party = first_party_segments_from_files(
+        eid_to_relfile.values() if eid_to_relfile else ()
+    )
     quarantined_internal_stubs = 0
     quarantined_external_stubs = 0
     for e in unresolved_all:
         if not _is_quarantined(e):
             continue
-        if _stub_target_is_external(e):
+        if _stub_target_is_external(e, first_party):
             quarantined_external_stubs += 1
         else:
             quarantined_internal_stubs += 1
     dangling_edges = sum(
-        1 for r in graph.relationships
+        1
+        for r in graph.relationships
         if str(getattr(r, "source_id", "")).startswith("unresolved:")
         or str(getattr(r, "target_id", "")).startswith("unresolved:")
     )
@@ -289,7 +461,8 @@ def build_gap_report(
         return not text.startswith("unresolved:") and text not in entity_ids
 
     dangling_edges_broken = sum(
-        1 for r in graph.relationships
+        1
+        for r in graph.relationships
         if _is_broken_endpoint(getattr(r, "source_id", ""))
         or _is_broken_endpoint(getattr(r, "target_id", ""))
     )
@@ -303,14 +476,9 @@ def build_gap_report(
     def _is_noise(rel_path: str) -> bool:
         return _path_matches_noise(rel_path, noise_markers, noise_suffix_tuple)
 
-    noise_ents = [
-        e for e in entities
-        if _is_noise(eid_to_relfile.get(e.id, ""))
-    ]
+    noise_ents = [e for e in entities if _is_noise(eid_to_relfile.get(e.id, ""))]
     noise_by_dir = Counter(
-        eid_to_relfile[e.id].split("/")[0]
-        for e in noise_ents
-        if e.id in eid_to_relfile
+        eid_to_relfile[e.id].split("/")[0] for e in noise_ents if e.id in eid_to_relfile
     )
 
     # --- coverage stats ---
@@ -323,20 +491,18 @@ def build_gap_report(
     domain_tagged = sum(1 for e in entities if _meta(e, "bsg.domain"))
     service_tagged = sum(1 for e in entities if _meta(e, "bsg.service_tag"))
     quarantined = sum(
-        1 for e in entities
-        if _meta(e, "bsg.noise") or _meta(e, "bsg.quarantined")
+        1 for e in entities if _meta(e, "bsg.noise") or _meta(e, "bsg.quarantined")
     )
 
     # vendor/generated-looking files categorized as SOURCE — count ALL
-    # matches (magnitude matters); samples stay capped for readability.
-    miscat_count = 0
-    miscat_samples = []
-    for e in entities:
-        rel = eid_to_relfile.get(e.id, "")
-        if _is_noise(rel) and str(_meta(e, "bsg.category") or "").upper() == "SOURCE":
-            miscat_count += 1
-            if len(miscat_samples) < sample_k:
-                miscat_samples.append(e.id)
+    # matches (magnitude matters); samples are stratified per top dir.
+    miscat_ents = [
+        e
+        for e in entities
+        if _is_noise(eid_to_relfile.get(e.id, ""))
+        and str(_meta(e, "bsg.category") or "").upper() == "SOURCE"
+    ]
+    miscat_count = len(miscat_ents)
 
     # --- degree distribution (fan-in, including zero-inbound entities) ---
     inbound = Counter(r.target_id for r in graph.relationships)
@@ -347,14 +513,12 @@ def build_gap_report(
         **_pctiles(degrees),
     }
     top_inbound = [
-        {"entity_id": eid, "inbound": c}
-        for eid, c in inbound.most_common(top_n)
+        {"entity_id": eid, "inbound": c} for eid, c in inbound.most_common(top_n)
     ]
 
     # --- comment-block density + rationale patterns ---
     comment_ents = [
-        e for e in entities
-        if "comment" in str(getattr(e, "type", "")).lower()
+        e for e in entities if "comment" in str(getattr(e, "type", "")).lower()
     ]
     rationale = Counter()
     for e in comment_ents:
@@ -412,16 +576,12 @@ def build_gap_report(
             elif base == marker or lp.endswith(marker):
                 manifests_found[fp] = eco
 
-    top_level_dirs = sorted(
-        {fp.split("/")[0] for fp in tracked_paths if "/" in fp}
-    )
+    top_level_dirs = sorted({fp.split("/")[0] for fp in tracked_paths if "/" in fp})
 
     # --- communities ---
     communities = []
     try:
-        communities = db.read_table(
-            "communities", raise_on_error=True
-        ).to_pylist()
+        communities = db.read_table("communities", raise_on_error=True).to_pylist()
     except Exception as exc:
         LOGGER.warning(
             "gap_report_communities_read_failed",
@@ -433,59 +593,79 @@ def build_gap_report(
     # --- gap synthesis ---
     gaps = []
 
-    def _samples(ents, k=sample_k):
-        return [e.id for e in ents[:k]]
+    def _topdir_key(entity) -> str:
+        rel = eid_to_relfile.get(entity.id, "")
+        return rel.split("/")[0] if "/" in rel else rel or "<unknown>"
 
     noise_unquarantined = [
-        e for e in noise_ents
+        e
+        for e in noise_ents
         if not (_meta(e, "bsg.noise") or _meta(e, "bsg.quarantined"))
     ]
     if noise_unquarantined:
-        gaps.append({
-            "gap": "noise_path_entities_not_quarantined",
-            "count": len(noise_unquarantined),
-            "samples": _samples(noise_unquarantined),
-            "by_top_dir": dict(noise_by_dir.most_common(10)),
-            "suggested_rule_shape": "file_patterns -> bsg.noise + bsg.quarantined",
-        })
+        gaps.append(
+            {
+                "gap": "noise_path_entities_not_quarantined",
+                "count": len(noise_unquarantined),
+                "samples": stratified_sample_ids(noise_unquarantined, _topdir_key, sample_k),
+                "samples_method": "stratified:top-dir",
+                "by_top_dir": dict(noise_by_dir.most_common(10)),
+                "suggested_rule_shape": "file_patterns -> bsg.noise + bsg.quarantined",
+            }
+        )
     if unresolved and total:
         ratio = len(unresolved) / total
-        gaps.append({
-            "gap": "unresolved_stub_density",
-            "count": len(unresolved),
-            "ratio": round(ratio, 4),
-            "quarantined_stubs": len(unresolved_all) - len(unresolved),
-            "top_targets": dict(unresolved_names.most_common(top_n)),
-            "samples": _samples(unresolved),
-            "suggested_rule_shape": (
-                "targeted name_patterns per top target -> import-map "
-                "resolution (pending stubs may still resolve); "
-                "permanently-unresolvable classes -> bsg.quarantined"
-            ),
-        })
+        stub_strata = Counter(stub_class_key(e) for e in unresolved)
+        gaps.append(
+            {
+                "gap": "unresolved_stub_density",
+                "count": len(unresolved),
+                "ratio": round(ratio, 4),
+                "quarantined_stubs": len(unresolved_all) - len(unresolved),
+                "top_targets": dict(unresolved_names.most_common(top_n)),
+                "samples": stratified_sample_ids(unresolved, stub_class_key, sample_k),
+                "samples_method": "stratified:target-shape",
+                "sample_strata": dict(stub_strata.most_common(15)),
+                "suggested_rule_shape": (
+                    "targeted name_patterns per top target -> import-map "
+                    "resolution (pending stubs may still resolve); "
+                    "permanently-unresolvable classes -> bsg.quarantined"
+                ),
+            }
+        )
     uncategorized = total - categorized
     if total and uncategorized / total > 0.5:
-        gaps.append({
-            "gap": "low_category_coverage",
-            "count": uncategorized,
-            "uncategorized_pct": round(100 * uncategorized / total, 1),
-            "suggested_rule_shape": "file_patterns -> assign_category (TEST/DOC/CONFIG/GENERATED/VENDOR)",
-        })
-    if miscat_samples:
-        gaps.append({
-            "gap": "generated_or_vendor_files_marked_source",
-            "count": miscat_count,
-            "samples": miscat_samples,
-            "suggested_rule_shape": "file_patterns -> assign_category:GENERATED/VENDOR",
-        })
+        gaps.append(
+            {
+                "gap": "low_category_coverage",
+                "count": uncategorized,
+                "uncategorized_pct": round(100 * uncategorized / total, 1),
+                "suggested_rule_shape": "file_patterns -> assign_category (TEST/DOC/CONFIG/GENERATED/VENDOR)",
+            }
+        )
+    if miscat_ents:
+        miscat_samples = stratified_sample_ids(miscat_ents, _topdir_key, sample_k)
+        gaps.append(
+            {
+                "gap": "generated_or_vendor_files_marked_source",
+                "count": miscat_count,
+                "samples": miscat_samples,
+                "samples_method": "stratified:top-dir",
+                "suggested_rule_shape": "file_patterns -> assign_category:GENERATED/VENDOR",
+            }
+        )
+    else:
+        miscat_samples = []
     if total and domain_tagged / total < 0.5 and len(top_level_dirs) >= 3:
-        gaps.append({
-            "gap": "domain_taxonomy_missing",
-            "count": total - domain_tagged,
-            "domain_coverage_pct": round(100 * domain_tagged / max(total, 1), 1),
-            "top_level_dirs": top_level_dirs[:20],
-            "suggested_rule_shape": "file_patterns per top-level dir -> metadata:{bsg.domain: <name>} (feeds L0 community tier)",
-        })
+        gaps.append(
+            {
+                "gap": "domain_taxonomy_missing",
+                "count": total - domain_tagged,
+                "domain_coverage_pct": round(100 * domain_tagged / max(total, 1), 1),
+                "top_level_dirs": top_level_dirs[:20],
+                "suggested_rule_shape": "file_patterns per top-level dir -> metadata:{bsg.domain: <name>} (feeds L0 community tier)",
+            }
+        )
 
     return {
         "schema_version": "enrich-profile.v1",
@@ -515,6 +695,7 @@ def build_gap_report(
             ),
             "quarantined_internal_stubs": quarantined_internal_stubs,
             "quarantined_external_stubs": quarantined_external_stubs,
+            "first_party_segments": sorted(first_party),
         },
         "entity_type_distribution": dict(type_dist.most_common()),
         "noise": {
@@ -585,8 +766,7 @@ def render_gaps_section(report: dict) -> str:
         if g.get("ratio") is not None:
             count += f" ({round(100 * g['ratio'], 1)}%)"
         lines.append(
-            f"| `{g['gap']}` | {count} "
-            f"| `{g.get('suggested_rule_shape', '')}` |"
+            f"| `{g['gap']}` | {count} " f"| `{g.get('suggested_rule_shape', '')}` |"
         )
     lines.append("")
     for i, g in enumerate(gaps, 1):
@@ -597,8 +777,10 @@ def render_gaps_section(report: dict) -> str:
         samples = g.get("samples") or []
         if samples:
             if len(samples) > 3:
+                method = g.get("samples_method")
+                method_note = f" — {method}" if method else ""
                 lines += [
-                    f"_samples (3 of {len(samples)} — full set: "
+                    f"_samples (3 of {len(samples)}{method_note} — full set: "
                     "`enrich_profile.gaps` run artifact):_",
                     "",
                 ]
@@ -645,19 +827,17 @@ def render_overview_md(
         actionable.append(f"{len(report['gaps'])} gaps")
     if score and score.get("rules"):
         revisit = sum(
-            1 for r in score["rules"]
+            1
+            for r in score["rules"]
             if r["verdict"] in ("regenerate", "disable", "stale")
         )
         if revisit:
             actionable.append(f"{revisit} rules to revisit")
     if community_review and community_review.get("candidates"):
-        actionable.append(
-            f"{community_review['candidates']} community candidates"
-        )
+        actionable.append(f"{community_review['candidates']} community candidates")
     if actionable:
         lines += [
-            f"> Actionables live in {_REVIEW_MD_REF} "
-            f"({' · '.join(actionable)})."
+            f"> Actionables live in {_REVIEW_MD_REF} " f"({' · '.join(actionable)})."
         ]
     lines += ["", "---", ""]
 
@@ -708,14 +888,14 @@ def render_overview_md(
             # extension + count, not the raw dict.
             cats_items = [
                 (str(c.get("extension") or "?"), c.get("count"))
-                for c in cats if isinstance(c, dict)
+                for c in cats
+                if isinstance(c, dict)
             ]
             cats_items.sort(key=lambda kv: -(kv[1] or 0))
     if cats_items:
         shown = cats_items[:12]
         chips = " · ".join(
-            f"`{k}` {_fmt(v)}" if v is not None else f"`{k}`"
-            for k, v in shown
+            f"`{k}` {_fmt(v)}" if v is not None else f"`{k}`" for k, v in shown
         )
         comp += [
             f"**File Categories** ({len(shown)} of {len(cats_items)})",
@@ -765,14 +945,10 @@ def render_overview_md(
     states_str = " · ".join(f"{k} {_fmt(v)}" for k, v in sorted(stub_states.items()))
     noise = report["noise"]
     noise_assessment = (
-        f"→ {_REVIEW_MD_REF} §Gaps"
-        if noise["unquarantined_noise"]
-        else "clean"
+        f"→ {_REVIEW_MD_REF} §Gaps" if noise["unquarantined_noise"] else "clean"
     )
     stub_assessment = (
-        f"→ {_REVIEW_MD_REF} §Gaps"
-        if "unresolved_stub_density" in gap_names
-        else "—"
+        f"→ {_REVIEW_MD_REF} §Gaps" if "unresolved_stub_density" in gap_names else "—"
     )
     lines += [
         "## Structure Health",

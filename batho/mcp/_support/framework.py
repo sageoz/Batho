@@ -35,9 +35,11 @@ def try_enumerate_app_components(app: Any) -> tuple[Any, ...] | None:
     except RuntimeError as exc:
         LOGGER.warning(
             "mcp_component_enumeration_degraded",
-            error_type=type(exc.__cause__).__name__
-            if exc.__cause__ is not None
-            else type(exc).__name__,
+            error_type=(
+                type(exc.__cause__).__name__
+                if exc.__cause__ is not None
+                else type(exc).__name__
+            ),
         )
         return None
 

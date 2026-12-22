@@ -7,8 +7,8 @@ leak out of this layer.
 
 from __future__ import annotations
 
-from enum import Enum, auto, IntFlag
 import re
+from enum import Enum, IntFlag, auto
 from pathlib import Path
 from typing import Any
 
@@ -132,6 +132,7 @@ class PackageManager(str, Enum):
     AGDA = "agda"
     UNKNOWN = "unknown"
 
+
 class PackageMetadata(BaseModel):
     model_config = {"frozen": True, "extra": "allow", "slots": True}
 
@@ -148,7 +149,7 @@ class PackageMetadata(BaseModel):
             "manager": self.manager.value,
             "name": self.name,
             "version": self.version,
-            "source": self.source
+            "source": self.source,
         }
 
     @classmethod
@@ -157,16 +158,20 @@ class PackageMetadata(BaseModel):
             manager=PackageManager(data["manager"]),
             name=data["name"],
             version=data["version"],
-            source=data.get("source")
+            source=data.get("source"),
         )
+
 
 def detect_package_from_config(root_path: Path) -> PackageMetadata | None:
     """Helper function to detect package metadata from configuration files."""
     from batho.modules.dependency.manifest_parser import ManifestParser
+
     return ManifestParser.detect_project_metadata(root_path)
+
 
 class SymbolRole(IntFlag):
     """Semantic roles for symbol occurrences, based on SCIP specification."""
+
     Definition = 1
     Import = 2
     WriteAccess = 4
@@ -205,8 +210,10 @@ class SymbolRole(IntFlag):
             roles.append("Heuristic")
         return ", ".join(roles) if roles else "None"
 
+
 class DescriptorSuffix(Enum):
     """Descriptor suffixes for hierarchical symbol encoding."""
+
     NAMESPACE = "/"
     TYPE = "#"
     TERM = "."
@@ -215,6 +222,7 @@ class DescriptorSuffix(Enum):
     @property
     def value(self) -> str:
         return self._value_
+
 
 def build_descriptor(name: str, suffix: DescriptorSuffix) -> str:
     """
@@ -237,9 +245,10 @@ def build_descriptor(name: str, suffix: DescriptorSuffix) -> str:
     # parameter-hash suffixes. The first character may be a Unicode letter,
     # underscore, or '$'; subsequent characters may also include digits and the
     # parameter-hash brackets.
-    if not re.match(r'^(?:[^\W0-9]|\$)[\w\$\[\]]*$', name, re.UNICODE):
+    if not re.match(r"^(?:[^\W0-9]|\$)[\w\$\[\]]*$", name, re.UNICODE):
         raise ValueError(f"Invalid identifier: {name}")
     return f"{name}{suffix.value}"
+
 
 def generate_hierarchical_id(
     package: PackageMetadata | None,
@@ -265,13 +274,16 @@ def generate_hierarchical_id(
     else:
         prefix = "batho local project 0.0.0 "
 
-    descriptor_str = "".join([
-        build_descriptor(name, suffix) for name, suffix in descriptors
-    ])
+    descriptor_str = "".join(
+        [build_descriptor(name, suffix) for name, suffix in descriptors]
+    )
 
     return prefix + descriptor_str
 
-def parse_hierarchical_id(id: str) -> tuple[PackageMetadata | None, list[tuple[str, DescriptorSuffix]]]:
+
+def parse_hierarchical_id(
+    id: str,
+) -> tuple[PackageMetadata | None, list[tuple[str, DescriptorSuffix]]]:
     """
     Parse a hierarchical ID back into components.
 
@@ -289,15 +301,13 @@ def parse_hierarchical_id(id: str) -> tuple[PackageMetadata | None, list[tuple[s
 
     try:
         package = PackageMetadata(
-            manager=PackageManager(manager),
-            name=name,
-            version=version
+            manager=PackageManager(manager), name=name, version=version
         )
     except ValueError:
         package = None
 
     descriptors = []
-    pattern = re.compile(r'([a-zA-Z_\$][a-zA-Z0-9_\$\[\]]*)(\(\)\.|\/|#|\.)')
+    pattern = re.compile(r"([a-zA-Z_\$][a-zA-Z0-9_\$\[\]]*)(\(\)\.|\/|#|\.)")
     matches = list(pattern.finditer(descriptor_str))
 
     reconstructed = "".join(m.group(0) for m in matches)
@@ -369,6 +379,7 @@ def build_relationship_id(
     ]
     return "|".join(parts)
 
+
 # --------------------------------------------------------------------------
 # Enums
 # --------------------------------------------------------------------------
@@ -404,7 +415,9 @@ class EntityType(Enum):
     SETTING = auto()  # Key-value pairs (JSON, YAML, TOML)
     SECTION = auto()  # Named sections/objects
     ELEMENT = auto()  # HTML/CSS/Markdown structural elements
-    ATTRIBUTE = auto()  # Deprecated (T14): reserved-as-unused; HTML attrs live in element metadata
+    ATTRIBUTE = (
+        auto()
+    )  # Deprecated (T14): reserved-as-unused; HTML attrs live in element metadata
     DOCUMENT = auto()  # Document-level entity
     SYNTAX_GLUE = auto()  # whitespace, comments, non-semantic segments
     GLOBAL_STATEMENT = auto()  # Deprecated (T14): reserved-as-unused, never emitted
@@ -445,52 +458,64 @@ class EntityCategory(Enum):
 
 # Mapping from EntityCategory to its member EntityType values.
 ENTITY_CATEGORIES: dict[EntityCategory, frozenset[EntityType]] = {
-    EntityCategory.CODE: frozenset({
-        EntityType.FUNCTION,
-        EntityType.METHOD,
-        EntityType.CLASS,
-        EntityType.STRUCT,
-        EntityType.INTERFACE,
-        EntityType.TRAIT,
-        EntityType.ENUM,
-        EntityType.TYPE_ALIAS,
-        EntityType.FIELD,
-        EntityType.CONSTANT,
-        EntityType.VARIABLE,
-        EntityType.MODULE,
-        EntityType.NAMESPACE,
-        EntityType.ENTRY_POINT,
-        EntityType.PROPERTY,
-        EntityType.CONSTRUCTOR,
-        EntityType.ENUM_MEMBER,
-        EntityType.PARAMETER,
-        EntityType.TYPE_PARAMETER,
-    }),
-    EntityCategory.EXTERNAL: frozenset({
-        EntityType.EXTERNAL_SYMBOL,
-    }),
-    EntityCategory.INFRASTRUCTURE: frozenset({
-        EntityType.INFRASTRUCTURE_CONFIG,
-        EntityType.ENVIRONMENT_VARIABLE,
-    }),
-    EntityCategory.MARKUP: frozenset({
-        EntityType.SETTING,
-        EntityType.SECTION,
-        EntityType.ELEMENT,
-        EntityType.DOCUMENT,
-    }),
-    EntityCategory.STRUCTURAL: frozenset({
-        EntityType.SYNTAX_GLUE,
-        EntityType.COMMENT_BLOCK,
-    }),
+    EntityCategory.CODE: frozenset(
+        {
+            EntityType.FUNCTION,
+            EntityType.METHOD,
+            EntityType.CLASS,
+            EntityType.STRUCT,
+            EntityType.INTERFACE,
+            EntityType.TRAIT,
+            EntityType.ENUM,
+            EntityType.TYPE_ALIAS,
+            EntityType.FIELD,
+            EntityType.CONSTANT,
+            EntityType.VARIABLE,
+            EntityType.MODULE,
+            EntityType.NAMESPACE,
+            EntityType.ENTRY_POINT,
+            EntityType.PROPERTY,
+            EntityType.CONSTRUCTOR,
+            EntityType.ENUM_MEMBER,
+            EntityType.PARAMETER,
+            EntityType.TYPE_PARAMETER,
+        }
+    ),
+    EntityCategory.EXTERNAL: frozenset(
+        {
+            EntityType.EXTERNAL_SYMBOL,
+        }
+    ),
+    EntityCategory.INFRASTRUCTURE: frozenset(
+        {
+            EntityType.INFRASTRUCTURE_CONFIG,
+            EntityType.ENVIRONMENT_VARIABLE,
+        }
+    ),
+    EntityCategory.MARKUP: frozenset(
+        {
+            EntityType.SETTING,
+            EntityType.SECTION,
+            EntityType.ELEMENT,
+            EntityType.DOCUMENT,
+        }
+    ),
+    EntityCategory.STRUCTURAL: frozenset(
+        {
+            EntityType.SYNTAX_GLUE,
+            EntityType.COMMENT_BLOCK,
+        }
+    ),
 }
 
-DEPRECATED_ENTITY_TYPES: frozenset[EntityType] = frozenset({
-    EntityType.UNRESOLVED,
-    EntityType.ATTRIBUTE,
-    EntityType.GLOBAL_STATEMENT,
-    EntityType.IMPORT_BLOCK,
-})
+DEPRECATED_ENTITY_TYPES: frozenset[EntityType] = frozenset(
+    {
+        EntityType.UNRESOLVED,
+        EntityType.ATTRIBUTE,
+        EntityType.GLOBAL_STATEMENT,
+        EntityType.IMPORT_BLOCK,
+    }
+)
 
 # T13/T14: Legacy serialized type names remapped on deserialization.
 # ``unresolved`` entities are treated as EXTERNAL_SYMBOL (T13); the other
@@ -501,9 +526,7 @@ _LEGACY_ENTITY_TYPE_MAP: dict[str, EntityType] = {
 
 # Pre-built reverse lookup cache: EntityType → EntityCategory
 _ENTITY_TYPE_TO_CATEGORY: dict[EntityType, EntityCategory] = {
-    et: cat
-    for cat, types in ENTITY_CATEGORIES.items()
-    for et in types
+    et: cat for cat, types in ENTITY_CATEGORIES.items() for et in types
 }
 
 
@@ -517,18 +540,24 @@ class RelationshipType(Enum):
     USES = auto()
     CONTAINS = auto()
     REFERENCES = auto()  # Legacy — kept for backward compat; new edges use READS/WRITES
-    READS = auto()       # T09: Read access (replaces ref.read → REFERENCES)
-    WRITES = auto()      # T09: Write access (replaces ref.write → REFERENCES)
+    READS = auto()  # T09: Read access (replaces ref.read → REFERENCES)
+    WRITES = auto()  # T09: Write access (replaces ref.write → REFERENCES)
     DEFINES = auto()
     CALLED_BY = auto()  # Deprecated (T15): use CALLS + relation_direction="incoming"
-    IMPORTED_BY = auto()  # Deprecated (T15): use IMPORTS + relation_direction="incoming"
+    IMPORTED_BY = (
+        auto()
+    )  # Deprecated (T15): use IMPORTS + relation_direction="incoming"
     OVERRIDES = auto()
     STACK_BOUNDARY = auto()
     WRAPPED_BY = auto()
     DEPENDS_ON_API = auto()
-    REFERENCED_IN = auto()  # Deprecated (T15): use READS + relation_direction="incoming"
+    REFERENCED_IN = (
+        auto()
+    )  # Deprecated (T15): use READS + relation_direction="incoming"
     CLEANED_BY = auto()
-    CONTAINED_WITHIN = auto()  # Deprecated (T15): use CONTAINS + relation_direction="incoming"
+    CONTAINED_WITHIN = (
+        auto()
+    )  # Deprecated (T15): use CONTAINS + relation_direction="incoming"
     # Markup / Config
     HAS_ATTRIBUTE = auto()
     LINKS_TO = auto()
@@ -675,7 +704,7 @@ class Entity(BaseModel):
             start_line=self.start_line,
             end_line=self.end_line,
         )
-    
+
     @property
     def fqn(self) -> str | None:
         """Fully qualified name of the entity."""
@@ -693,7 +722,10 @@ class Entity(BaseModel):
         carry UNRESOLVED stubs (the enum value is deprecated but kept). Both are
         recognized via the stable ``unresolved:`` ID prefix.
         """
-        return self.type in (EntityType.UNRESOLVED, EntityType.EXTERNAL_SYMBOL) and self.id.startswith("unresolved:")
+        return self.type in (
+            EntityType.UNRESOLVED,
+            EntityType.EXTERNAL_SYMBOL,
+        ) and self.id.startswith("unresolved:")
 
     def compute_content_hash(self) -> str:
         """Return a SHA256 hash of the raw content bytes."""
@@ -784,7 +816,11 @@ class Entity(BaseModel):
                 {
                     "raw_content": self.raw_content,
                     "content_hash": self.content_hash,
-                    "raw_bytes": self.raw_bytes if (self.raw_bytes is not None and self.raw_content is None) else None,
+                    "raw_bytes": (
+                        self.raw_bytes
+                        if (self.raw_bytes is not None and self.raw_content is None)
+                        else None
+                    ),
                     "leading_whitespace": self.leading_whitespace,
                     "trailing_whitespace": self.trailing_whitespace,
                     # Note: ast_node_type is already in the base payload above;
@@ -935,7 +971,7 @@ class Relationship(BaseModel):
     @property
     def id(self) -> str:
         """Generate a unique, deterministic ID for this relationship.
-        
+
         Includes line_number from metadata to differentiate multiple references
         to the same target from the same source (e.g., multiple calls to foo()).
         """
@@ -1044,9 +1080,12 @@ class FileSnapshot(BaseModel):
     updated_at: str | None = None
 
     @classmethod
-    def create_opaque(cls, file_path: str, content: bytes, file_size: int | None = None) -> FileSnapshot:
+    def create_opaque(
+        cls, file_path: str, content: bytes, file_size: int | None = None
+    ) -> FileSnapshot:
         """Create a FileSnapshot for unindexable/opaque files."""
-        from batho.utils.hash import is_binary, compute_bytes_hash
+        from batho.utils.hash import compute_bytes_hash, is_binary
+
         encoding = "binary" if is_binary(content) else "utf-8"
         size = file_size if file_size is not None else len(content)
         return cls(

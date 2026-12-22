@@ -22,11 +22,11 @@ from typing import Any, Callable, NamedTuple
 import msgpack
 import orjson
 
+from batho.core.schemas import Entity, EntityType, FileSnapshot, Relationship
+from batho.modules.extraction.extractor import ASTExtractor
 from batho.modules.storage.cache.unified_cache import (
     BathoCache,
 )
-from batho.modules.extraction.extractor import ASTExtractor
-from batho.core.schemas import Entity, EntityType, FileSnapshot, Relationship
 from batho.utils.file_io import read_file_bytes
 from batho.utils.logging import configure_logging, get_logger
 from batho.utils.memory_monitor import cap_workers_by_ram
@@ -92,9 +92,14 @@ def _canonical_relative_path(filepath: str, root_path: str | None) -> str:
         root_norm = str(root_path).replace("\\", "/").rstrip("/")
         prefix = root_norm + "/"
         if normalized.startswith(prefix):
-            return normalized[len(prefix):]
+            return normalized[len(prefix) :]
         try:
-            return Path(filepath).resolve().relative_to(Path(root_path).resolve()).as_posix()
+            return (
+                Path(filepath)
+                .resolve()
+                .relative_to(Path(root_path).resolve())
+                .as_posix()
+            )
         except (ValueError, OSError):
             return normalized
     return normalized
@@ -117,7 +122,9 @@ def _lang_to_manager(lang: str) -> str | None:
             if manager:
                 return str(manager)
         except Exception as exc:
-            logger.debug("lang_to_manager_pack_lookup_failed", lang=lang, error=str(exc))
+            logger.debug(
+                "lang_to_manager_pack_lookup_failed", lang=lang, error=str(exc)
+            )
     return _LANG_TO_MANAGER.get(lang)
 
 
@@ -143,6 +150,7 @@ def _package_for_file(
     from batho.modules.extraction.submodules.parser_factory.registry import (
         get_language_for_extension,
     )
+
     lang = get_language_for_extension(p.suffix.lower()) or ""
     manager = _lang_to_manager(lang)
 
@@ -257,9 +265,7 @@ def _serialize_extraction_result(
     relationships = sorted(
         relationships,
         key=lambda rel: (
-            rel.metadata.get("line_number", 0)
-            if isinstance(rel.metadata, dict)
-            else 0,
+            rel.metadata.get("line_number", 0) if isinstance(rel.metadata, dict) else 0,
             rel.reference_start_byte if rel.reference_start_byte is not None else -1,
             rel.source_id,
             rel.target_id,
@@ -322,15 +328,22 @@ def _serialize_extraction_result(
         agent_dict["content_hash"] = e.content_hash
         agent_entities.append(agent_dict)
     storage_entities = [e.to_dict(view="storage") for e in entities]
-    agent_blob = zstd_compressor.compress(msgpack.packb(_minify_graph_payload({"entities": agent_entities})))
-    storage_blob = zstd_compressor.compress(msgpack.packb(_minify_graph_payload({"entities": storage_entities})))
+    agent_blob = zstd_compressor.compress(
+        msgpack.packb(_minify_graph_payload({"entities": agent_entities}))
+    )
+    storage_blob = zstd_compressor.compress(
+        msgpack.packb(_minify_graph_payload({"entities": storage_entities}))
+    )
 
-    rel_bytes = zstd_compressor.compress(msgpack.packb([r.to_dict() for r in relationships]))
+    rel_bytes = zstd_compressor.compress(
+        msgpack.packb([r.to_dict() for r in relationships])
+    )
 
     # Build global manifest of exported symbols
     global_manifest = [
         {"name": ent.name, "id": ent.id, "type": ent.type.value}
-        for ent in entities if ent.metadata.get("is_exported")
+        for ent in entities
+        if ent.metadata.get("is_exported")
     ]
 
     # Calculate local hits from entity metadata. Per-rule hit counts are
@@ -349,7 +362,14 @@ def _serialize_extraction_result(
     local_hits["rules_applied"] = len(rules_applied_set)
     local_hits["rule_hits"] = rule_hits
 
-    return hollow_bytes, rel_bytes, agent_blob, storage_blob, global_manifest, local_hits
+    return (
+        hollow_bytes,
+        rel_bytes,
+        agent_blob,
+        storage_blob,
+        global_manifest,
+        local_hits,
+    )
 
 
 def _enrich_cached_entities(
@@ -384,7 +404,9 @@ def _enrich_cached_entities(
     # ------------------------------------------------------------------
     # Step 1: Byte-level enrichment (raw_content / raw_bytes / content_hash)
     # ------------------------------------------------------------------
-    raw_data: list[tuple[str, str | None, bytes | None]] = []  # (decoded, c_hash, raw_bytes)
+    raw_data: list[tuple[str, str | None, bytes | None]] = (
+        []
+    )  # (decoded, c_hash, raw_bytes)
     for entity in entities:
         start_byte = min(max(0, entity.start_byte), content_len)
         end_byte = min(max(start_byte, entity.end_byte), content_len)
@@ -458,7 +480,7 @@ def _enrich_cached_entities(
             i = start_byte - 1
             while i >= limit_left and content[i] in ws_set:
                 i -= 1
-            leading_bytes = content[i + 1:start_byte]
+            leading_bytes = content[i + 1 : start_byte]
             leading_ws_bytes[orig_idx] = leading_bytes
             leading_list[orig_idx] = leading_bytes.decode("utf-8", errors="replace")
 
@@ -481,7 +503,9 @@ def _enrich_cached_entities(
             j = end_byte
             while j < limit_right and content[j] in ws_set:
                 j += 1
-            trailing_list[orig_idx] = content[end_byte:j].decode("utf-8", errors="replace")
+            trailing_list[orig_idx] = content[end_byte:j].decode(
+                "utf-8", errors="replace"
+            )
 
     # Containment hierarchy via monotonic stack (reuse sorted_sem from above)
     # sorted_sem is already sorted by (start_byte, -end_byte), or empty if no semantic entities
@@ -508,14 +532,16 @@ def _enrich_cached_entities(
         decoded_content, c_hash, stored_raw_bytes = raw_data[idx]
 
         if entity.type == EntityType.SYNTAX_GLUE:
-            result.append(entity._evolve(
-                raw_content=decoded_content,
-                content_hash=c_hash,
-                raw_bytes=stored_raw_bytes,
-                leading_whitespace="",
-                trailing_whitespace="",
-                children_order=[],
-            ))
+            result.append(
+                entity._evolve(
+                    raw_content=decoded_content,
+                    content_hash=c_hash,
+                    raw_bytes=stored_raw_bytes,
+                    leading_whitespace="",
+                    trailing_whitespace="",
+                    children_order=[],
+                )
+            )
             continue
 
         p_id = entity.parent_id or parent_map.get(entity.id)
@@ -523,15 +549,17 @@ def _enrich_cached_entities(
         leading = leading_list[idx]
         trailing = trailing_list[idx]
 
-        result.append(entity._evolve(
-            raw_content=decoded_content,
-            content_hash=c_hash,
-            raw_bytes=stored_raw_bytes,
-            leading_whitespace=leading,
-            trailing_whitespace=trailing,
-            parent_id=p_id,
-            children_order=c_order,
-        ))
+        result.append(
+            entity._evolve(
+                raw_content=decoded_content,
+                content_hash=c_hash,
+                raw_bytes=stored_raw_bytes,
+                leading_whitespace=leading,
+                trailing_whitespace=trailing,
+                parent_id=p_id,
+                children_order=c_order,
+            )
+        )
 
     return result
 
@@ -559,7 +587,9 @@ def _close_worker_cache() -> None:
             logger.warning("worker_cache_close_failed", error=str(exc))
 
 
-def _process_file_worker_wrapper(args: tuple) -> tuple[str, WorkerResult | WorkerFailure]:
+def _process_file_worker_wrapper(
+    args: tuple,
+) -> tuple[str, WorkerResult | WorkerFailure]:
     """Wrapper function to unpack arguments for pool map worker.
 
     Returns ``(filepath, result)`` so the parent can attribute progress to a
@@ -582,12 +612,16 @@ def _initialize_worker(
     global _WORKER_LOGGING_INITIALIZED, _WORKER_CACHE, _WORKER_CACHE_KEY, _WORKER_CACHE_CLOSE_REGISTERED, _WORKER_RULES_CACHE, _WORKER_FAIL_ON_RULE_ERROR, _WORKER_PLUGIN_HOST, _WORKER_ROOT_PATH, _WORKER_ZSTD_COMPRESSOR, _WORKER_HOOKS_METADATA
 
     import gc
+
     gc.set_threshold(50000, 50, 50)
 
     # T02: Propagate parsing config (extract_parameters, extract_type_parameters, etc.)
     # to worker processes so the registry's extractor instances honor config flags.
     if parsing_config is not None:
-        from batho.modules.extraction.submodules.parser_factory.registry import set_parsing_config
+        from batho.modules.extraction.submodules.parser_factory.registry import (
+            set_parsing_config,
+        )
+
         set_parsing_config(parsing_config)
 
     if not _WORKER_LOGGING_INITIALIZED:
@@ -620,7 +654,9 @@ def _initialize_worker(
                 )
                 _WORKER_CACHE_KEY = requested_cache_key
             except Exception as exc:
-                logger.warning("worker_cache_init_failed", cache_path=cache_path, error=str(exc))
+                logger.warning(
+                    "worker_cache_init_failed", cache_path=cache_path, error=str(exc)
+                )
 
     # Worker ambient state must come from initargs, not the process context:
     # the pool is spawn-based, so set_active_root / get_config_cached would
@@ -645,7 +681,10 @@ def _initialize_worker(
     elif root_path and rules_config and _WORKER_RULES_CACHE is None:
         try:
             from batho_plugin.rule_engine import load_effective_rules
-            _WORKER_RULES_CACHE, _ = load_effective_rules(rules_config, Path(root_path), quiet=True)
+
+            _WORKER_RULES_CACHE, _ = load_effective_rules(
+                rules_config, Path(root_path), quiet=True
+            )
         except Exception as exc:
             logger.warning("worker_bsg_rules_init_failed", error=str(exc))
 
@@ -664,6 +703,7 @@ def _initialize_worker(
         _WORKER_PLUGIN_HOST = _active
         try:
             from batho_plugin.runtime import set_active_plugin_host
+
             set_active_plugin_host(_active)
         except Exception as exc:
             logger.warning("worker_plugin_host_bind_failed", error=str(exc))
@@ -684,9 +724,7 @@ def _initialize_worker(
         from batho.core.config import get_config_for_root
 
         _plugins_cfg = (
-            get_config_for_root(root_path).get("plugins", {}) or {}
-            if root_path
-            else {}
+            get_config_for_root(root_path).get("plugins", {}) or {} if root_path else {}
         )
         _WORKER_HOOKS_METADATA = bool(
             (_plugins_cfg.get("telemetry") or {}).get("hooks_metadata", False)
@@ -699,6 +737,7 @@ def _initialize_worker(
     if _WORKER_ZSTD_COMPRESSOR is None:
         try:
             import zstandard as zstd
+
             _WORKER_ZSTD_COMPRESSOR = zstd.ZstdCompressor(level=3)
         except Exception as exc:
             logger.warning("worker_zstd_init_failed", error=str(exc))
@@ -739,9 +778,10 @@ def process_file_single_pass_worker(
     global _WORKER_CACHE, _WORKER_CACHE_KEY, _WORKER_ZSTD_COMPRESSOR, _WORKER_CACHE_CLOSE_REGISTERED
 
     try:
-        from batho.utils.hash import compute_bytes_hash
         import zstandard as zstd
+
         from batho.core.schemas import PackageMetadata
+        from batho.utils.hash import compute_bytes_hash
 
         # Use worker-initialized compressor or create one if not available
         if _WORKER_ZSTD_COMPRESSOR is not None:
@@ -749,10 +789,14 @@ def process_file_single_pass_worker(
         else:
             zstd_compressor = zstd.ZstdCompressor(level=3)
 
-        content = read_file_bytes(filepath, max_size_kb=max_file_size_kb, detect_binary=True)
+        content = read_file_bytes(
+            filepath, max_size_kb=max_file_size_kb, detect_binary=True
+        )
         if content is None:
-            return WorkerFailure(filepath, "read_failed", "read_file_bytes returned None")
-            
+            return WorkerFailure(
+                filepath, "read_failed", "read_file_bytes returned None"
+            )
+
         content_hash = compute_bytes_hash(content)
 
         cache = None
@@ -791,7 +835,12 @@ def process_file_single_pass_worker(
                 # Stamp index_id on cached entities if provided
                 if index_id:
                     cached_entities = [
-                        e._evolve(metadata={**dict(e.metadata or {}), "bsg.index_id": index_id})
+                        e._evolve(
+                            metadata={
+                                **dict(e.metadata or {}),
+                                "bsg.index_id": index_id,
+                            }
+                        )
                         for e in cached_entities
                     ]
 
@@ -799,10 +848,19 @@ def process_file_single_pass_worker(
                 if include_gaps and cached_entities:
                     existing_snapshot = cache.get_file_snapshot(filepath)
                     if existing_snapshot is None:
-                        _create_file_snapshot(filepath, content_hash, len(content), cached_entities, cache)
+                        _create_file_snapshot(
+                            filepath, content_hash, len(content), cached_entities, cache
+                        )
 
                 # Serialize extraction results using shared helper
-                hollow_bytes, rel_bytes, agent_blob, storage_blob, global_manifest, local_hits = _serialize_extraction_result(
+                (
+                    hollow_bytes,
+                    rel_bytes,
+                    agent_blob,
+                    storage_blob,
+                    global_manifest,
+                    local_hits,
+                ) = _serialize_extraction_result(
                     cached_entities,
                     cached_relationships,
                     filepath,
@@ -810,7 +868,9 @@ def process_file_single_pass_worker(
                     zstd_compressor,
                 )
 
-                local_hits["rules_loaded"] = len(_WORKER_RULES_CACHE) if _WORKER_RULES_CACHE else 0
+                local_hits["rules_loaded"] = (
+                    len(_WORKER_RULES_CACHE) if _WORKER_RULES_CACHE else 0
+                )
                 return WorkerResult(
                     filepath,
                     content_hash,
@@ -824,8 +884,12 @@ def process_file_single_pass_worker(
                 )
 
         # Cache miss or cache disabled - parse the file
-        from batho.modules.extraction.submodules.parser_factory.detector import default_detector
-        from batho.modules.extraction.submodules.parser_factory.registry import get_extractor as _registry_get_extractor
+        from batho.modules.extraction.submodules.parser_factory.detector import (
+            default_detector,
+        )
+        from batho.modules.extraction.submodules.parser_factory.registry import (
+            get_extractor as _registry_get_extractor,
+        )
 
         suffix = file_path.suffix.lower()
         file_extractor: ASTExtractor | object | None = default_detector.get_extractor(
@@ -899,6 +963,7 @@ def process_file_single_pass_worker(
                     RuleApplicationError,
                     apply_bsg_rules_to_entities,
                 )
+
                 entities, file_security_audit = apply_bsg_rules_to_entities(
                     entities=entities,
                     relationships=relationships,
@@ -935,14 +1000,23 @@ def process_file_single_pass_worker(
                 _create_file_snapshot(filepath, content_hash, size, entities, cache)
 
         # Serialize extraction results using shared helper
-        hollow_bytes, rel_bytes, agent_blob, storage_blob, global_manifest, local_hits = _serialize_extraction_result(
+        (
+            hollow_bytes,
+            rel_bytes,
+            agent_blob,
+            storage_blob,
+            global_manifest,
+            local_hits,
+        ) = _serialize_extraction_result(
             entities,
             relationships or [],
             filepath,
             content_hash,
             zstd_compressor,
         )
-        local_hits["rules_loaded"] = len(_WORKER_RULES_CACHE) if _WORKER_RULES_CACHE else 0
+        local_hits["rules_loaded"] = (
+            len(_WORKER_RULES_CACHE) if _WORKER_RULES_CACHE else 0
+        )
         local_hits["rule_perf"] = file_rule_perf
 
         return WorkerResult(
@@ -965,7 +1039,6 @@ def process_file_single_pass_worker(
         return WorkerFailure(filepath, "parse_failed", str(exc))
 
 
-
 # ---------------------------------------------------------------------------
 # Pipeline orchestration
 # ---------------------------------------------------------------------------
@@ -977,36 +1050,36 @@ def _calculate_optimal_chunk_size(
 ) -> int:
     """
     Calculate optimal chunk size based on file sizes for better load balancing.
-    
+
     Args:
         sizes: List of file sizes in bytes (pre-collected to avoid redundant stat calls)
         num_workers: Number of worker processes
     """
     if not sizes or num_workers <= 0:
         return 50
-    
+
     mean_size = sum(sizes) / len(sizes)
     if mean_size > 0:
         variance = sum((s - mean_size) ** 2 for s in sizes) / len(sizes)
-        std_dev = variance ** 0.5
+        std_dev = variance**0.5
         cv = std_dev / mean_size
     else:
         cv = 0
-    
+
     if cv > 0.5:
         base_chunk = 15
     elif cv > 0.2:
         base_chunk = 35
     else:
         base_chunk = 70
-    
+
     worker_factor = max(1, num_workers // 4)
     chunk_size = max(5, base_chunk // worker_factor)
-    
+
     min_chunks = num_workers * 2
     if len(sizes) < min_chunks:
         chunk_size = max(1, len(sizes) // min_chunks)
-    
+
     return min(chunk_size, 200)
 
 
@@ -1075,6 +1148,7 @@ def extract_and_emit_parallel(
         if progress_callback is not None and filepath not in _reported:
             _reported.add(filepath)
             progress_callback(1)
+
     bsg_parallel_cfg = bsg_cfg.get("parallel", {})
     parallel_enabled = bsg_parallel_cfg.get("enabled", True)
     max_workers = bsg_parallel_cfg.get("max_workers", 16)
@@ -1084,10 +1158,14 @@ def extract_and_emit_parallel(
     cache_path = bsg_cache_cfg.get("path") or None
     ttl_days = bsg_cache_cfg.get("ttl_days", 30)
 
-    from batho.modules.storage.cache.unified_cache import build_ast_cache_variant as _build_ast_cache_variant
+    from batho.modules.storage.cache.unified_cache import (
+        build_ast_cache_variant as _build_ast_cache_variant,
+    )
+
     identity_fp = ""
     if package_map:
         import hashlib
+
         identity_fp = hashlib.sha256(
             orjson.dumps(package_map, option=orjson.OPT_SORT_KEYS)
         ).hexdigest()[:12]
@@ -1117,9 +1195,7 @@ def extract_and_emit_parallel(
                 preloaded_worker_rules, _rule_load_stats = load_effective_rules(
                     rules_config, Path(root_path), quiet=True
                 )
-                rules_fingerprint = str(
-                    _rule_load_stats.get("rules_fingerprint") or ""
-                )
+                rules_fingerprint = str(_rule_load_stats.get("rules_fingerprint") or "")
             except Exception as exc:
                 logger.warning("bsg_rules_fingerprint_failed", error=str(exc))
                 preloaded_worker_rules = []
@@ -1183,9 +1259,7 @@ def extract_and_emit_parallel(
     # `indexer.oversize_mode`: "skip" (legacy) or "outline" (default).
     from batho.core.config import get_config_for_root as _get_cfg_for_root
 
-    _indexer_cfg = (
-        _get_cfg_for_root(root_path).get("indexer", {}) if root_path else {}
-    )
+    _indexer_cfg = _get_cfg_for_root(root_path).get("indexer", {}) if root_path else {}
     _oversize_mode = str(_indexer_cfg.get("oversize_mode", "outline")).lower()
     _oversize_cap_kb = int(_indexer_cfg.get("oversize_outline_max_kb", 4096))
 
@@ -1202,9 +1276,7 @@ def extract_and_emit_parallel(
         logger.info("parallel_disabled_or_empty_candidates")
         # Initialize the global worker variables for the current (main) process
         worker_log_config = (
-            dict(_get_cfg_for_root(root_path).get("logging", {}))
-            if root_path
-            else {}
+            dict(_get_cfg_for_root(root_path).get("logging", {})) if root_path else {}
         )
         worker_parsing_config = bsg_cfg.get("parsing", {})
         _initialize_worker(
@@ -1275,6 +1347,7 @@ def extract_and_emit_parallel(
 
         # Cap by available RAM using configured per-worker footprint
         from batho.core.config import get_config_for_root
+
         memory_cfg = (
             get_config_for_root(root_path).get("memory", {}) if root_path else {}
         )
@@ -1316,24 +1389,26 @@ def extract_and_emit_parallel(
                     size_bytes=size,
                 )
             candidate_sizes.append(size)
-            work_items.append((
-                file_path,
-                filepath,
-                current_mtime,
-                size,
-                cache_enabled,
-                cache_path,
-                ttl_days,
-                eff_kb,
-                cache_variant,
-                index_id,
-                include_gaps,
-                _pkg_for(filepath),
-                rules_config,
-                root_path,
-                ast_cache_dir,
-            ))
-        
+            work_items.append(
+                (
+                    file_path,
+                    filepath,
+                    current_mtime,
+                    size,
+                    cache_enabled,
+                    cache_path,
+                    ttl_days,
+                    eff_kb,
+                    cache_variant,
+                    index_id,
+                    include_gaps,
+                    _pkg_for(filepath),
+                    rules_config,
+                    root_path,
+                    ast_cache_dir,
+                )
+            )
+
         chunk_size = _calculate_optimal_chunk_size(candidate_sizes, actual_workers)
 
         logger.info(
@@ -1366,7 +1441,9 @@ def extract_and_emit_parallel(
         pool_error: Exception | None = None
         try:
             import multiprocessing as _mp
+
             from batho.core.config import get_config_for_root
+
             worker_log_config = (
                 dict(get_config_for_root(root_path).get("logging", {}))
                 if root_path
@@ -1393,9 +1470,7 @@ def extract_and_emit_parallel(
             ):
                 positions = positions_by_path.get(filepath)
                 if not positions:
-                    logger.debug(
-                        "unexpected_pool_result_filepath", filepath=filepath
-                    )
+                    logger.debug("unexpected_pool_result_filepath", filepath=filepath)
                     raw_results.append(res)
                     if result_callback is not None and isinstance(res, WorkerResult):
                         _callback_done.add(filepath)
@@ -1432,6 +1507,7 @@ def extract_and_emit_parallel(
                 error=str(pool_error),
             )
             from batho.core.config import get_config_for_root
+
             worker_log_config = (
                 dict(get_config_for_root(root_path).get("logging", {}))
                 if root_path
@@ -1478,7 +1554,9 @@ def extract_and_emit_parallel(
     valid_results = []
     merged_audit = {
         "schema_version": "interception-stats.v1",
-        "plugins": defaultdict(lambda: {"plugin_id": "", "name": "", "interceptions": 0})
+        "plugins": defaultdict(
+            lambda: {"plugin_id": "", "name": "", "interceptions": 0}
+        ),
     }
 
     outcome_counts = {
@@ -1505,18 +1583,22 @@ def extract_and_emit_parallel(
             for plugin_id, data in r.audit.get("plugins", {}).items():
                 merged_audit["plugins"][plugin_id]["plugin_id"] = plugin_id
                 merged_audit["plugins"][plugin_id]["name"] = data.get("name", "")
-                merged_audit["plugins"][plugin_id]["interceptions"] += data.get("interceptions", 0)
+                merged_audit["plugins"][plugin_id]["interceptions"] += data.get(
+                    "interceptions", 0
+                )
         local_hits = r.hits or {"rules_applied": 0, "entities_tagged": 0}
-        valid_results.append((
-            r.filepath,
-            r.content_hash,
-            r.hollow_bytes,
-            r.rel_bytes,
-            r.agent_blob,
-            r.storage_blob,
-            r.global_manifest,
-            local_hits,
-        ))
+        valid_results.append(
+            (
+                r.filepath,
+                r.content_hash,
+                r.hollow_bytes,
+                r.rel_bytes,
+                r.agent_blob,
+                r.storage_blob,
+                r.global_manifest,
+                local_hits,
+            )
+        )
 
     valid_results.sort(
         key=lambda item: (_canonical_relative_path(item[0], root_path), item[0])
@@ -1526,5 +1608,3 @@ def extract_and_emit_parallel(
     merged_audit["opaque_count"] = outcome_counts["opaque"]
     merged_audit["skipped_count"] = outcome_counts["opaque"]
     return valid_results, error_count, merged_audit
-
-

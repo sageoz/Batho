@@ -18,25 +18,28 @@ BSG_SCHEMA_VERSION = SCHEMA_VERSIONS["bsg"]
 
 from batho.core.schemas import BSGViewType, Entity, EntityType, FileSnapshot
 from batho.modules.storage.arrow_bundle.incremental import FileChangeType
+
 from .relativizer import PathRelativizer
 
 _DEFAULT_EXCLUDE_SYNTAX_GLUE: bool = True
 _DEFAULT_MAX_DOCSTRING_CHARS: int = 200
 
-_RESERVED_PAYLOAD_KEYS: frozenset[str] = frozenset({
-    "root",
-    "schema_version",
-    "generated_at",
-    "relationships",
-    "opaque_files",
-    "entities",
-    "nodes",
-    "stats",
-    "indexes",
-    "views",
-    "edges",
-    "dependencies",
-})
+_RESERVED_PAYLOAD_KEYS: frozenset[str] = frozenset(
+    {
+        "root",
+        "schema_version",
+        "generated_at",
+        "relationships",
+        "opaque_files",
+        "entities",
+        "nodes",
+        "stats",
+        "indexes",
+        "views",
+        "edges",
+        "dependencies",
+    }
+)
 
 
 def _parse_dependencies(raw: Any) -> dict[str, list[str]]:
@@ -48,10 +51,9 @@ def _parse_dependencies(raw: Any) -> dict[str, list[str]]:
             continue
         if not isinstance(targets, list):
             continue
-        cleaned = sorted({
-            target for target in targets
-            if isinstance(target, str) and target
-        })
+        cleaned = sorted(
+            {target for target in targets if isinstance(target, str) and target}
+        )
         if cleaned:
             dependencies[file_path] = cleaned
     return dict(sorted(dependencies.items()))
@@ -85,9 +87,10 @@ def _legacy_entity(item: dict[str, Any], file_path: str) -> Entity | None:
         metadata=dict(metadata),
     )
 
+
 if TYPE_CHECKING:
-    from batho.modules.storage.cache.unified_cache import BathoCache
     from batho.modules.graph.builder.protocol import GraphBackend
+    from batho.modules.storage.cache.unified_cache import BathoCache
 
 
 @dataclass
@@ -102,7 +105,9 @@ class BSGMap:
     _relationships: list[Any] = field(default_factory=list, repr=False)
     _serialized_bsg: dict[str, Any] | None = field(default=None, repr=False)
     _serialization_config: dict[str, Any] = field(default_factory=dict, repr=False)
-    _opaque_snapshots: dict[str, "FileSnapshot"] = field(default_factory=dict, repr=False)
+    _opaque_snapshots: dict[str, "FileSnapshot"] = field(
+        default_factory=dict, repr=False
+    )
     _logger: Any = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -211,6 +216,7 @@ class BSGMap:
             # Create local cache once if needed, outside the loop
             if cache is None:
                 from batho.modules.storage.cache.unified_cache import BathoCache as BC
+
                 local_cache = BC(self._root)
                 cache_created = True
                 c = local_cache
@@ -221,18 +227,27 @@ class BSGMap:
                 change_rel = _rel(change.path)
                 if change.change_type == FileChangeType.DELETED:
                     self._opaque_snapshots.pop(change_rel, None)
-                elif change.change_type in (FileChangeType.ADDED, FileChangeType.MODIFIED):
+                elif change.change_type in (
+                    FileChangeType.ADDED,
+                    FileChangeType.MODIFIED,
+                ):
                     has_entities = change_rel in files_with_entities
                     if not has_entities:
                         try:
                             abs_path = change.path
                             if not Path(abs_path).is_absolute():
                                 abs_path = str(Path(self._root) / change.path)
-                            snap = c.get_file_snapshot(abs_path) or c.get_file_snapshot(change_rel)
+                            snap = c.get_file_snapshot(abs_path) or c.get_file_snapshot(
+                                change_rel
+                            )
                             if snap is not None:
                                 self._opaque_snapshots[change_rel] = snap
                         except Exception as e:
-                            self._logger.warning("patch_opaque_snapshot_load_failed", filepath=change.path, error=str(e))
+                            self._logger.warning(
+                                "patch_opaque_snapshot_load_failed",
+                                filepath=change.path,
+                                error=str(e),
+                            )
                     else:
                         self._opaque_snapshots.pop(change_rel, None)
         finally:
@@ -381,6 +396,7 @@ class BSGMap:
         opaque_map = {}
         if isinstance(data.get("opaque_files"), list):
             from batho.core.schemas import FileSnapshot
+
             _rel = PathRelativizer(root_value)
             for item in data.get("opaque_files", []):
                 if isinstance(item, dict) and "file_path" in item:
@@ -390,7 +406,11 @@ class BSGMap:
                         file_size=item.get("file_size", 0),
                         encoding=item.get("encoding", "utf-8"),
                     )
-                    fp_rel = _rel(item["file_path"]) if Path(item["file_path"]).is_absolute() else item["file_path"]
+                    fp_rel = (
+                        _rel(item["file_path"])
+                        if Path(item["file_path"]).is_absolute()
+                        else item["file_path"]
+                    )
                     opaque_map[fp_rel] = snap
 
         return cls(
@@ -403,28 +423,36 @@ class BSGMap:
             _opaque_snapshots=opaque_map,
         )
 
-    def render_compressed(self, budget: int, fail_on_overflow: bool = True) -> tuple[str, dict[str, int]]:
+    def render_compressed(
+        self, budget: int, fail_on_overflow: bool = True
+    ) -> tuple[str, dict[str, int]]:
         from .render_agent import render_compressed as _render
+
         return _render(self, budget, fail_on_overflow=fail_on_overflow)
 
     def render_json(self, **kwargs: Any) -> dict[str, Any]:
         from .render_storage import render_json as _render
+
         return _render(self, **kwargs)
 
     def render_overview_json(self, **kwargs: Any) -> dict[str, Any]:
         from .render_storage import render_overview_json as _render
+
         return _render(self, **kwargs)
 
     def render_files_json(self, **kwargs: Any) -> dict[str, Any]:
         from .render_storage import render_files_json as _render
+
         return _render(self, **kwargs)
 
     def to_dict(self, **kwargs: Any) -> dict[str, Any]:
         from .render_storage import to_dict as _render
+
         return _render(self, **kwargs)
 
     def render_json_streaming(self, **kwargs: Any) -> Any:
         from .render_storage import render_json_streaming as _render
+
         return _render(self, **kwargs)
 
     def categorize_files(self) -> dict[str, dict[str, list[Entity]]]:
@@ -467,13 +495,13 @@ class BSGMap:
     ) -> dict[str, Any]:
         """
         Render delta between this BSGMap and a previous one.
-        
+
         Useful for incremental updates where only changes need to be transmitted.
-        
+
         Args:
             previous: Previous BSGMap to compare against
             include_unchanged: If True, include unchanged files in output
-            
+
         Returns:
             Delta representation with added, modified, and removed files
         """
@@ -486,27 +514,27 @@ class BSGMap:
                 "removed": [],
                 "unchanged": [],
             }
-        
+
         current_files = set(self._by_file.keys())
         previous_files = set(previous._by_file.keys())
-        
+
         added = current_files - previous_files
         removed = previous_files - current_files
         common = current_files & previous_files
-        
+
         modified: list[str] = []
         unchanged: list[str] = []
-        
+
         for f in common:
             curr_entities = self._by_file[f]
             prev_entities = previous._by_file[f]
-            
+
             # Simple equality check - could be enhanced with entity hashing
             if curr_entities != prev_entities:
                 modified.append(f)
             elif include_unchanged:
                 unchanged.append(f)
-        
+
         return {
             "delta_type": "incremental",
             "added": {f: self._by_file[f] for f in added},
@@ -518,7 +546,7 @@ class BSGMap:
                 "added_count": len(added),
                 "modified_count": len(modified),
                 "removed_count": len(removed),
-            }
+            },
         }
 
     def _get_directory_label(self, dir_path: str) -> str:
@@ -533,9 +561,12 @@ class BSGMap:
     def _build_render_components(self, **kwargs: Any) -> dict[str, Any]:
         """Build reusable render components for JSON outputs."""
         from .render_storage import _build_render_components as _build
+
         return _build(self, **kwargs)
 
-    def render_storage_view(self, file_paths: list[str] | None = None) -> dict[str, Any]:
+    def render_storage_view(
+        self, file_paths: list[str] | None = None
+    ) -> dict[str, Any]:
         """Render a full-fidelity storage view suitable for file reconstruction."""
         target_paths = sorted(
             file_paths if file_paths is not None else list(self._by_file.keys())
@@ -569,7 +600,9 @@ class BSGMap:
                 "file_size": snap.file_size,
                 "encoding": snap.encoding,
             }
-            for snap in sorted(self._opaque_snapshots.values(), key=lambda s: s.file_path)
+            for snap in sorted(
+                self._opaque_snapshots.values(), key=lambda s: s.file_path
+            )
         ]
 
         edges = []
@@ -592,9 +625,12 @@ class BSGMap:
             "opaque_files": opaque_files_data,
         }
 
-    def render_agent_view(self, token_budget: int | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    def render_agent_view(
+        self, token_budget: int | None = None
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Render a compressed view optimised for LLM context injection."""
         from .render_agent import _text_tokens
+
         exclude_syntax_glue = _DEFAULT_EXCLUDE_SYNTAX_GLUE
         max_docstring_chars = _DEFAULT_MAX_DOCSTRING_CHARS
 
@@ -650,11 +686,13 @@ class BSGMap:
                 serialized.append(ent_dict)
 
             if serialized:
-                files_data.append({
-                    "file_path": file_path,
-                    "entities": serialized,
-                    "entity_count": len(serialized),
-                })
+                files_data.append(
+                    {
+                        "file_path": file_path,
+                        "entities": serialized,
+                        "entity_count": len(serialized),
+                    }
+                )
                 total_agent_entities += len(serialized)
                 if token_budget is not None:
                     tokens_used += pending_tokens
@@ -693,4 +731,3 @@ class BSGMap:
     def entity_count(self) -> int:
         """Return the total number of entities across all files."""
         return sum(len(entities) for entities in self._by_file.values())
-

@@ -11,26 +11,45 @@ LOGGER = get_logger(__name__, component="mcp.tools.toolsets")
 
 TOOLSETS: dict[str, set[str]] = {
     "retrieval": {
-        "graph_overview", "graph_query", "get_entity", "trace_path",
-        "get_file_graph", "file_connectivity", "search_entities", "get_delta",
+        "graph_overview",
+        "graph_query",
+        "get_entity",
+        "trace_path",
+        "get_file_graph",
+        "file_connectivity",
+        "search_entities",
+        "get_delta",
     },
     "diagnostics": {"batho_status", "batho_list_runs", "batho_history"},
     "registry": {"list_repos", "add_repo", "remove_repo", "set_default_repo"},
     "refinement": {
         # The batho-refine loop surface (docs-local/tasks/task-16): hosts
         # with tool-count limits can enable just this group.
-        "refine_report", "get_communities", "profile_entities",
-        "refine_trial", "refine_apply", "read_artifact_table",
+        "refine_report",
+        "get_communities",
+        "profile_entities",
+        "refine_trial",
+        "refine_apply",
+        "read_artifact_table",
     },
     "admin": {
-        "batho_build", "batho_patch", "batho_export",
-        "batho_gc", "batho_fix", "batho_load",
+        "batho_build",
+        "batho_patch",
+        "batho_export",
+        "batho_gc",
+        "batho_fix",
+        "batho_load",
     },
     "session": {"batho_session", "batho_session_status"},
 }
 
 
-DEFAULT_DISABLED_TOOLS: set[str] = {"batho_build", "batho_export", "batho_load", "batho_gc"}
+DEFAULT_DISABLED_TOOLS: set[str] = {
+    "batho_build",
+    "batho_export",
+    "batho_load",
+    "batho_gc",
+}
 
 
 def resolve_disabled_tools(mcp_cfg: dict[str, Any]) -> set[str] | None:
@@ -63,6 +82,7 @@ def resolve_disabled_tools(mcp_cfg: dict[str, Any]) -> set[str] | None:
         else:
             LOGGER.warning(
                 "batho_mcp_toolset_value_not_bool",
-                toolset=ts_name, value=ts_val,
+                toolset=ts_name,
+                value=ts_val,
             )
     return resolved

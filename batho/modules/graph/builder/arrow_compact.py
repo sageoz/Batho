@@ -13,8 +13,6 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from batho.core.schemas import Entity, Relationship
-from batho.utils.logging import get_logger
-
 from batho.modules.graph.builder.arrow_schema import (
     ENTITY_ARROW_SCHEMA,
     REL_ARROW_SCHEMA,
@@ -25,6 +23,7 @@ from batho.modules.graph.builder.arrow_schema import (
     row_to_entity,
     row_to_rel,
 )
+from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="arrow_compact")
 
@@ -55,14 +54,20 @@ class ArrowCompactMixin:
         entity_path = self._staging_dir / "entities.arrow"
         rel_path = self._staging_dir / "rels.arrow"
         options = pa.ipc.IpcWriteOptions(compression=None)  # required for mmap
-        with pa.ipc.new_file(str(entity_path), ENTITY_ARROW_SCHEMA, options=options) as writer:
+        with pa.ipc.new_file(
+            str(entity_path), ENTITY_ARROW_SCHEMA, options=options
+        ) as writer:
             writer.write_table(entity_table)
-        with pa.ipc.new_file(str(rel_path), REL_ARROW_SCHEMA, options=options) as writer:
+        with pa.ipc.new_file(
+            str(rel_path), REL_ARROW_SCHEMA, options=options
+        ) as writer:
             writer.write_table(rel_table)
 
         self._entity_mmap = pa.memory_map(str(entity_path), "r")
         self._rel_mmap = pa.memory_map(str(rel_path), "r")
-        self._entity_table = pa.ipc.open_file(self._entity_mmap).read_all().combine_chunks()
+        self._entity_table = (
+            pa.ipc.open_file(self._entity_mmap).read_all().combine_chunks()
+        )
         self._rel_table = pa.ipc.open_file(self._rel_mmap).read_all().combine_chunks()
 
         # Preserve Phase-2 dict keys as entity identity (InMemoryGraph parity):
@@ -119,12 +124,16 @@ class ArrowCompactMixin:
         source_col = self._rel_table.column("source_id")
         target_col = self._rel_table.column("target_id")
 
-        src_rows = pc.fill_null(
-            pc.index_in(source_col, entity_id_array), -1
-        ).to_numpy().astype(np.int64, copy=False)
-        tgt_rows = pc.fill_null(
-            pc.index_in(target_col, entity_id_array), -1
-        ).to_numpy().astype(np.int64, copy=False)
+        src_rows = (
+            pc.fill_null(pc.index_in(source_col, entity_id_array), -1)
+            .to_numpy()
+            .astype(np.int64, copy=False)
+        )
+        tgt_rows = (
+            pc.fill_null(pc.index_in(target_col, entity_id_array), -1)
+            .to_numpy()
+            .astype(np.int64, copy=False)
+        )
         rel_rows = np.arange(n_rels, dtype=np.int64)
 
         def _csr(entity_rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -148,13 +157,17 @@ class ArrowCompactMixin:
         ext_src_mask = src_rows < 0
         if ext_src_mask.any():
             ext_indices = rel_rows[ext_src_mask]
-            ext_src_ids = source_col.take(pa.array(ext_indices, type=pa.int64())).to_pylist()
+            ext_src_ids = source_col.take(
+                pa.array(ext_indices, type=pa.int64())
+            ).to_pylist()
             for i, eid in zip(ext_indices, ext_src_ids):
                 external_out.setdefault(eid, []).append(int(i))
         ext_tgt_mask = tgt_rows < 0
         if ext_tgt_mask.any():
             ext_indices = rel_rows[ext_tgt_mask]
-            ext_tgt_ids = target_col.take(pa.array(ext_indices, type=pa.int64())).to_pylist()
+            ext_tgt_ids = target_col.take(
+                pa.array(ext_indices, type=pa.int64())
+            ).to_pylist()
             for i, eid in zip(ext_indices, ext_tgt_ids):
                 external_in.setdefault(eid, []).append(int(i))
         self._external_out = external_out
@@ -196,7 +209,9 @@ class ArrowCompactMixin:
         cols = self._rel_columns
         return row_to_rel({name: col[row].as_py() for name, col in cols.items()})
 
-    def _csr_slice(self, offsets: np.ndarray, indices: np.ndarray, entity_row: int) -> list[int]:
+    def _csr_slice(
+        self, offsets: np.ndarray, indices: np.ndarray, entity_row: int
+    ) -> list[int]:
         start = int(offsets[entity_row])
         end = int(offsets[entity_row + 1])
         return [int(i) for i in indices[start:end]]

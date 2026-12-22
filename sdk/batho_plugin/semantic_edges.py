@@ -12,14 +12,6 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from batho.core.schemas import (
-    ANNOTATION_RELATIONS,
-    Entity,
-    EntityType,
-    Relationship,
-    RelationshipType,
-    entity_is_quarantined,
-)
 from batho_plugin.rule_discovery import _normalize_edge_name
 from batho_plugin.rule_match import _entity_usn_tags
 from batho_plugin.semantic_tags import (
@@ -27,6 +19,15 @@ from batho_plugin.semantic_tags import (
     _REFERENCED_IN_GENERIC_TOKENS,
     _semantic_key_tokens,
     _tokenize_identifier,
+)
+
+from batho.core.schemas import (
+    ANNOTATION_RELATIONS,
+    Entity,
+    EntityType,
+    Relationship,
+    RelationshipType,
+    entity_is_quarantined,
 )
 
 if TYPE_CHECKING:
@@ -115,11 +116,14 @@ def _test_name_bases(entity: Entity) -> set[str]:
     """Convention names a test entity may cover: test_foo -> foo, foo_test -> foo,
     foo.test.py / foo.spec.ts -> foo (applied to file stem AND entity name)."""
     bases: set[str] = set()
-    for raw in (_file_stem_lower(getattr(entity, "file", "") or ""), str(entity.name).lower()):
+    for raw in (
+        _file_stem_lower(getattr(entity, "file", "") or ""),
+        str(entity.name).lower(),
+    ):
         if not raw:
             continue
         if raw.startswith("test_"):
-            bases.add(raw[len("test_"):])
+            bases.add(raw[len("test_") :])
         if raw.endswith("_test"):
             bases.add(raw[: -len("_test")])
         for marker in (".test", ".spec"):
@@ -179,14 +183,18 @@ def _rationale_residual_target(
             continue
         if cand.start_line <= ent.start_line <= cand.end_line:
             span = cand.end_line - cand.start_line
-            if best_span is None or span < best_span or (
-                span == best_span and tid < str(best_enclosing)
+            if (
+                best_span is None
+                or span < best_span
+                or (span == best_span and tid < str(best_enclosing))
             ):
                 best_enclosing, best_span = tid, span
         elif cand.start_line > ent.end_line:
             gap = cand.start_line - ent.end_line
-            if best_gap is None or gap < best_gap or (
-                gap == best_gap and tid < str(best_following)
+            if (
+                best_gap is None
+                or gap < best_gap
+                or (gap == best_gap and tid < str(best_following))
             ):
                 best_following, best_gap = tid, gap
     return best_enclosing or best_following
@@ -208,7 +216,13 @@ def _derive_tag_driven_relations(
     derivations = {d.edge_type: d for d in _EDGE_DERIVATIONS}
     out: list[Relationship] = []
 
-    def _emit(source_id: str, target_id: str, rel_type: RelationshipType, reason: str, confidence: float) -> bool:
+    def _emit(
+        source_id: str,
+        target_id: str,
+        rel_type: RelationshipType,
+        reason: str,
+        confidence: float,
+    ) -> bool:
         if source_id == target_id:
             return False
         if source_id not in graph.entities or target_id not in graph.entities:
@@ -297,9 +311,11 @@ def _derive_tag_driven_relations(
         fams: list[str] = (
             [str(fam_val)]
             if isinstance(fam_val, str) and fam_val.strip()
-            else [str(v) for v in fam_val if str(v).strip()]
-            if isinstance(fam_val, list)
-            else []
+            else (
+                [str(v) for v in fam_val if str(v).strip()]
+                if isinstance(fam_val, list)
+                else []
+            )
         )
         for fam in fams:
             key = f"key::{fam.strip()}"
@@ -333,7 +349,7 @@ def _derive_tag_driven_relations(
             scored: list[tuple[int, str, str]] = []
             for i, a in enumerate(scoped):
                 ta = key_tokens_by_entity.get(a, set())
-                for b in scoped[i + 1:]:
+                for b in scoped[i + 1 :]:
                     shared = len(ta & key_tokens_by_entity.get(b, set()))
                     if shared:
                         scored.append((shared, a, b))
@@ -346,7 +362,8 @@ def _derive_tag_driven_relations(
                 ):
                     continue
                 if _emit(
-                    a, b,
+                    a,
+                    b,
                     RelationshipType.SEMANTICALLY_SIMILAR_TO,
                     fam_reason,
                     fam_conf,
@@ -415,8 +432,11 @@ def _derive_tag_driven_relations(
         )
         if target:
             _emit(
-                eid, target, RelationshipType.RATIONALE_FOR,
-                deriv.reason, deriv.confidence,
+                eid,
+                target,
+                RelationshipType.RATIONALE_FOR,
+                deriv.reason,
+                deriv.confidence,
             )
 
     return out
@@ -570,12 +590,8 @@ def _derive_semantic_relations(graph: "GraphBackend") -> list[Relationship]:
                     "db_inside_loop_scope",
                 )
 
-    infra_entities = sorted(
-        graph.entity_ids_by_type(EntityType.INFRASTRUCTURE_CONFIG)
-    )
-    env_entities = sorted(
-        graph.entity_ids_by_type(EntityType.ENVIRONMENT_VARIABLE)
-    )
+    infra_entities = sorted(graph.entity_ids_by_type(EntityType.INFRASTRUCTURE_CONFIG))
+    env_entities = sorted(graph.entity_ids_by_type(EntityType.ENVIRONMENT_VARIABLE))
 
     infra_token_index: dict[str, set[str]] = defaultdict(set)
     infra_tokens_by_id: dict[str, set[str]] = {}
@@ -635,9 +651,7 @@ def _derive_semantic_relations(graph: "GraphBackend") -> list[Relationship]:
     # tags, bsg.edge_hints, family similarity, TESTED_BY, rationale residual.
     # Shares `seen` so derived edges dedupe against extracted AND overlay edges.
     semantic_relations.extend(
-        _derive_tag_driven_relations(
-            graph, seen, tags_by_entity, key_tokens_by_entity
-        )
+        _derive_tag_driven_relations(graph, seen, tags_by_entity, key_tokens_by_entity)
     )
 
     return semantic_relations

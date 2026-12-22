@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +33,10 @@ def run_gc(options: GCOptions) -> dict[str, Any]:
     if not root.exists():
         return {"success": False, "message": f"Repository root does not exist: {root}"}
     if not root.is_dir():
-        return {"success": False, "message": f"Repository root is not a directory: {root}"}
+        return {
+            "success": False,
+            "message": f"Repository root is not a directory: {root}",
+        }
 
     bundle_dir = resolve_bundle_dir(root)
     if not (bundle_dir / "meta.json").exists():
@@ -81,7 +84,10 @@ def _run_gc_command(options: GCOptions, db: Any, bundle_dir: Path) -> dict[str, 
             return {"success": False, "message": f"Run not found: {options.run_uuid}"}
 
         db.delete_run(options.run_uuid)
-        return {"success": True, "message": f"Successfully deleted run {options.run_uuid}."}
+        return {
+            "success": True,
+            "message": f"Successfully deleted run {options.run_uuid}.",
+        }
 
     elif options.command == "runs":
         if options.older_than is None or options.older_than < 0:
@@ -98,7 +104,10 @@ def _run_gc_command(options: GCOptions, db: Any, bundle_dir: Path) -> dict[str, 
         old_uuids = sorted(old_uuids)
 
         if not old_uuids:
-            return {"success": True, "message": f"No runs found older than {options.older_than} days."}
+            return {
+                "success": True,
+                "message": f"No runs found older than {options.older_than} days.",
+            }
 
         for run_uuid in old_uuids:
             db.delete_run(run_uuid)
@@ -111,8 +120,14 @@ def _run_gc_command(options: GCOptions, db: Any, bundle_dir: Path) -> dict[str, 
     elif options.command in {"vacuum", "orphans"}:
         deleted = db.garbage_collect()
         if options.command == "orphans":
-            return {"success": True, "message": f"Orphan sweep complete — {deleted} stale IPC file(s) removed."}
-        return {"success": True, "message": f"GC complete — {deleted} orphaned IPC generation(s) removed."}
+            return {
+                "success": True,
+                "message": f"Orphan sweep complete — {deleted} stale IPC file(s) removed.",
+            }
+        return {
+            "success": True,
+            "message": f"GC complete — {deleted} orphaned IPC generation(s) removed.",
+        }
 
     elif options.command == "status":
         stats = db.get_stats()

@@ -52,19 +52,89 @@ _MIRROR_ENTITY_TYPES = frozenset({"comment_block"})
 # Whole-name identity is different evidence: two leaves with the SAME
 # stopword name (`process` ≈ `process`) are genuine duplicates, so
 # build_candidates bypasses this stoplist when affix == name_a == name_b.
-_GENERIC_AFFIXES = frozenset({
-    "init", "new", "call", "run", "main", "enter", "exit", "del", "repr",
-    "str", "hash", "eq", "iter", "len", "copy", "clone", "close", "open",
-    "from_dict", "to_dict", "from_json", "to_json", "serialize",
-    "deserialize", "parse", "build", "create", "make", "config", "configure",
-    "setup", "start", "stop", "read", "write", "load", "save", "get", "set",
-    "update", "delete", "handle", "process", "execute", "validate", "check",
-    "test", "utils", "util", "helpers", "helper", "base", "core", "common",
-    "shared", "service", "manager", "handler", "factory", "builder", "type",
-    "name", "data", "value", "key", "id", "error", "exception", "result",
-    "response", "request", "node", "item", "entry", "object", "instance",
-    "module", "file", "path",
-})
+_GENERIC_AFFIXES = frozenset(
+    {
+        "init",
+        "new",
+        "call",
+        "run",
+        "main",
+        "enter",
+        "exit",
+        "del",
+        "repr",
+        "str",
+        "hash",
+        "eq",
+        "iter",
+        "len",
+        "copy",
+        "clone",
+        "close",
+        "open",
+        "from_dict",
+        "to_dict",
+        "from_json",
+        "to_json",
+        "serialize",
+        "deserialize",
+        "parse",
+        "build",
+        "create",
+        "make",
+        "config",
+        "configure",
+        "setup",
+        "start",
+        "stop",
+        "read",
+        "write",
+        "load",
+        "save",
+        "get",
+        "set",
+        "update",
+        "delete",
+        "handle",
+        "process",
+        "execute",
+        "validate",
+        "check",
+        "test",
+        "utils",
+        "util",
+        "helpers",
+        "helper",
+        "base",
+        "core",
+        "common",
+        "shared",
+        "service",
+        "manager",
+        "handler",
+        "factory",
+        "builder",
+        "type",
+        "name",
+        "data",
+        "value",
+        "key",
+        "id",
+        "error",
+        "exception",
+        "result",
+        "response",
+        "request",
+        "node",
+        "item",
+        "entry",
+        "object",
+        "instance",
+        "module",
+        "file",
+        "path",
+    }
+)
 
 
 def _is_meaningful_affix(affix: str) -> bool:
@@ -224,16 +294,18 @@ def compute_bundle_hash(
     structural = []
     for r in rows:
         members = r.get("member_entity_ids") or []
-        structural.append({
-            "community_id": r.get("community_id"),
-            "parent_id": r.get("parent_id"),
-            "level": r.get("level"),
-            "name": r.get("name"),
-            "heuristic_label": r.get("heuristic_label"),
-            "absorbed_into": r.get("absorbed_into"),
-            # membership as a set — detection emission order is not semantic
-            "member_entity_ids": sorted(str(m) for m in members),
-        })
+        structural.append(
+            {
+                "community_id": r.get("community_id"),
+                "parent_id": r.get("parent_id"),
+                "level": r.get("level"),
+                "name": r.get("name"),
+                "heuristic_label": r.get("heuristic_label"),
+                "absorbed_into": r.get("absorbed_into"),
+                # membership as a set — detection emission order is not semantic
+                "member_entity_ids": sorted(str(m) for m in members),
+            }
+        )
     structural.sort(key=lambda row: str(row["community_id"]))
     return hashlib.sha256(
         _json.dumps(structural, sort_keys=True, default=str).encode()
@@ -354,9 +426,7 @@ def build_candidates(
     byte output."""
     from batho.modules.graph.community_labels import _clean_name, display_path
 
-    has_children = {
-        r.get("parent_id") for r in rows if r.get("parent_id") is not None
-    }
+    has_children = {r.get("parent_id") for r in rows if r.get("parent_id") is not None}
     leaves = sorted(
         (
             r
@@ -394,37 +464,38 @@ def build_candidates(
 
     for row in leaves:
         members = row.get("member_entity_ids") or []
-        sample = sorted(
-            members, key=lambda e: (-_degree(e), e)
-        )[:_MAX_MEMBER_SAMPLE]
+        sample = sorted(members, key=lambda e: (-_degree(e), e))[:_MAX_MEMBER_SAMPLE]
         if (row.get("entity_count") or 0) < min_community_entities:
-            candidates.append({
-                "kind": "tiny_community",
-                "community_id": row.get("community_id"),
-                "entity_count": row.get("entity_count"),
-                "member_sample": sample,
-                # Root-relative + tail-truncated (same policy as card
-                # dominant_dirs) — absolute checkout paths must not leak
-                # into the agent-facing bundle.
-                "file_paths": [
-                    display_path(p, root)
-                    for p in (row.get("file_paths") or [])[:5]
-                ],
-            })
+            candidates.append(
+                {
+                    "kind": "tiny_community",
+                    "community_id": row.get("community_id"),
+                    "entity_count": row.get("entity_count"),
+                    "member_sample": sample,
+                    # Root-relative + tail-truncated (same policy as card
+                    # dominant_dirs) — absolute checkout paths must not leak
+                    # into the agent-facing bundle.
+                    "file_paths": [
+                        display_path(p, root) for p in (row.get("file_paths") or [])[:5]
+                    ],
+                }
+            )
             continue
         total = row.get("entity_count") or 0
         mirrors = _mirror_count(members)
         code_count = total - mirrors
         if code_count > max_cluster_size:
-            candidates.append({
-                "kind": "oversized_community",
-                "community_id": row.get("community_id"),
-                "entity_count": total,
-                "code_entity_count": code_count,
-                "mirror_entity_count": mirrors,
-                "member_sample": sample,
-                "file_count": row.get("file_count"),
-            })
+            candidates.append(
+                {
+                    "kind": "oversized_community",
+                    "community_id": row.get("community_id"),
+                    "entity_count": total,
+                    "code_entity_count": code_count,
+                    "mirror_entity_count": mirrors,
+                    "member_sample": sample,
+                    "file_count": row.get("file_count"),
+                }
+            )
 
     affinity: list[dict[str, Any]] = []
     named = [
@@ -462,13 +533,15 @@ def build_candidates(
             # communities with the SAME stopword name are a genuine
             # duplicate definition — the strongest merge signal there is.
             if affix and (_is_meaningful_affix(affix) or named[i][1] == named[j][1]):
-                affinity.append({
-                    "kind": "name_affinity_pair",
-                    "a": named[i][0],
-                    "b": named[j][0],
-                    "shared_affix": affix,
-                    "names": [named[i][1], named[j][1]],
-                })
+                affinity.append(
+                    {
+                        "kind": "name_affinity_pair",
+                        "a": named[i][0],
+                        "b": named[j][0],
+                        "shared_affix": affix,
+                        "names": [named[i][1], named[j][1]],
+                    }
+                )
     # Rank by affix rarity: an affix shared by few pairs is specific evidence
     # (e.g. two graph-store communities), while one shared by dozens is
     # repo-generic noise (`BathoBundle`, `CodeGraphIndexer`) — demoted below
@@ -545,14 +618,11 @@ def _live_leaf_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Non-absorbed rows with no children — the rows forming the entity
     partition. Interior rows duplicate their descendants by design and are
     therefore excluded from coverage accounting."""
-    has_children = {
-        r.get("parent_id") for r in rows if r.get("parent_id") is not None
-    }
+    has_children = {r.get("parent_id") for r in rows if r.get("parent_id") is not None}
     return [
         r
         for r in rows
-        if r.get("community_id") not in has_children
-        and r.get("absorbed_into") is None
+        if r.get("community_id") not in has_children and r.get("absorbed_into") is None
     ]
 
 
@@ -580,9 +650,7 @@ def _partition_preservation_errors(
             f"input artifact already has duplicated live-leaf entities {before_dupes[:3]}"
         )
     if after_dupes:
-        errors.append(
-            f"transform duplicated live-leaf entities {after_dupes[:3]}"
-        )
+        errors.append(f"transform duplicated live-leaf entities {after_dupes[:3]}")
     missing = sorted(set(before) - set(after))
     added = sorted(set(after) - set(before))
     changed_counts = sorted(
@@ -619,9 +687,7 @@ class _Applier:
         self.model = model
         self.max_card_tokens = max_card_tokens
         self.by_id = {r.get("community_id"): r for r in rows}
-        self.adjacency = (
-            adjacency if adjacency is not None else _apply_adjacency(graph)
-        )
+        self.adjacency = adjacency if adjacency is not None else _apply_adjacency(graph)
         self.errors: list[str] = []
         self.applied = 0
         self.skipped = 0
@@ -651,11 +717,7 @@ class _Applier:
         target = self.by_id.get(d.community_id)
         if not target:
             return False
-        existing = [
-            r
-            for r in self.rows
-            if r.get("parent_id") == d.community_id
-        ]
+        existing = [r for r in self.rows if r.get("parent_id") == d.community_id]
         got = sorted(sorted(r.get("member_entity_ids") or []) for r in existing)
         want = sorted(sorted(g) for g in d.sub_groups)
         return got == want
@@ -713,7 +775,9 @@ class _Applier:
                 into_row = self.by_id.get(d.into)
                 if into_row is not None:
                     if into_row.get("absorbed_into") is not None:
-                        errors.append(f"{tag}: into community is absorbed and immutable")
+                        errors.append(
+                            f"{tag}: into community is absorbed and immutable"
+                        )
                     if d.into in interior_ids:
                         errors.append(
                             f"{tag}: into community is an interior row; merge into a leaf"
@@ -723,7 +787,9 @@ class _Applier:
                     if member_row is None:
                         continue
                     if member_row.get("absorbed_into") is not None:
-                        errors.append(f"{tag}: member community {mid} is already absorbed")
+                        errors.append(
+                            f"{tag}: member community {mid} is already absorbed"
+                        )
                     if mid in interior_ids:
                         errors.append(
                             f"{tag}: member community {mid} is an interior row; merge leaves"
@@ -732,20 +798,23 @@ class _Applier:
                 continue
             overlap = self._merge_member_ids & set(d.members)
             if overlap:
-                errors.append(f"{tag}: members overlap another merge entry {sorted(overlap)}")
+                errors.append(
+                    f"{tag}: members overlap another merge entry {sorted(overlap)}"
+                )
             if d.into in self._split_targets or set(d.members) & self._split_targets:
                 errors.append(f"{tag}: conflicts with a split entry")
-            if d.into in self.by_id and all(
-                m in self.by_id for m in d.members
-            ):
+            if d.into in self.by_id and all(m in self.by_id for m in d.members):
                 merged = set(self.by_id[d.into].get("member_entity_ids") or [])
                 member_rows = []
                 for mid in d.members:
                     merged |= set(self.by_id[mid].get("member_entity_ids") or [])
                     member_rows.append(self.by_id[mid])
                 if not _connected_or_affine(
-                    merged, self.adjacency, self.graph,
-                    into_row=self.by_id[d.into], member_rows=member_rows,
+                    merged,
+                    self.adjacency,
+                    self.graph,
+                    into_row=self.by_id[d.into],
+                    member_rows=member_rows,
                 ):
                     errors.append(
                         f"{tag}: merged member set is disconnected over "
@@ -763,7 +832,10 @@ class _Applier:
             approve_merge_intos = {
                 m.into for m in self.decisions.merges if m.verdict == "APPROVE"
             }
-            if d.community_id in self._merge_member_ids or d.community_id in approve_merge_intos:
+            if (
+                d.community_id in self._merge_member_ids
+                or d.community_id in approve_merge_intos
+            ):
                 errors.append(f"{tag}: conflicts with a merge entry")
             target = set(row.get("member_entity_ids") or [])
             groups = [set(g) for g in d.sub_groups]
@@ -818,19 +890,22 @@ class _Applier:
 
     def _rederive(self, row: dict[str, Any]) -> None:
         """Re-derive count/path/top stats from the (new) member set."""
-        from batho.modules.graph.community_labels import card_input_hash, build_community_card
+        from batho.modules.graph.community_labels import (
+            build_community_card,
+            card_input_hash,
+        )
 
         members = sorted(set(row.get("member_entity_ids") or []))
         row["member_entity_ids"] = members
         entities = getattr(self.graph, "entities", {})
-        files = sorted({
-            getattr(entities.get(eid), "file", "") or ""
-            for eid in members
-            if getattr(entities.get(eid), "file", "")
-        })
-        row["entity_count"] = len(
-            [e for e in members if e in entities]
+        files = sorted(
+            {
+                getattr(entities.get(eid), "file", "") or ""
+                for eid in members
+                if getattr(entities.get(eid), "file", "")
+            }
         )
+        row["entity_count"] = len([e for e in members if e in entities])
         row["file_count"] = len(files)
         row["file_paths"] = files
 
@@ -842,9 +917,7 @@ class _Applier:
 
         top = sorted(members, key=lambda e: (-_degree(e), e))[:10]
         row["top_entities"] = [
-            getattr(entities[eid], "name", "")
-            for eid in top
-            if eid in entities
+            getattr(entities[eid], "name", "") for eid in top if eid in entities
         ]
         row["description"] = (
             f"{row['entity_count']} entities across {row['file_count']} files. "
@@ -956,9 +1029,8 @@ class _Applier:
         )
         for row in ordered:
             parent = by_id.get(row.get("parent_id"))
-            parent_label = (
-                (parent or {}).get("llm_label")
-                or (parent or {}).get("heuristic_label")
+            parent_label = (parent or {}).get("llm_label") or (parent or {}).get(
+                "heuristic_label"
             )
             card = build_community_card(
                 row,
@@ -1092,27 +1164,30 @@ def _filtered_decisions(
     validate/transform machinery then runs on exactly the entries whose
     anchors prove current, never on stale ones."""
     pick = {(o["kind"], o["index"]) for o in live}
-    return CommunityDecisions.model_validate({
-        "schema": decisions.schema_id,
-        "based_on_label_input_hash": decisions.based_on_label_input_hash,
-        "labels": [
-            d.model_dump() for i, d in enumerate(decisions.labels)
-            if ("label", i) in pick
-        ],
-        "merges": [
-            d.model_dump() for i, d in enumerate(decisions.merges)
-            if ("merge", i) in pick
-        ],
-        "splits": [
-            d.model_dump() for i, d in enumerate(decisions.splits)
-            if ("split", i) in pick
-        ],
-    })
+    return CommunityDecisions.model_validate(
+        {
+            "schema": decisions.schema_id,
+            "based_on_label_input_hash": decisions.based_on_label_input_hash,
+            "labels": [
+                d.model_dump()
+                for i, d in enumerate(decisions.labels)
+                if ("label", i) in pick
+            ],
+            "merges": [
+                d.model_dump()
+                for i, d in enumerate(decisions.merges)
+                if ("merge", i) in pick
+            ],
+            "splits": [
+                d.model_dump()
+                for i, d in enumerate(decisions.splits)
+                if ("split", i) in pick
+            ],
+        }
+    )
 
 
-def _stale_decisions_error(
-    decisions: CommunityDecisions, expected_hash: str
-) -> str:
+def _stale_decisions_error(decisions: CommunityDecisions, expected_hash: str) -> str:
     return (
         f"stale_decisions: based_on_label_input_hash "
         f"{decisions.based_on_label_input_hash!r} != current bundle hash "
@@ -1177,9 +1252,13 @@ def apply_decisions(
         effective = _filtered_decisions(decisions, live)
 
     applier = _Applier(
-        effective, rows, graph,
+        effective,
+        rows,
+        graph,
         min_community_entities=min_community_entities,
-        source=source, model=model, max_card_tokens=max_card_tokens,
+        source=source,
+        model=model,
+        max_card_tokens=max_card_tokens,
     )
     errors = applier.validate()
     if errors:
@@ -1264,9 +1343,7 @@ def validate_decisions_document(
     try:
         decisions = CommunityDecisions.model_validate(doc)
     except ValidationError as exc:
-        result["errors"].append(
-            f"{source_name}: invalid decisions schema: {exc}"
-        )
+        result["errors"].append(f"{source_name}: invalid decisions schema: {exc}")
         return result
 
     result["schema"] = decisions.schema_id
@@ -1307,11 +1384,13 @@ def validate_decisions_document(
                     "reason": reason,
                 }
             result["drift_entries"].append(drift)
-            result["skipped_entries"].append({
-                "kind": kind,
-                "index": index,
-                "reason": reason,
-            })
+            result["skipped_entries"].append(
+                {
+                    "kind": kind,
+                    "index": index,
+                    "reason": reason,
+                }
+            )
             result["warnings"].append(
                 f"{source_name}: {kind}[{index}] skipped: {reason}"
             )
@@ -1321,9 +1400,7 @@ def validate_decisions_document(
             return result
         effective = _filtered_decisions(decisions, live)
 
-    applier = _Applier(
-        effective, community_rows, graph, adjacency=adjacency
-    )
+    applier = _Applier(effective, community_rows, graph, adjacency=adjacency)
     errors = applier.validate()
     if errors:
         result["errors"] = errors
@@ -1334,9 +1411,7 @@ def validate_decisions_document(
             result["valid"] = True
             return result
         if decisions.based_on_label_input_hash != expected_hash:
-            result["errors"] = [
-                _stale_decisions_error(decisions, expected_hash)
-            ]
+            result["errors"] = [_stale_decisions_error(decisions, expected_hash)]
             return result
 
     result["valid"] = True
@@ -1382,9 +1457,7 @@ def journal_entries_for_decisions(
             "name": d.name,
             "summary": d.summary,
             "confidence": d.confidence,
-            "target_role": (
-                "interior" if d.community_id in has_children else "leaf"
-            ),
+            "target_role": ("interior" if d.community_id in has_children else "leaf"),
             "target_level": int(row.get("level") or 0),
         }
         parent = by_id.get(row.get("parent_id"))
@@ -1392,33 +1465,39 @@ def journal_entries_for_decisions(
             payload["parent_digest"] = compute_member_digest(
                 parent.get("member_entity_ids") or []
             )
-        entries.append(_record(
-            "label",
-            payload,
-            row.get("member_entity_ids") or [],
-        ))
+        entries.append(
+            _record(
+                "label",
+                payload,
+                row.get("member_entity_ids") or [],
+            )
+        )
     for d in decisions.merges:
         if d.verdict != "APPROVE":
             continue
         row = by_id.get(d.into)
         if row is None:
             continue
-        entries.append(_record(
-            "merge",
-            {"evidence": list(d.evidence)},
-            row.get("member_entity_ids") or [],
-        ))
+        entries.append(
+            _record(
+                "merge",
+                {"evidence": list(d.evidence)},
+                row.get("member_entity_ids") or [],
+            )
+        )
     for d in decisions.splits:
         union: list[str] = sorted({e for g in d.sub_groups for e in g})
         if not union:
             continue
-        entries.append(_record(
-            "split",
-            {
-                "sub_groups": [sorted(str(x) for x in g) for g in d.sub_groups],
-                "names": list(d.names) if d.names else None,
-                "evidence": list(d.evidence),
-            },
-            union,
-        ))
+        entries.append(
+            _record(
+                "split",
+                {
+                    "sub_groups": [sorted(str(x) for x in g) for g in d.sub_groups],
+                    "names": list(d.names) if d.names else None,
+                    "evidence": list(d.evidence),
+                },
+                union,
+            )
+        )
     return entries

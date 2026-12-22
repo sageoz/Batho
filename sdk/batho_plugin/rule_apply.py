@@ -12,13 +12,10 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from batho.core.schemas import Entity, Relationship
-from batho.utils.logging import get_logger
-
 from batho_plugin.rule_actions import (
-    _RuleApplyState,
     _apply_rule_actions,
     _build_coverage_reports,
+    _RuleApplyState,
 )
 from batho_plugin.rule_loader import load_effective_rules
 from batho_plugin.rule_match import (
@@ -31,8 +28,8 @@ from batho_plugin.rule_match import (
     _to_relative_posix,
 )
 from batho_plugin.rule_models import (
-    RuleDefinition,
     RuleApplicationError,
+    RuleDefinition,
     _sort_rules_canonical,
 )
 from batho_plugin.rule_seam import facade_callable
@@ -45,6 +42,9 @@ from batho_plugin.semantic_edges import (
     _derive_semantic_relations,
 )
 from batho_plugin.semantic_overlay import apply_semantic_overlay
+
+from batho.core.schemas import Entity, Relationship
+from batho.utils.logging import get_logger
 
 if TYPE_CHECKING:
     from batho.modules.graph.builder.protocol import GraphBackend
@@ -93,9 +93,7 @@ def apply_rule_plugins(
         }
 
     overlay = facade_callable("apply_semantic_overlay", apply_semantic_overlay)
-    semantic_stats = overlay(
-        graph=graph, root_path=root_path, logger=log
-    )
+    semantic_stats = overlay(graph=graph, root_path=root_path, logger=log)
     apply_actions = facade_callable("_apply_rule_actions", _apply_rule_actions)
     semantic_tags_added = int(semantic_stats.get("semantic_tags_added", 0))
     semantic_edges_added = int(semantic_stats.get("semantic_edges_added", 0))
@@ -333,12 +331,14 @@ def apply_rule_plugins(
         hit_count = int(rule_hits.get(rule.rule_id, 0))
         if hit_count <= 0:
             continue
-        plugin_rule_details.setdefault(rule.plugin, []).append({
-            "rule_id": rule.rule_id,
-            "rule": rule.name,
-            "severity": rule.severity,
-            "hits": hit_count,
-        })
+        plugin_rule_details.setdefault(rule.plugin, []).append(
+            {
+                "rule_id": rule.rule_id,
+                "rule": rule.name,
+                "severity": rule.severity,
+                "hits": hit_count,
+            }
+        )
 
     security_audit = {
         "schema_version": "interception-stats.v1",
@@ -350,7 +350,7 @@ def apply_rule_plugins(
                 "rule_details": plugin_rule_details.get(plugin_id, []),
             }
             for plugin_id, hit_count in interception_totals.items()
-        }
+        },
     }
 
     # T04 postpass: re-derive annotation edges AFTER the rule loop — the
@@ -378,7 +378,9 @@ def apply_rule_plugins(
             name: count for name, count in sorted(rule_hits.items()) if count > 0
         },
         "rule_when_skipped": {
-            name: count for name, count in sorted(rule_when_skipped.items()) if count > 0
+            name: count
+            for name, count in sorted(rule_when_skipped.items())
+            if count > 0
         },
         "interception_totals": {
             name: count for name, count in sorted(interception_totals.items())
@@ -459,9 +461,7 @@ def apply_bsg_rules_to_entities(
     rel_file_path_lower = rel_file_path.lower()
 
     # Filter to non-bidirectional rules only, then force canonical order.
-    applicable_rules = _sort_rules_canonical(
-        [r for r in rules if not r.bidirectional]
-    )
+    applicable_rules = _sort_rules_canonical([r for r in rules if not r.bidirectional])
     if not applicable_rules:
         return entities, {}
 
@@ -476,7 +476,8 @@ def apply_bsg_rules_to_entities(
     def get_rules_for_type(ent_type_lower: str) -> list[RuleDefinition]:
         if ent_type_lower not in rules_by_type_cache:
             rules_by_type_cache[ent_type_lower] = [
-                r for r in applicable_rules
+                r
+                for r in applicable_rules
                 if _entity_type_matches(r.match, ent_type_lower)
             ]
         return rules_by_type_cache[ent_type_lower]

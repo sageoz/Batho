@@ -69,9 +69,7 @@ KIND_EXTERNAL_PACKAGE = "external_package"
 #   (pip, npm, cargo, go, maven, gradle, gem, composer, nuget, pub, julia,
 #   cran, cabal, spm, zigmod, rebar3, opam, luarocks, cpan, agda). Derived
 #   from the enum so newly-added managers classify external automatically.
-_EXTERNAL_PACKAGE_PREFIXES = tuple(
-    f"batho {m.value} " for m in PackageManager
-)
+_EXTERNAL_PACKAGE_PREFIXES = tuple(f"batho {m.value} " for m in PackageManager)
 _EXTERNAL_STDLIB_PREFIX = "batho stdlib "
 # DependencyIndexer's stdlib branch also mints ids through the pip-style
 # namespace for the language runtime itself ("batho pip python 3.x <mod>/…").
@@ -121,39 +119,186 @@ def external_ref_root(entity_id: str) -> str:
                 return toks[2]
     return ""
 
-_STDLIB_PREFIXES = frozenset({
-    "abc", "argparse", "array", "ast", "asyncio", "atexit", "base64", "binascii",
-    "bisect", "builtins", "bz2", "calendar", "cmath", "collections", "concurrent",
-    "contextlib", "contextvars", "copy", "copyreg", "csv", "ctypes", "dataclasses",
-    "datetime", "decimal", "difflib", "dis", "doctest", "email", "enum", "errno",
-    "faulthandler", "filecmp", "fileinput", "fnmatch", "fractions", "ftplib",
-    "functools", "gc", "getopt", "getpass", "gettext", "glob", "graphlib", "gzip",
-    "hashlib", "heapq", "hmac", "html", "http", "imaplib", "importlib", "inspect",
-    "io", "ipaddress", "itertools", "json", "keyword", "linecache", "locale",
-    "logging", "lzma", "mailbox", "math", "mimetypes", "mmap", "multiprocessing",
-    "numbers", "operator", "os", "pathlib", "pdb", "pickle", "pickletools",
-    "pkgutil", "platform", "plistlib", "pprint", "profile", "pstats", "pty",
-    "queue", "quopri", "random", "re", "readline", "reprlib", "resource",
-    "rlcompleter", "runpy", "sched", "secrets", "select", "selectors", "shelve",
-    "shlex", "shutil", "signal", "site", "smtplib", "socket", "socketserver",
-    "sqlite3", "ssl", "stat", "statistics", "string", "struct", "subprocess",
-    "symtable", "sys", "sysconfig", "tarfile", "tempfile", "termios", "textwrap",
-    "threading", "time", "timeit", "tkinter", "token", "traceback", "tracemalloc",
-    "types", "typing", "unicodedata", "unittest", "urllib", "uuid", "venv",
-    "warnings", "wave", "weakref", "webbrowser", "wsgiref", "xml", "xmlrpc",
-    "zipapp", "zipfile", "zipimport", "zlib", "zoneinfo",
-    "node", "browser", "std",
-    # Rust std crates (module-index match runs first, so an indexed local
-    # module with one of these names always wins over the stdlib bucket).
-    "core", "alloc", "proc_macro",
-})
+
+_STDLIB_PREFIXES = frozenset(
+    {
+        "abc",
+        "argparse",
+        "array",
+        "ast",
+        "asyncio",
+        "atexit",
+        "base64",
+        "binascii",
+        "bisect",
+        "builtins",
+        "bz2",
+        "calendar",
+        "cmath",
+        "collections",
+        "concurrent",
+        "contextlib",
+        "contextvars",
+        "copy",
+        "copyreg",
+        "csv",
+        "ctypes",
+        "dataclasses",
+        "datetime",
+        "decimal",
+        "difflib",
+        "dis",
+        "doctest",
+        "email",
+        "enum",
+        "errno",
+        "faulthandler",
+        "filecmp",
+        "fileinput",
+        "fnmatch",
+        "fractions",
+        "ftplib",
+        "functools",
+        "gc",
+        "getopt",
+        "getpass",
+        "gettext",
+        "glob",
+        "graphlib",
+        "gzip",
+        "hashlib",
+        "heapq",
+        "hmac",
+        "html",
+        "http",
+        "imaplib",
+        "importlib",
+        "inspect",
+        "io",
+        "ipaddress",
+        "itertools",
+        "json",
+        "keyword",
+        "linecache",
+        "locale",
+        "logging",
+        "lzma",
+        "mailbox",
+        "math",
+        "mimetypes",
+        "mmap",
+        "multiprocessing",
+        "numbers",
+        "operator",
+        "os",
+        "pathlib",
+        "pdb",
+        "pickle",
+        "pickletools",
+        "pkgutil",
+        "platform",
+        "plistlib",
+        "pprint",
+        "profile",
+        "pstats",
+        "pty",
+        "queue",
+        "quopri",
+        "random",
+        "re",
+        "readline",
+        "reprlib",
+        "resource",
+        "rlcompleter",
+        "runpy",
+        "sched",
+        "secrets",
+        "select",
+        "selectors",
+        "shelve",
+        "shlex",
+        "shutil",
+        "signal",
+        "site",
+        "smtplib",
+        "socket",
+        "socketserver",
+        "sqlite3",
+        "ssl",
+        "stat",
+        "statistics",
+        "string",
+        "struct",
+        "subprocess",
+        "symtable",
+        "sys",
+        "sysconfig",
+        "tarfile",
+        "tempfile",
+        "termios",
+        "textwrap",
+        "threading",
+        "time",
+        "timeit",
+        "tkinter",
+        "token",
+        "traceback",
+        "tracemalloc",
+        "types",
+        "typing",
+        "unicodedata",
+        "unittest",
+        "urllib",
+        "uuid",
+        "venv",
+        "warnings",
+        "wave",
+        "weakref",
+        "webbrowser",
+        "wsgiref",
+        "xml",
+        "xmlrpc",
+        "zipapp",
+        "zipfile",
+        "zipimport",
+        "zlib",
+        "zoneinfo",
+        "node",
+        "browser",
+        "std",
+        # Rust std crates (module-index match runs first, so an indexed local
+        # module with one of these names always wins over the stdlib bucket).
+        "core",
+        "alloc",
+        "proc_macro",
+    }
+)
 
 _INIT_STEMS = frozenset({"__init__", "index", "mod"})
 
-_CODE_SUFFIXES = frozenset({
-    ".py", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
-    ".go", ".rs", ".java", ".kt", ".kts", ".scala", ".swift", ".cs", ".php", ".rb",
-})
+_CODE_SUFFIXES = frozenset(
+    {
+        ".py",
+        ".ts",
+        ".tsx",
+        ".mts",
+        ".cts",
+        ".js",
+        ".jsx",
+        ".mjs",
+        ".cjs",
+        ".go",
+        ".rs",
+        ".java",
+        ".kt",
+        ".kts",
+        ".scala",
+        ".swift",
+        ".cs",
+        ".php",
+        ".rb",
+    }
+)
 
 
 def _module_for_path(file_path: str) -> str | None:
@@ -200,7 +345,7 @@ def stub_fqn(eid: str) -> str:
     """
     if "::" in eid:
         return eid.rsplit("::", 1)[-1].strip()
-    scope = eid[len("unresolved:"):].strip()
+    scope = eid[len("unresolved:") :].strip()
     if " " in scope:
         scope = scope.split(" ", 1)[1]
     scope = scope.split("#", 1)[0].split("(", 1)[0].strip()
@@ -290,10 +435,18 @@ class EndpointResolver:
                 # to_pylist() materializes every column of agent_views
                 # (raw_content, ast_node_type, ...) on large repos (2a4c6e8b).
                 names = agent.schema.names
-                ids = agent.column("entity_id").to_pylist() if "entity_id" in names else []
+                ids = (
+                    agent.column("entity_id").to_pylist()
+                    if "entity_id" in names
+                    else []
+                )
                 fids = agent.column("file_id").to_pylist() if "file_id" in names else []
                 nms = agent.column("name").to_pylist() if "name" in names else []
-                etypes = agent.column("entity_type").to_pylist() if "entity_type" in names else []
+                etypes = (
+                    agent.column("entity_type").to_pylist()
+                    if "entity_type" in names
+                    else []
+                )
                 metas = (
                     agent.column("metadata_json").to_pylist()
                     if "metadata_json" in names
@@ -310,7 +463,11 @@ class EndpointResolver:
                         # never serve as name-match targets — the KIND_NAME
                         # fallback would link bare names like `config` to
                         # unrelated files.
-                        if nm and etype != "EXTERNAL_SYMBOL" and fpath not in _PSEUDO_FILE_PATHS:
+                        if (
+                            nm
+                            and etype != "EXTERNAL_SYMBOL"
+                            and fpath not in _PSEUDO_FILE_PATHS
+                        ):
                             name_index.setdefault(nm, []).append((eid, fid))
                             base_nm = _ENTITY_NAME_HASH.sub("", nm)
                             if base_nm != nm:
@@ -409,7 +566,8 @@ class EndpointResolver:
             if self._own_packages and self._is_own_package_id(entity_id):
                 fid = self._entity_file.get(entity_id)
                 return ResolvedTarget(
-                    entity_id, fid,
+                    entity_id,
+                    fid,
                     self._file_paths.get(fid) if fid is not None else None,
                     KIND_DIRECT,
                 )
@@ -432,7 +590,9 @@ class EndpointResolver:
                 return ResolvedTarget(entity_id, fid, parts[2], KIND_EMBEDDED)
         fid = self._entity_file.get(entity_id)
         if fid is not None:
-            return ResolvedTarget(entity_id, fid, self._file_paths.get(fid), KIND_DIRECT)
+            return ResolvedTarget(
+                entity_id, fid, self._file_paths.get(fid), KIND_DIRECT
+            )
         return ResolvedTarget(entity_id, None, None, KIND_EXTERNAL_UNRESOLVED)
 
     def _is_own_package_id(self, entity_id: str) -> bool:
@@ -454,7 +614,9 @@ class EndpointResolver:
         if persisted is not None:
             fid = self._entity_file.get(persisted)
             return ResolvedTarget(
-                persisted, fid, self._file_paths.get(fid) if fid is not None else None,
+                persisted,
+                fid,
+                self._file_paths.get(fid) if fid is not None else None,
                 KIND_PERSISTED,
             )
         fqn = stub_fqn(eid)
@@ -493,7 +655,9 @@ class EndpointResolver:
                 if shared > best_shared:
                     best_shared = shared
                     best_fid = cfid
-            return ResolvedTarget(eid, best_fid, self._file_paths.get(best_fid), KIND_NAME)
+            return ResolvedTarget(
+                eid, best_fid, self._file_paths.get(best_fid), KIND_NAME
+            )
         return ResolvedTarget(eid, None, None, KIND_EXTERNAL_UNRESOLVED)
 
     def resolve_symbol(self, entity_id: str) -> str | None:
@@ -580,7 +744,17 @@ class EndpointResolver:
                 # CONTAINED_WITHIN) via Arrow compute — a full to_pylist()
                 # materializes every column of rels_views per generation
                 # (2a4c6e8b).
-                proj_cols = [c for c in ("file_id", "source_id", "target_id", "relation_type", "confidence") if c in rels.schema.names]
+                proj_cols = [
+                    c
+                    for c in (
+                        "file_id",
+                        "source_id",
+                        "target_id",
+                        "relation_type",
+                        "confidence",
+                    )
+                    if c in rels.schema.names
+                ]
                 proj = rels.select(proj_cols)
                 if "relation_type" in proj_cols:
                     # Exclude structural containment in both spellings. The

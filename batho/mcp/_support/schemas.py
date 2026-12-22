@@ -26,17 +26,26 @@ ERROR_OUTPUT_SCHEMA: dict[str, Any] = {
 PAGINATION_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "limit": {"type": "integer", "description": "Maximum items requested for this page."},
-        "offset": {"type": "integer", "description": "Zero-based index of the first returned item."},
+        "limit": {
+            "type": "integer",
+            "description": "Maximum items requested for this page.",
+        },
+        "offset": {
+            "type": "integer",
+            "description": "Zero-based index of the first returned item.",
+        },
         "total": {
             "type": "integer",
-            "description": "Total matching items before pagination (read_artifact_table: filtered row count, equal to total_unfiltered).",
+            "description": "Total matching items before pagination (batho_table: filtered row count, equal to total_unfiltered).",
         },
         "next_offset": {
             "type": ["integer", "null"],
             "description": "offset + returned_count when more items exist, else null.",
         },
-        "truncated": {"type": "boolean", "description": "True iff next_offset is not null."},
+        "truncated": {
+            "type": "boolean",
+            "description": "True iff next_offset is not null.",
+        },
     },
     "required": ["limit", "offset", "total", "next_offset", "truncated"],
     "additionalProperties": True,
@@ -126,9 +135,91 @@ REPO_META_SCHEMA: dict[str, Any] = {
 NODE_OUTPUT_SCHEMA = SCHEMA_NODE
 EDGE_OUTPUT_SCHEMA = SCHEMA_EDGE
 
+_TYPE_SPECIFIC_KEYWORDS: dict[str, frozenset[str]] = {
+    "array": frozenset(
+        {
+            "items",
+            "prefixItems",
+            "contains",
+            "minItems",
+            "maxItems",
+            "minContains",
+            "maxContains",
+            "uniqueItems",
+            "unevaluatedItems",
+        }
+    ),
+    "object": frozenset(
+        {
+            "properties",
+            "patternProperties",
+            "additionalProperties",
+            "required",
+            "dependentRequired",
+            "dependentSchemas",
+            "propertyNames",
+            "minProperties",
+            "maxProperties",
+            "unevaluatedProperties",
+        }
+    ),
+    "string": frozenset(
+        {
+            "minLength",
+            "maxLength",
+            "pattern",
+            "format",
+            "contentEncoding",
+            "contentMediaType",
+        }
+    ),
+    "integer": frozenset(
+        {
+            "minimum",
+            "maximum",
+            "exclusiveMinimum",
+            "exclusiveMaximum",
+            "multipleOf",
+        }
+    ),
+    "number": frozenset(
+        {
+            "minimum",
+            "maximum",
+            "exclusiveMinimum",
+            "exclusiveMaximum",
+            "multipleOf",
+        }
+    ),
+}
+
+
+def _split_type_array(schema: dict[str, Any]) -> None:
+    """Replace non-portable ``type: [...]`` arrays with single-type branches."""
+    types = schema.get("type")
+    if not isinstance(types, list) or not types or not all(isinstance(t, str) for t in types):
+        return
+    if len(types) == 1:
+        schema["type"] = types[0]
+        return
+    branches: list[dict[str, Any]] = []
+    moved: set[str] = set()
+    for type_name in types:
+        branch: dict[str, Any] = {"type": type_name}
+        for keyword in _TYPE_SPECIFIC_KEYWORDS.get(type_name, frozenset()):
+            if keyword in schema:
+                branch[keyword] = schema[keyword]
+                moved.add(keyword)
+        branches.append(branch)
+    del schema["type"]
+    for keyword in moved:
+        schema.pop(keyword, None)
+    schema["anyOf"] = branches
+
 
 def mark_schema(schema: dict[str, Any]) -> dict[str, Any]:
     """Stamp the Batho schema marker recursively on a JSON Schema object."""
+    _split_type_array(schema)
     schema[SCHEMA_MARKER_KEY] = SCHEMA_MARKER_VERSION
     properties = schema.get("properties")
     if isinstance(properties, dict):

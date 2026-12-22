@@ -27,12 +27,12 @@ from batho.mcp._support import (
     tool_meta,
     tool_output_schema,
 )
+from batho.mcp.errors import CLIENT_ERROR, err
 from batho.mcp.status import (
+    artifact_identity,
     read_table_or_none,
     table_rows,
-    artifact_identity,
 )
-from batho.mcp.errors import CLIENT_ERROR, err
 from batho.modules.agent_layer.decision_fragments import (
     merge_and_validate_documents,
 )
@@ -138,44 +138,39 @@ _FILE_RESULT_SCHEMA: dict[str, Any] = {
 }
 
 
-SCHEMA: dict[str, Any] = mark_schema({
-    "type": "object",
-    "properties": {
-        "artifact_generation": {"type": "integer"},
-        "valid": {"type": "boolean"},
-        "file_results": {"type": "array", "items": _FILE_RESULT_SCHEMA},
-        "journal_written": {"type": "boolean", "const": False},
-        "published": {"type": "boolean", "const": False},
-        "meta": REPO_META_SCHEMA,
-    },
-    "required": [
-        "artifact_generation",
-        "valid",
-        "file_results",
-        "journal_written",
-        "published",
-        "meta",
-    ],
-    "additionalProperties": True,
-})
-
-
+SCHEMA: dict[str, Any] = mark_schema(
+    {
+        "type": "object",
+        "properties": {
+            "artifact_generation": {"type": "integer"},
+            "valid": {"type": "boolean"},
+            "file_results": {"type": "array", "items": _FILE_RESULT_SCHEMA},
+            "journal_written": {"type": "boolean", "const": False},
+            "published": {"type": "boolean", "const": False},
+            "meta": REPO_META_SCHEMA,
+        },
+        "required": [
+            "artifact_generation",
+            "valid",
+            "file_results",
+            "journal_written",
+            "published",
+            "meta",
+        ],
+        "additionalProperties": True,
+    }
+)
 
 
 def _validate_path_identifier(path: Any, index: int) -> str | None:
     if not isinstance(path, str) or not path.strip():
         return f"files[{index}].path must be a non-empty string."
     if len(path) > MAX_PATH_CHARS:
-        return (
-            f"files[{index}].path exceeds {MAX_PATH_CHARS} characters."
-        )
+        return f"files[{index}].path exceeds {MAX_PATH_CHARS} characters."
     if "\x00" in path:
         return f"files[{index}].path must not contain NUL bytes."
     normalized = path.replace("\\", "/")
-    if (
-        normalized.startswith("/")
-        or _ABSOLUTE_DRIVE_RE.match(path) is not None
-    ):
+    if normalized.startswith("/") or _ABSOLUTE_DRIVE_RE.match(path) is not None:
         return f"files[{index}].path must be a relative identifier, not absolute."
     if any(part == ".." for part in normalized.split("/")):
         return f"files[{index}].path must not contain '..' segments."
@@ -189,8 +184,7 @@ def _validate_inputs(
     artifact_generation: Any,
 ) -> tuple[list[dict[str, Any]] | None, str | None]:
     if isinstance(artifact_generation, bool) or (
-        artifact_generation is not None
-        and not isinstance(artifact_generation, int)
+        artifact_generation is not None and not isinstance(artifact_generation, int)
     ):
         return None, "artifact_generation must be an integer or omitted."
     if not isinstance(validate_fixtures, bool):
@@ -218,13 +212,14 @@ def _validate_inputs(
             return None, path_error
         path = entry["path"]
         if path in seen_paths:
-            return None, f"files[{index}].path '{path}' is duplicated; paths must be unique."
+            return (
+                None,
+                f"files[{index}].path '{path}' is duplicated; paths must be unique.",
+            )
         seen_paths.add(path)
         kind = entry.get("kind")
         if kind not in VALID_KINDS:
-            return None, (
-                f"files[{index}].kind must be one of {sorted(VALID_KINDS)}."
-            )
+            return None, (f"files[{index}].kind must be one of {sorted(VALID_KINDS)}.")
         content = entry.get("content")
         if not isinstance(content, str):
             return None, f"files[{index}].content must be a UTF-8 string."
@@ -237,24 +232,28 @@ def _validate_inputs(
                 f"files[{index}].content exceeds the 1 MiB UTF-8 limit "
                 f"({size_bytes} bytes)."
             )
-        normalized_files.append({
-            "path": path,
-            "kind": kind,
-            "content": content,
-        })
+        normalized_files.append(
+            {
+                "path": path,
+                "kind": kind,
+                "content": content,
+            }
+        )
     return normalized_files, None
 
 
 def _gate_output(gate: dict[str, Any]) -> dict[str, Any]:
     rules: list[dict[str, Any]] = []
     for rule in gate.get("rules") or []:
-        rules.append({
-            "rule": str(rule.get("rule") or ""),
-            "verdict": str(rule.get("verdict") or ""),
-            "hits": int(rule.get("hits") or 0),
-            "hit_pct": float(rule.get("hit_pct") or 0.0),
-            "reasons": [str(reason) for reason in (rule.get("reasons") or [])],
-        })
+        rules.append(
+            {
+                "rule": str(rule.get("rule") or ""),
+                "verdict": str(rule.get("verdict") or ""),
+                "hits": int(rule.get("hits") or 0),
+                "hit_pct": float(rule.get("hit_pct") or 0.0),
+                "reasons": [str(reason) for reason in (rule.get("reasons") or [])],
+            }
+        )
     return {
         "passed": bool(gate.get("passed")),
         "sample_size": int(gate.get("sample_size") or 0),
@@ -471,12 +470,8 @@ def _apply_decisions_validation(
     validated: dict[str, Any],
 ) -> dict[str, Any]:
     result["valid"] = bool(validated.get("valid"))
-    result["errors"] = [
-        str(error) for error in (validated.get("errors") or [])
-    ]
-    result["warnings"] = [
-        str(warning) for warning in (validated.get("warnings") or [])
-    ]
+    result["errors"] = [str(error) for error in (validated.get("errors") or [])]
+    result["warnings"] = [str(warning) for warning in (validated.get("warnings") or [])]
     result["schema_version"] = validated.get("schema")
     result["drift_entries"] = [
         dict(entry) for entry in (validated.get("drift_entries") or [])
@@ -526,9 +521,7 @@ def _render_markdown(
             lines.extend(f"  - {warning}" for warning in warnings)
         hits = entry.get("estimated_hits") or {}
         if hits:
-            rendered = ", ".join(
-                f"{rule}={count}" for rule, count in hits.items()
-            )
+            rendered = ", ".join(f"{rule}={count}" for rule, count in hits.items())
             lines.append(f"- estimated_hits: {rendered}")
         selectivity = entry.get("selectivity")
         if isinstance(selectivity, dict):
@@ -571,12 +564,12 @@ def register(app: FastMCP, ctx: Any) -> None:
         validation (v2/v1 canonical or v2 fragments, drift anchors reported as
         warnings and skipped entries). Results preserve input order and never
         write plugins, decisions, journal, caches, review files, or the
-        artifact. DO NOT USE to apply or publish changes (use refine_apply) or
+        artifact. DO NOT USE to apply or publish changes (use batho_refine_apply) or
         to validate files on disk (inline content is required).
 
         Args:
             files: Non-empty list (max 50) of {path, kind: "plugin"|"community_decisions", content}. Each content is at most 1 MiB UTF-8; path is a unique relative identifier (<=512 chars, no NUL, absolute paths, or '..' segments) and never touches the filesystem.
-            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder: sticky default (set_default_repo) → sole repo with an artifact → most recently built repo with an artifact (deterministic). See batho_status.
+            repo: Name of the registered repo. If None, resolves via the artifact-aware ladder: sticky default (set via batho_repos) → sole repo with an artifact → most recently built repo with an artifact (deterministic). See batho_status.
             artifact_generation: Optional artifact generation pin; mismatch returns a client_error envelope with the STALE_GENERATION details block ({code, error_code, artifact_generation, requested_artifact_generation}) shared with batho_verify. Unlike verify's batch-per-entry success envelope, refine_validate fails the call as a structured client error.
             selectivity: Fixture-gate selectivity cap percent (>0 and <=100). Default 10.0.
             validate_fixtures: Run the inline fixture gate for plugins. False degrades plugin results to schema-only with degraded=true and fixture_result=null. Default True.
@@ -600,7 +593,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
-                hint="Call list_repos to see available repos.",
+                hint="Call batho_repos(action='list') to see available repos.",
             )
 
         registry = getattr(ctx, "registry", None)
@@ -619,10 +612,7 @@ def register(app: FastMCP, ctx: Any) -> None:
             generation = int(identity.get("generation", 0))
         except (TypeError, ValueError):
             generation = 0
-        if (
-            artifact_generation is not None
-            and int(artifact_generation) != generation
-        ):
+        if artifact_generation is not None and int(artifact_generation) != generation:
             return err(
                 f"STALE_GENERATION: requested artifact_generation "
                 f"{artifact_generation} does not match current generation "

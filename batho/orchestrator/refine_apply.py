@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pyarrow.compute as pc
+
 from batho.core.schemas import metadata_is_quarantined
 from batho.orchestrator.lifecycle import LockContendedError, repo_mutation_lock
 from batho.utils.logging import get_logger
@@ -34,9 +35,13 @@ class RefineApplyOptions:
 
 @dataclass
 class RefineApplyResult:
-    validation_report: dict[str, Any] = field(default_factory=_default_validation_report)
+    validation_report: dict[str, Any] = field(
+        default_factory=_default_validation_report
+    )
     plugins_report: dict[str, Any] = field(default_factory=lambda: {"applied": False})
-    communities_report: dict[str, Any] = field(default_factory=lambda: {"applied": False})
+    communities_report: dict[str, Any] = field(
+        default_factory=lambda: {"applied": False}
+    )
     bundle_hash: str | None = None
     aborted: str | None = None
     error: str | None = None
@@ -70,12 +75,61 @@ def _quarantined_entity_ids(table: Any) -> set[str]:
     return ids
 
 
+def _partition_targets_by_publication(
+    targets: list[Path], root: Path
+) -> tuple[list[Path], list[Path]]:
+    """Split validation targets into (published-unchanged, changed-or-new).
+
+    Stage-0 is a CANDIDATE gate: files byte-identical to the latest recorded
+    publication state (attempt or apply_published journal entry) were judged
+    once, fairly, at acceptance time — re-running the fixture gate on them
+    re-litigates settled decisions and, worse, fails files legitimately
+    accepted under a non-default selectivity cap, blocking ALL unrelated
+    publications (the gen_taxonomy_ratchet deadlock). They still validate
+    schema-only in the caller — a corrupt YAML must fail closed. One byte of
+    change forfeits the exemption: the file re-validates fully.
+    """
+    import hashlib
+
+    from batho.orchestrator.refine_loop import _candidate_baseline
+
+    try:
+        baseline = _candidate_baseline(root)
+    except Exception as exc:
+        LOGGER.warning(
+            "publication_baseline_read_failed",
+            error_type=type(exc).__name__,
+            error=str(exc),
+        )
+        return [], list(targets)
+    if not baseline:
+        return [], list(targets)
+    unchanged: list[Path] = []
+    changed: list[Path] = []
+    for path in targets:
+        try:
+            # identical semantics to refine_loop._hash_text — the journal's
+            # hash format (utf-8 text round-trip, not raw bytes).
+            digest = hashlib.sha256(
+                path.read_text(encoding="utf-8").encode("utf-8")
+            ).hexdigest()[:16]
+        except (OSError, UnicodeDecodeError):
+            changed.append(path)
+            continue
+        if baseline.get(path.name) == digest:
+            unchanged.append(path)
+        else:
+            changed.append(path)
+    return unchanged, changed
+
+
 def _validate_plugins(
     root: Path,
     options: RefineApplyOptions,
 ) -> dict[str, Any]:
     from batho.modules.enrich.plugin_validation import (
         validate_plugin_paths,
+        validate_plugin_schema,
         validate_result_ok,
     )
     from batho.orchestrator.plugin_service import (
@@ -84,13 +138,32 @@ def _validate_plugins(
     )
 
     plugin_dir = default_plugins_dir(root)
-    targets = plugin_files_in_dir(plugin_dir) if plugin_dir.is_dir() else []
-    results: list[dict[str, Any]] = validate_plugin_paths(
-        targets,
-        root,
-        selectivity_pct=float(options.selectivity) if options.selectivity else 10.0,
-        sample_size=2000,
-    )
+    targets = []
+    if plugin_dir.is_dir():
+        from batho.orchestrator.plugin_service import plugin_file_state
+        from batho_plugin.rule_discovery import INACTIVE_PLUGIN_STATES
+
+        for path in plugin_files_in_dir(plugin_dir):
+            # Tombstones are not part of the effective ruleset — validating
+            # them re-litigates settled lifecycle decisions.
+            if plugin_file_state(path) in INACTIVE_PLUGIN_STATES:
+                continue
+            targets.append(path)
+    exempt, candidates = _partition_targets_by_publication(targets, root)
+    results: list[dict[str, Any]] = []
+    for path in exempt:
+        schema_result, _eligible = validate_plugin_schema(path)
+        schema_result["publication_exempt"] = True
+        results.append(schema_result)
+    if candidates:
+        results.extend(
+            validate_plugin_paths(
+                candidates,
+                root,
+                selectivity_pct=float(options.selectivity) if options.selectivity else 10.0,
+                sample_size=2000,
+            )
+        )
     all_ok = all(validate_result_ok(r) for r in results)
     file_errors = []
     for r in results:
@@ -98,25 +171,31 @@ def _validate_plugins(
             continue
         errs = [str(e) for e in (r.get("errors") or [])]
         gate = r.get("gate") or {}
-        for gr in (gate.get("rules") or []):
+        for gr in gate.get("rules") or []:
             if gr.get("verdict") == "error":
                 reasons = "; ".join(gr.get("reasons") or []) or "failed"
                 errs.append(f"fixture gate — {gr.get('rule')}: {reasons}")
         if not errs:
-            errs.append("validation failed (no detail reported — see structured_content.validation)")
+            errs.append(
+                "validation failed (no detail reported — see structured_content.validation)"
+            )
         file_errors.append({"file": r.get("plugin_file", ""), "errors": errs})
     file_warnings = [
         {"file": r.get("plugin_file", ""), "warnings": r.get("warnings") or []}
-        for r in results if r.get("warnings")
+        for r in results
+        if r.get("warnings")
     ]
     for r in results:
         gate = r.get("gate") or {}
         gate_warns = [
             f"{gr.get('rule')}: {('; '.join(gr.get('reasons') or [])) or 'zero sampled hits'}"
-            for gr in (gate.get("rules") or []) if gr.get("verdict") == "warn"
+            for gr in (gate.get("rules") or [])
+            if gr.get("verdict") == "warn"
         ]
         if gate_warns:
-            file_warnings.append({"file": r.get("plugin_file", ""), "warnings": gate_warns})
+            file_warnings.append(
+                {"file": r.get("plugin_file", ""), "warnings": gate_warns}
+            )
     return {
         "validated_files": len(results),
         "passed": all_ok,
@@ -135,7 +214,7 @@ def _population_after(reader: Any, root: Path) -> dict[str, Any]:
     for fpath, tr in reader.get_all_file_tracking().items():
         rel = fpath
         if rel.startswith(root_str):
-            rel = rel[len(root_str) + 1:]
+            rel = rel[len(root_str) + 1 :]
         file_by_id[int(tr.get("file_id", -1))] = rel
     try:
         noise_markers, noise_suffixes = noise_sets()
@@ -168,21 +247,25 @@ def _population_after(reader: Any, root: Path) -> dict[str, Any]:
             category_tagged += 1
         if r["entity_id"] in quarantined_ids:
             continue
-        if (str(r.get("entity_type") or "").upper() == "EXTERNAL_SYMBOL"
-                and meta.get("stub_resolution_state") == "pending"):
+        if (
+            str(r.get("entity_type") or "").upper() == "EXTERNAL_SYMBOL"
+            and meta.get("stub_resolution_state") == "pending"
+        ):
             pending += 1
             nm = str(r.get("name") or "")
             if any(nm.startswith(p) for p in fp_prefixes):
                 first_party += 1
         if _is_noise_rel(file_by_id.get(int(r.get("file_id", -1)))):
             noise_unq += 1
-    pop.update({
-        "pending_stubs": pending,
-        "pending_stubs_first_party_looking": first_party,
-        "missing_domain": pop["total_entities"] - domain_tagged,
-        "missing_category": pop["total_entities"] - category_tagged,
-        "unquarantined_noise": noise_unq,
-    })
+    pop.update(
+        {
+            "pending_stubs": pending,
+            "pending_stubs_first_party_looking": first_party,
+            "missing_domain": pop["total_entities"] - domain_tagged,
+            "missing_category": pop["total_entities"] - category_tagged,
+            "unquarantined_noise": noise_unq,
+        }
+    )
     return pop
 
 
@@ -245,16 +328,21 @@ def _execute(
                 from batho.orchestrator.refine_loop import scan_plugin_hashes
 
                 published_hashes = scan_plugin_hashes(root)
-                append_journal_entries(root, [{
-                    "op": APPLY_PUBLISHED_OP,
-                    "payload": {
-                        "plugin_hashes": published_hashes,
-                        "published_files": sorted(published_hashes),
-                    },
-                    "source_file": f"refine_apply ({options.source})",
-                    "member_digest": None,
-                    "member_ids": [],
-                }])
+                append_journal_entries(
+                    root,
+                    [
+                        {
+                            "op": APPLY_PUBLISHED_OP,
+                            "payload": {
+                                "plugin_hashes": published_hashes,
+                                "published_files": sorted(published_hashes),
+                            },
+                            "source_file": f"refine_apply ({options.source})",
+                            "member_digest": None,
+                            "member_ids": [],
+                        }
+                    ],
+                )
                 plugins_report["journaled"] = "apply_published"
             except Exception as exc:
                 plugins_report["journaled"] = f"failed: {exc}"
@@ -298,23 +386,30 @@ def _execute(
                 "decisions_path": str(dp),
             }
             if status in ("rejected", "locked"):
-                communities_report["errors"] = ca.errors or ([ca.error] if ca.error else [])
+                communities_report["errors"] = ca.errors or (
+                    [ca.error] if ca.error else []
+                )
             elif status in ("noop", "dry_run", "applied"):
                 stats = ca.stats or {}
-                communities_report.update({
-                    "applied_entries": stats.get("applied", 0),
-                    "already_applied": stats.get("already_applied", 0),
-                    "skipped": stats.get("skipped", 0),
-                    "fragments_merged": ca.fragments_merged,
-                    "fragment_counts": ca.fragment_counts or {},
-                    "stale": [
-                        {"kind": o.get("kind"), "index": o.get("index"),
-                         "reason": o.get("reason", "")}
-                        for o in (stats.get("entry_outcomes") or [])
-                        if o.get("outcome") == "stale"
-                    ],
-                    "errors": [],
-                })
+                communities_report.update(
+                    {
+                        "applied_entries": stats.get("applied", 0),
+                        "already_applied": stats.get("already_applied", 0),
+                        "skipped": stats.get("skipped", 0),
+                        "fragments_merged": ca.fragments_merged,
+                        "fragment_counts": ca.fragment_counts or {},
+                        "stale": [
+                            {
+                                "kind": o.get("kind"),
+                                "index": o.get("index"),
+                                "reason": o.get("reason", ""),
+                            }
+                            for o in (stats.get("entry_outcomes") or [])
+                            if o.get("outcome") == "stale"
+                        ],
+                        "errors": [],
+                    }
+                )
                 if status == "dry_run":
                     communities_report["changed_rows"] = ca.changed_rows
             elif status == "invalid_decisions":

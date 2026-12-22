@@ -12,18 +12,18 @@ from batho.modules.enrich.community_review import (
     build_community_review_bundle,
     render_community_section,
 )
-from batho.modules.enrich.gap_report import (
-    build_gap_report,
-    render_gaps_section,
-    render_overview_md,
-)
-from batho.modules.enrich.scoring import build_score_report, render_fitness_section
 from batho.modules.enrich.fixture_gate import (
     fixture_gate,
     load_gate_builtins,
     load_gate_sample_graph,
 )
+from batho.modules.enrich.gap_report import (
+    build_gap_report,
+    render_gaps_section,
+    render_overview_md,
+)
 from batho.modules.enrich.report import collect_enrich_artifacts, write_enrich_reports
+from batho.modules.enrich.scoring import build_score_report, render_fitness_section
 
 __all__ = [
     "build_gap_report",

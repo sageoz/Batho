@@ -36,7 +36,6 @@ from batho.mcp.tools_impl.response_cap import (
     _normalize_tool_error,
     _validate_list_arg_caps,
 )
-
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="mcp.tools.middleware")
@@ -82,6 +81,7 @@ def _tool_result_meta(result: Any) -> dict[str, Any] | None:
 
 class _SessionMiddleware(Middleware):
     """Per-call session boundary: request context, binding, stats, events (SR-2)."""
+
     def __init__(
         self,
         service: Any,
@@ -177,9 +177,7 @@ class _SessionMiddleware(Middleware):
             ctx.pop("active_repo", None)
             ctx.pop("active_repo_has_artifact", None)
 
-    def _ensure_binding(
-        self, ctx: dict[str, Any], raw_bound: Any
-    ) -> tuple[Any, str]:
+    def _ensure_binding(self, ctx: dict[str, Any], raw_bound: Any) -> tuple[Any, str]:
         service = self._service
         principal = ctx["principal_id"]
         key = (principal, ctx["connection_id"])
@@ -251,9 +249,7 @@ class _SessionMiddleware(Middleware):
                     error_type=getattr(exc, "error_type", type(exc).__name__),
                 )
 
-    def _sync_session_tool_binding(
-        self, ctx: dict[str, Any], result: Any
-    ) -> None:
+    def _sync_session_tool_binding(self, ctx: dict[str, Any], result: Any) -> None:
         key = (ctx["principal_id"], ctx["connection_id"])
         structured = getattr(result, "structured_content", None)
         if not isinstance(structured, dict) or structured.get("ok") is not True:
@@ -372,7 +368,9 @@ class _SecurityLimitsMiddleware(Middleware):
             # FastMCP (existing clients and tests expect them to propagate).
             raise
         except ToolError as exc:
-            LOGGER.error("mcp_tool_exception", tool=tool_name, error=str(exc), exc_info=True)
+            LOGGER.error(
+                "mcp_tool_exception", tool=tool_name, error=str(exc), exc_info=True
+            )
             return err(
                 f"Tool '{tool_name}' failed with an internal error.",
                 error_type=SERVER_ERROR,
@@ -380,7 +378,9 @@ class _SecurityLimitsMiddleware(Middleware):
                 hint="Check the Batho server logs for details; retry only if the failure was transient.",
             )
         except Exception as exc:
-            LOGGER.error("mcp_tool_exception", tool=tool_name, error=str(exc), exc_info=True)
+            LOGGER.error(
+                "mcp_tool_exception", tool=tool_name, error=str(exc), exc_info=True
+            )
             return err(
                 f"Tool '{tool_name}' failed with an internal error.",
                 error_type=SERVER_ERROR,
@@ -390,9 +390,13 @@ class _SecurityLimitsMiddleware(Middleware):
         if not isinstance(result, ToolResult):
             return result
         if result.is_error:
-            raw_text = "\n".join(getattr(block, "text", "") for block in (result.content or []))
+            raw_text = "\n".join(
+                getattr(block, "text", "") for block in (result.content or [])
+            )
             normalized = _normalize_tool_error(result, tool_name)
             if "Traceback (most recent call last)" in raw_text or 'File "' in raw_text:
                 LOGGER.warning("mcp_error_content_sanitized", tool=tool_name)
             result = normalized
-        return _enforce_response_cap(result, self._limits.max_response_bytes, tool_name, arguments)
+        return _enforce_response_cap(
+            result, self._limits.max_response_bytes, tool_name, arguments
+        )

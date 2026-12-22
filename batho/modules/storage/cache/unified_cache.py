@@ -107,6 +107,7 @@ class BathoCache:
         self._ast_cache = None
         if ast_cache_dir is not None:
             from batho.modules.extraction.ast_cache import AstCache
+
             self._ast_cache = AstCache(Path(ast_cache_dir))
 
         # In-memory file snapshots (session-local)
@@ -138,7 +139,14 @@ class BathoCache:
         if self._ast_cache is None:
             return
         self._ast_cache.set_ast(
-            file_path, file_hash, variant, entities, relationships, mtime, size, ttl_days
+            file_path,
+            file_hash,
+            variant,
+            entities,
+            relationships,
+            mtime,
+            size,
+            ttl_days,
         )
 
     def delete_ast(
@@ -206,16 +214,20 @@ class BathoCache:
     ) -> None:
         if self._db is None:
             return
-        self._db.upsert_file_tracking([{
-            "file_path": file_path,
-            "content_hash": content_hash,
-            "mtime": mtime,
-            "mtime_ns": int(mtime * 1e9),
-            "inode": None,
-            "size": size,
-            "is_indexed": bool(is_indexed),
-            "last_run_uuid": None,
-        }])
+        self._db.upsert_file_tracking(
+            [
+                {
+                    "file_path": file_path,
+                    "content_hash": content_hash,
+                    "mtime": mtime,
+                    "mtime_ns": int(mtime * 1e9),
+                    "inode": None,
+                    "size": size,
+                    "is_indexed": bool(is_indexed),
+                    "last_run_uuid": None,
+                }
+            ]
+        )
 
     def save_all(
         self, file_hashes: dict[str, str], root: Path, is_indexed: bool = False
@@ -232,16 +244,18 @@ class BathoCache:
                     error=str(exc),
                 )
                 continue
-            records.append({
-                "file_path": file_path,
-                "content_hash": content_hash,
-                "mtime": stat.st_mtime,
-                "mtime_ns": getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1e9)),
-                "inode": getattr(stat, "st_ino", None),
-                "size": stat.st_size,
-                "is_indexed": bool(is_indexed),
-                "last_run_uuid": None,
-            })
+            records.append(
+                {
+                    "file_path": file_path,
+                    "content_hash": content_hash,
+                    "mtime": stat.st_mtime,
+                    "mtime_ns": getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1e9)),
+                    "inode": getattr(stat, "st_ino", None),
+                    "size": stat.st_size,
+                    "is_indexed": bool(is_indexed),
+                    "last_run_uuid": None,
+                }
+            )
         if records and self._db is not None:
             self._db.upsert_file_tracking(records)
 
@@ -289,7 +303,6 @@ class BathoCache:
             "file_tracking_count": tracking_rows,
             "bundle_dir": str(self._db.artifact_dir) if self._db is not None else "",
         }
-
 
     def __enter__(self) -> "BathoCache":
         """Context manager entry."""

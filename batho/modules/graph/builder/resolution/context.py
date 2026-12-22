@@ -77,7 +77,9 @@ def cache_matches(
     return ref() is graph
 
 
-def cache_entry(graph: Any, version: tuple[int, ...], payload: Any) -> tuple[Any, ...] | None:
+def cache_entry(
+    graph: Any, version: tuple[int, ...], payload: Any
+) -> tuple[Any, ...] | None:
     """Build a weak-ref cache entry, or None when caching is unsupported."""
     ref = make_graph_ref(graph)
     if ref is None:

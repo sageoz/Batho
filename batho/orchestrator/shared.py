@@ -15,37 +15,56 @@ def decode_precompiled_batch(batch: list[dict]) -> list[dict]:
     """Decode msgpack+zstd blobs into agent/storage/rels dicts for BathoBundleWriter."""
     import msgpack
     import zstandard as zstd
+
     from batho.modules.storage.arrow_bundle.helpers import expand_graph_payload
 
     dctx = zstd.ZstdDecompressor()
     result = []
     for b in batch:
         try:
-            agent_view = expand_graph_payload(msgpack.unpackb(dctx.decompress(b["agent_blob"])))
+            agent_view = expand_graph_payload(
+                msgpack.unpackb(dctx.decompress(b["agent_blob"]))
+            )
         except Exception as exc:
-            LOGGER.error("decode_precompiled_agent_blob_failed", file_path=b["file_path"], error=str(exc))
+            LOGGER.error(
+                "decode_precompiled_agent_blob_failed",
+                file_path=b["file_path"],
+                error=str(exc),
+            )
             raise
         try:
-            storage_view = expand_graph_payload(msgpack.unpackb(dctx.decompress(b["storage_blob"])))
+            storage_view = expand_graph_payload(
+                msgpack.unpackb(dctx.decompress(b["storage_blob"]))
+            )
             for ent in storage_view.get("entities", []):
                 ent.setdefault("leading_whitespace", "")
                 ent.setdefault("trailing_whitespace", "")
         except Exception as exc:
-            LOGGER.error("decode_precompiled_storage_blob_failed", file_path=b["file_path"], error=str(exc))
+            LOGGER.error(
+                "decode_precompiled_storage_blob_failed",
+                file_path=b["file_path"],
+                error=str(exc),
+            )
             raise
         try:
             rels_raw = msgpack.unpackb(dctx.decompress(b["rels_blob"]))
             rels = rels_raw if isinstance(rels_raw, list) else []
         except Exception as exc:
-            LOGGER.error("decode_precompiled_rels_blob_failed", file_path=b["file_path"], error=str(exc))
+            LOGGER.error(
+                "decode_precompiled_rels_blob_failed",
+                file_path=b["file_path"],
+                error=str(exc),
+            )
             raise
-        result.append({
-            "file_path": b["file_path"],
-            "content_hash": b["content_hash"],
-            "agent_view_data": agent_view,
-            "storage_delta_data": storage_view,
-            "relationships_data": rels,
-        })
+        result.append(
+            {
+                "file_path": b["file_path"],
+                "content_hash": b["content_hash"],
+                "agent_view_data": agent_view,
+                "storage_delta_data": storage_view,
+                "relationships_data": rels,
+            }
+        )
     return result
 
 
@@ -98,9 +117,7 @@ def clear_communities_ipc(
         from batho.modules.storage.arrow_bundle.schemas import COMMUNITIES_SCHEMA
 
         db.commit_simple_table("communities", [], COMMUNITIES_SCHEMA, run_uuid)
-        LOGGER.info(
-            "communities_cleared_detection_disabled", path=str(active_path)
-        )
+        LOGGER.info("communities_cleared_detection_disabled", path=str(active_path))
     except Exception as exc:
         LOGGER.warning("communities_clear_failed", error=str(exc))
 
@@ -133,7 +150,10 @@ def apply_no_plugins_env(no_plugins: bool) -> None:
 
 def compute_run_metrics(store: Any, db: Any, root: Path) -> dict:
     """Compute run metrics from the Arrow scratch store."""
-    from batho.modules.storage.arrow_store.metrics import compute_run_metrics as _compute
+    from batho.modules.storage.arrow_store.metrics import (
+        compute_run_metrics as _compute,
+    )
+
     return _compute(store, db, root)
 
 

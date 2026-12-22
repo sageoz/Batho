@@ -20,7 +20,7 @@ def register_gc_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Garbage collection and database maintenance commands",
         description="Clean up old runs and orphaned Arrow IPC generations.",
     )
-    
+
     gc_subparsers = gc_parser.add_subparsers(dest="gc_command", required=True)
 
     # gc run
@@ -29,11 +29,7 @@ def register_gc_parser(subparsers: argparse._SubParsersAction) -> None:
         parents=[create_base_parser(suppress_defaults=True)],
         help="Delete specific run and all artifacts",
     )
-    run_parser.add_argument(
-        "run_uuid", 
-        type=str, 
-        help="UUID of the run to delete"
-    )
+    run_parser.add_argument("run_uuid", type=str, help="UUID of the run to delete")
 
     # gc runs
     runs_parser = gc_subparsers.add_parser(
@@ -42,10 +38,7 @@ def register_gc_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Delete runs older than N days",
     )
     runs_parser.add_argument(
-        "--older-than", 
-        type=int, 
-        required=True, 
-        help="Delete runs older than N days"
+        "--older-than", type=int, required=True, help="Delete runs older than N days"
     )
 
     # gc vacuum

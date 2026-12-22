@@ -59,6 +59,7 @@ def run_rule_completion_pass(
             apply_bsg_rules_to_entities,
             rule_referenced_metadata_keys,
         )
+
         from batho.modules.storage.arrow_bundle.writer import (
             STUB_POSTPASS_META_KEYS,
         )
@@ -66,7 +67,8 @@ def run_rule_completion_pass(
         # Rules whose match outcome can change when resolution finalizes —
         # the only rules worth re-evaluating over stubs post-pass.
         postpass_rules = [
-            r for r in all_rules
+            r
+            for r in all_rules
             if not r.bidirectional
             and (rule_referenced_metadata_keys(r) & STUB_POSTPASS_META_KEYS)
         ]
@@ -125,7 +127,11 @@ def run_rule_completion_pass(
             try:
                 before = {e.id: dict(e.metadata or {}) for e in ents}
                 updated, _audit = apply_bsg_rules_to_entities(
-                    list(ents), [], all_rules, str(root), fp,
+                    list(ents),
+                    [],
+                    all_rules,
+                    str(root),
+                    fp,
                     fail_on_rule_error=fail_on_rule_error,
                 )
                 # Hit attribution is gated on write-back success: a stamp
@@ -147,7 +153,11 @@ def run_rule_completion_pass(
             try:
                 before = {e.id: dict(e.metadata or {}) for e in ents}
                 updated, _audit = apply_bsg_rules_to_entities(
-                    list(ents), [], postpass_rules, str(root), fp,
+                    list(ents),
+                    [],
+                    postpass_rules,
+                    str(root),
+                    fp,
                     fail_on_rule_error=fail_on_rule_error,
                 )
                 for u in updated:
@@ -159,7 +169,8 @@ def run_rule_completion_pass(
                     new_md = dict(u.metadata or {})
                     old_md = before.get(u.id, {})
                     diff = {
-                        k: v for k, v in new_md.items()
+                        k: v
+                        for k, v in new_md.items()
                         if k not in old_md or old_md[k] != v
                     }
                     # The channel merge is gated on the same write-back
@@ -167,7 +178,8 @@ def run_rule_completion_pass(
                     # channels must never diverge.
                     if diff and stub_meta_channel is not None:
                         stub_meta_channel[u.id] = {
-                            **stub_meta_channel.get(u.id, {}), **diff,
+                            **stub_meta_channel.get(u.id, {}),
+                            **diff,
                         }
                     if diff:
                         stub_rematched += 1

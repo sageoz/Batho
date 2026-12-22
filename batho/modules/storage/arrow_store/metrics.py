@@ -52,7 +52,9 @@ def compute_run_metrics(store: "BsgScratchStore", db: Any, root: Path) -> dict:
             {
                 "source_key": pa.array([], type=pa.int64()),
                 "target_key": pa.array([], type=pa.int64()),
-                "relation_type": pa.array([], type=pa.dictionary(pa.int16(), pa.utf8())),
+                "relation_type": pa.array(
+                    [], type=pa.dictionary(pa.int16(), pa.utf8())
+                ),
                 "run_id": pa.array([], type=pa.int32()),
                 "metadata_json": pa.array([], type=pa.utf8()),
             }
@@ -106,13 +108,17 @@ def compute_run_metrics(store: "BsgScratchStore", db: Any, root: Path) -> dict:
     file_distribution: list[dict] = []
     if total_entities > 0:
         fd_agg = ent_tbl.group_by("file_path").aggregate([("entity_key", "count")])
-        sort_idx = pc.sort_indices(fd_agg, sort_keys=[("entity_key_count", "descending")])
+        sort_idx = pc.sort_indices(
+            fd_agg, sort_keys=[("entity_key_count", "descending")]
+        )
         fd_sorted = fd_agg.take(sort_idx).slice(0, 100)
         for i in range(len(fd_sorted)):
             file_distribution.append(
                 {
                     "file_path": str(fd_sorted.column("file_path")[i].as_py()),
-                    "entity_count": int(fd_sorted.column("entity_key_count")[i].as_py()),
+                    "entity_count": int(
+                        fd_sorted.column("entity_key_count")[i].as_py()
+                    ),
                 }
             )
 
@@ -174,7 +180,9 @@ def compute_run_metrics(store: "BsgScratchStore", db: Any, root: Path) -> dict:
                         "type": str(te_sorted.column("entity_type")[i].as_py() or ""),
                         "fqn": te_sorted.column("fqn")[i].as_py(),
                         "file": str(te_sorted.column("file_path")[i].as_py() or ""),
-                        "start_line": int(te_sorted.column("line_number")[i].as_py() or 0),
+                        "start_line": int(
+                            te_sorted.column("line_number")[i].as_py() or 0
+                        ),
                     }
                 )
         except Exception as exc:

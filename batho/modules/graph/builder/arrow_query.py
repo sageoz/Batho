@@ -12,7 +12,6 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from batho.core.schemas import Entity, EntityType, Relationship, RelationshipType
-
 from batho.modules.graph.builder.arrow_views import ArrowEntityView, ArrowRelView
 
 if TYPE_CHECKING:
@@ -57,8 +56,12 @@ class ArrowQueryMixin:
             if entity_row is not None:
                 assert self._csr_offsets is not None and self._csr_indices is not None
                 assert self._csc_offsets is not None and self._csc_indices is not None
-                out_rows = self._csr_slice(self._csr_offsets, self._csr_indices, entity_row)
-                in_rows = self._csr_slice(self._csc_offsets, self._csc_indices, entity_row)
+                out_rows = self._csr_slice(
+                    self._csr_offsets, self._csr_indices, entity_row
+                )
+                in_rows = self._csr_slice(
+                    self._csc_offsets, self._csc_indices, entity_row
+                )
             out_rows.extend(self._external_out.get(entity_id, []))
             in_rows.extend(self._external_in.get(entity_id, []))
             assert self._rel_table is not None
@@ -124,8 +127,12 @@ class ArrowQueryMixin:
         if entity_row is not None:
             assert self._csr_offsets is not None and self._csr_indices is not None
             assert self._csc_offsets is not None and self._csc_indices is not None
-            rows.extend(self._csr_slice(self._csr_offsets, self._csr_indices, entity_row))
-            rows.extend(self._csr_slice(self._csc_offsets, self._csc_indices, entity_row))
+            rows.extend(
+                self._csr_slice(self._csr_offsets, self._csr_indices, entity_row)
+            )
+            rows.extend(
+                self._csr_slice(self._csc_offsets, self._csc_indices, entity_row)
+            )
         rows.extend(self._external_out.get(entity_id, []))
         rows.extend(self._external_in.get(entity_id, []))
         # No dedup: CSR and CSC slices only intersect on self-loops, which
@@ -182,9 +189,7 @@ class ArrowQueryMixin:
             root_rows = np.flatnonzero(null_mask)
             return [self._entity_at(int(row)) for row in root_rows]
         return [
-            entity
-            for entity in self._entity_dicts.values()
-            if entity.parent_id is None
+            entity for entity in self._entity_dicts.values() if entity.parent_id is None
         ]
 
     def stats(self) -> dict[str, Any]:

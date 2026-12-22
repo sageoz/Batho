@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-
 from batho_plugin.packs import RulePackPlugin, build_rule_pack_plugins
 
 # stdlib logging — external/__init__ is SDK surface: no batho.* imports.
@@ -34,7 +33,9 @@ def _plugin_id_for(path: Path) -> str | None:
     try:
         doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except Exception as exc:
-        _LOGGER.debug("external_plugin_id_read_failed path=%s error=%s", str(path), str(exc))
+        _LOGGER.debug(
+            "external_plugin_id_read_failed path=%s error=%s", str(path), str(exc)
+        )
         return None
     if not isinstance(doc, dict):
         return None
@@ -50,7 +51,9 @@ _MOVED_TO_REPO_PLUGINS_STEMS = frozenset(
 )
 
 
-def discover_external_rule_files(select: tuple[str, ...] | list[str] | None = None) -> list[Path]:
+def discover_external_rule_files(
+    select: tuple[str, ...] | list[str] | None = None,
+) -> list[Path]:
     """v2 rule-plugin YAMLs under external/, optionally allowlist-filtered.
 
     ``select`` entries match the file STEM or the YAML's ``plugin_id`` — the

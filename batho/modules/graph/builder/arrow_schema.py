@@ -71,7 +71,13 @@ _ENTITY_CORE = {
 # - "type": carried by the entity_type column (enum .name).
 # - "raw_content"/"raw_bytes": the graph never carries raw content (hollow
 #   topology), so no Arrow columns exist for them.
-_ENTITY_EXTRAS_EXCLUDE = _ENTITY_CORE | {"id", "id_override", "type", "raw_content", "raw_bytes"}
+_ENTITY_EXTRAS_EXCLUDE = _ENTITY_CORE | {
+    "id",
+    "id_override",
+    "type",
+    "raw_content",
+    "raw_bytes",
+}
 
 _REL_CORE = {"rel_id", "source_id", "target_id", "rel_type", "extras_json"}
 _REL_EXTRAS_EXCLUDE = _REL_CORE | {"id", "type"}
@@ -180,9 +186,7 @@ def _entity_arrays(rows: list[dict[str, Any]]) -> list[pa.Array]:
             [r["entity_type"] for r in rows],
             ENTITY_ARROW_SCHEMA.field("entity_type").type,
         ),
-        _dict_array(
-            [r["file"] for r in rows], ENTITY_ARROW_SCHEMA.field("file").type
-        ),
+        _dict_array([r["file"] for r in rows], ENTITY_ARROW_SCHEMA.field("file").type),
         pa.array([r["start_line"] for r in rows], pa.int32()),
         pa.array([r["end_line"] for r in rows], pa.int32()),
         pa.array([r["start_byte"] for r in rows], pa.int64()),
@@ -197,7 +201,9 @@ def _rel_arrays(rows: list[dict[str, Any]]) -> list[pa.Array]:
         pa.array([r["rel_id"] for r in rows], pa.large_utf8()),
         pa.array([r["source_id"] for r in rows], pa.large_utf8()),
         pa.array([r["target_id"] for r in rows], pa.large_utf8()),
-        _dict_array([r["rel_type"] for r in rows], REL_ARROW_SCHEMA.field("rel_type").type),
+        _dict_array(
+            [r["rel_type"] for r in rows], REL_ARROW_SCHEMA.field("rel_type").type
+        ),
         pa.array([r["extras_json"] for r in rows], pa.large_utf8()),
     ]
 

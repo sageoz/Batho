@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Any
 
 from batho.core.schemas import Entity
 from batho.modules.extraction.scope_manager import ScopeManager
-
 from batho.modules.graph.builder.resolution.common import _STDLIB_MODULE_PREFIXES
 from batho.modules.graph.builder.resolution.external import (
     _register_synthesized_external,
@@ -163,15 +162,24 @@ class StubCandidateResolutionMixin:
         # 1b. Stdlib-prefix fast-path
         if "." in target_name:
             first_segment = target_name.split(".")[0]
-            if first_segment in _STDLIB_MODULE_PREFIXES or first_segment.startswith("std::"):
-                _try(scope_manager.resolve_symbol_dotpath(first_segment, lang_hint), "stdlib_method")
+            if first_segment in _STDLIB_MODULE_PREFIXES or first_segment.startswith(
+                "std::"
+            ):
+                _try(
+                    scope_manager.resolve_symbol_dotpath(first_segment, lang_hint),
+                    "stdlib_method",
+                )
 
         # 1c. Receiver-type-aware method resolution — the tier key varies with
         # the inference source (receiver_param 0.90 / receiver_assignment 0.75
         # / receiver_type 0.65, per T1 spec).
         method_res = self._resolve_method_call_with_tier(
-            stub, graph, scope_manager, lang_hint,
-            _file_param_type_cache, _assigned_by_scope_var,
+            stub,
+            graph,
+            scope_manager,
+            lang_hint,
+            _file_param_type_cache,
+            _assigned_by_scope_var,
         )
         if method_res is not None:
             _try(*method_res)
@@ -195,7 +203,10 @@ class StubCandidateResolutionMixin:
                 parent_name = source_ent.metadata.get("target_name")
                 if parent_name:
                     full_path = f"{parent_name}.{target_name}"
-                    _try(scope_manager.resolve_symbol_dotpath(full_path, lang_hint), "parent_chain")
+                    _try(
+                        scope_manager.resolve_symbol_dotpath(full_path, lang_hint),
+                        "parent_chain",
+                    )
 
         # 2b. Sibling-module join — attribute refs like `pydantic.Field(...)`
         # emit sibling stubs ("pydantic" + "Field") under the same caller_scope
@@ -226,7 +237,9 @@ class StubCandidateResolutionMixin:
                 if sib_info is not None and not sib_info.symbol_id.endswith("/"):
                     continue
                 _try(
-                    scope_manager.resolve_symbol_strict(f"{sib_tn}.{target_name}", lang_hint),
+                    scope_manager.resolve_symbol_strict(
+                        f"{sib_tn}.{target_name}", lang_hint
+                    ),
                     "sibling_module",
                 )
 
@@ -236,7 +249,9 @@ class StubCandidateResolutionMixin:
         # not a directory). Leading '/' is repo-root-relative (bundler
         # convention); '../' collapses via normpath — paths escaping root
         # yield no candidate (a bare-name fallback could fabricate an edge).
-        if target_name.startswith(("./", "../", "/")) and not target_name.startswith("//"):
+        if target_name.startswith(("./", "../", "/")) and not target_name.startswith(
+            "//"
+        ):
             if target_name.startswith("/"):
                 qualified_try = target_name.lstrip("/")
             elif stub_file:
@@ -262,17 +277,20 @@ class StubCandidateResolutionMixin:
                 info = scope_manager.resolve_symbol_strict(qualified_try, lang_hint)
                 if not info:
                     info = scope_manager.resolve_symbol_strict(
-                        qualified_try.replace('/', '.'), lang_hint)
-                if not info and '-' in qualified_try:
+                        qualified_try.replace("/", "."), lang_hint
+                    )
+                if not info and "-" in qualified_try:
                     # Module ids are snake_cased — 'spatial-collision.ts'
                     # registers as 'spatial_collision'.
                     info = scope_manager.resolve_symbol_strict(
-                        qualified_try.replace('-', '_'), lang_hint)
-                if not info and '.' in qualified_try.rsplit('/', 1)[-1]:
+                        qualified_try.replace("-", "_"), lang_hint
+                    )
+                if not info and "." in qualified_try.rsplit("/", 1)[-1]:
                     # Specifier may carry an explicit extension ('./x.ts')
                     # while modules register under the stem.
                     info = scope_manager.resolve_symbol_strict(
-                        qualified_try.rsplit('.', 1)[0], lang_hint)
+                        qualified_try.rsplit(".", 1)[0], lang_hint
+                    )
                 _try(info, "relative_path")
 
         # 3a-py. T33: Python dotted-relative imports — `from .writer import
@@ -287,7 +305,10 @@ class StubCandidateResolutionMixin:
         # untouched.
         if primary_info is None:
             py_rel_res = self._resolve_python_relative_import(
-                graph, target_name, stub_file, lang_hint,
+                graph,
+                target_name,
+                stub_file,
+                lang_hint,
             )
             if py_rel_res is not None:
                 _try(*py_rel_res)
@@ -297,14 +318,14 @@ class StubCandidateResolutionMixin:
         # a rsplit-derived 'parent dir' can land one level too deep inside the
         # module segment.
         dirs_to_try: list[str] = []
-        if stub_file and '/' in stub_file:
-            dirs_to_try.append(stub_file.rsplit('/', 1)[0])
+        if stub_file and "/" in stub_file:
+            dirs_to_try.append(stub_file.rsplit("/", 1)[0])
         if caller_scope:
             parts = caller_scope.split()
             scope_path = parts[4] if len(parts) >= 5 else caller_scope
-            base_path = scope_path.split('#')[0].split('(')[0]
-            if '/' in base_path:
-                scope_dir = base_path.rsplit('/', 1)[0]
+            base_path = scope_path.split("#")[0].split("(")[0]
+            if "/" in base_path:
+                scope_dir = base_path.rsplit("/", 1)[0]
                 if scope_dir not in dirs_to_try:
                     dirs_to_try.append(scope_dir)
         for parent_dir in dirs_to_try:
@@ -312,7 +333,8 @@ class StubCandidateResolutionMixin:
             info = scope_manager.resolve_symbol_strict(qualified_try, lang_hint)
             if not info:
                 info = scope_manager.resolve_symbol_strict(
-                    qualified_try.replace('/', '.'), lang_hint)
+                    qualified_try.replace("/", "."), lang_hint
+                )
             _try(info, "scope_qualified")
 
         # 3b. T34: module-bounded attribute reads — `batho.mcp.errors.CLIENT_ERROR`
@@ -323,7 +345,10 @@ class StubCandidateResolutionMixin:
         # constant-extraction pass can re-refine these resolutions.
         if primary_info is None:
             bounded_res = self._resolve_module_attribute_bounded(
-                stub, graph, scope_manager, lang_hint,
+                stub,
+                graph,
+                scope_manager,
+                lang_hint,
             )
             if bounded_res is not None:
                 _try(*bounded_res)
@@ -436,7 +461,8 @@ class StubCandidateResolutionMixin:
         # Exclude external symbols — they are synthesized from module prefix
         # matches and don't represent real ambiguity.
         other_candidates = [
-            (info, strat) for info, strat in all_candidates
+            (info, strat)
+            for info, strat in all_candidates
             if info.symbol_id != resolved_info.symbol_id
             and not getattr(info, "is_external", False)
         ]
@@ -454,8 +480,7 @@ class StubCandidateResolutionMixin:
         # Multiple candidates — explicit ambiguity with deterministic sorted
         # candidate ids (insertion/registration order never leaks).
         unique_ids = sorted(
-            {resolved_info.symbol_id}
-            | {info.symbol_id for info, _ in other_candidates}
+            {resolved_info.symbol_id} | {info.symbol_id for info, _ in other_candidates}
         )
         return self._resolution_confidence_map()["ambiguous"], {
             "ambiguous": True,

@@ -16,26 +16,16 @@ never observes another rule's uncommitted writes.
 
 from __future__ import annotations
 
-from batho.core.schemas import (
-    ANNOTATION_RELATIONS,
-    Entity,
-    EntityType,
-    Relationship,
-    RelationshipType,
-    entity_is_quarantined,
-)
-from batho.utils.logging import get_logger
-
 from batho_plugin.rule_actions import (
     _CAPTURE_REF_BODY_RE,
     _CAPTURE_REF_NAME_RE,
-    _CaptureReferenceError,
-    _RuleApplyState,
     _apply_rule_actions,
     _build_coverage_reports,
     _capture_group_text,
+    _CaptureReferenceError,
     _derive_scope_tier,
     _derive_service_tag,
+    _RuleApplyState,
     _substitute_capture_refs,
     _validate_capture_references,
     _validate_group_ref,
@@ -130,6 +120,13 @@ from batho_plugin.rule_match import (
     _to_relative_posix,
 )
 from batho_plugin.rule_models import (
+    _CACHE_FILENAME,
+    _CACHE_SCHEMA_VERSION,
+    _CONTAINS_METADATA_OPERATORS,
+    _LENGTH_METADATA_OPERATORS,
+    _SCHEMA_VERSION,
+    _SET_MEMBERSHIP_METADATA_OPERATORS,
+    _VALID_METADATA_OPERATORS,
     ASTEdgeMatcher,
     MetadataCondition,
     RegexMatcher,
@@ -138,15 +135,8 @@ from batho_plugin.rule_models import (
     RuleDefinition,
     RuleMatch,
     WhenClause,
-    _CACHE_FILENAME,
-    _CACHE_SCHEMA_VERSION,
-    _CONTAINS_METADATA_OPERATORS,
-    _LENGTH_METADATA_OPERATORS,
-    _RuleValidationError,
-    _SCHEMA_VERSION,
-    _SET_MEMBERSHIP_METADATA_OPERATORS,
-    _VALID_METADATA_OPERATORS,
     _register_rule,
+    _RuleValidationError,
     _sort_rules_canonical,
     _validate_metadata_condition,
     rule_sort_key,
@@ -160,8 +150,8 @@ from batho_plugin.rule_regex import (
     _split_alternatives,
 )
 from batho_plugin.rule_schema import (
-    _PLUGIN_VALIDATORS,
     _PLUGIN_VALIDATOR_LOCK,
+    _PLUGIN_VALIDATORS,
     _engine_compression_dir,
     _find_line_hint,
     _get_plugin_validator,
@@ -185,7 +175,6 @@ from batho_plugin.semantic_edges import (
     _EDGE_DERIVATIONS,
     _EDGE_HINT_CONFIDENCE,
     _EDGE_HINT_MAX_PER_SOURCE,
-    _EdgeDerivation,
     _FAMILY_EDGE_MAX_DEGREE,
     _FAMILY_IMPLICIT_CONFIDENCE,
     _FAMILY_MAX_GROUP,
@@ -198,6 +187,7 @@ from batho_plugin.semantic_edges import (
     _append_semantic_relations,
     _derive_semantic_relations,
     _derive_tag_driven_relations,
+    _EdgeDerivation,
     _file_stem_lower,
     _looks_like_cleanup_target,
     _rationale_residual_target,
@@ -231,5 +221,15 @@ from batho_plugin.semantic_tags import (
     _semantic_tokens_for_entity,
     _tokenize_identifier,
 )
+
+from batho.core.schemas import (
+    ANNOTATION_RELATIONS,
+    Entity,
+    EntityType,
+    Relationship,
+    RelationshipType,
+    entity_is_quarantined,
+)
+from batho.utils.logging import get_logger
 
 _LOGGER = get_logger(__name__, component="bsg_rules")

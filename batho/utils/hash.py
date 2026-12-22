@@ -179,5 +179,3 @@ def compute_file_hash_cached(filepath: str, mtime: float) -> str | None:
     return _compute_file_hash_cached_impl(
         str(path.resolve()), mtime, size, mtime_ns, ino
     )
-
-

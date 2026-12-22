@@ -14,6 +14,7 @@ Thread-safe within a process, but designed for multiprocessing safety through:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import tempfile
@@ -22,7 +23,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-import contextlib
 import msgpack
 
 try:
@@ -118,7 +118,9 @@ class AstCache:
                 try:
                     with open(cache_file, "rb") as f:
                         data = msgpack.unpackb(f.read())
-                    file_path = data.get("file_path") if isinstance(data, dict) else None
+                    file_path = (
+                        data.get("file_path") if isinstance(data, dict) else None
+                    )
                 except Exception as exc:
                     logger.debug(
                         "ast_cache_manifest_scan_skip",
@@ -138,7 +140,9 @@ class AstCache:
         with self._lock:
             self._manifest_index = None
 
-    def _compute_key(self, file_path: str, content_hash: str = "", variant: str = "") -> str:
+    def _compute_key(
+        self, file_path: str, content_hash: str = "", variant: str = ""
+    ) -> str:
         """Return the path-scoped cache key (one bounded entry per file path)."""
         del content_hash, variant
         return hashlib.sha256(file_path.encode("utf-8")).hexdigest()[:32]
@@ -219,9 +223,7 @@ class AstCache:
             return None
 
         try:
-            entities = [
-                Entity.from_dict(e) for e in data.get("entities", [])
-            ]
+            entities = [Entity.from_dict(e) for e in data.get("entities", [])]
         except Exception as e:
             self._recover_corrupt_entry(file_path, cache_file, e)
             return None
@@ -380,9 +382,7 @@ class AstCache:
         deleted_count = 0
         with self._lock_manifest():
             manifest = self._load_manifest_for_gc()
-            keys_to_delete = [
-                k for k in manifest if k.startswith(path_prefix)
-            ]
+            keys_to_delete = [k for k in manifest if k.startswith(path_prefix)]
             for key in keys_to_delete:
                 cache_hashes = manifest.pop(key, [])
                 for cache_hash in cache_hashes:

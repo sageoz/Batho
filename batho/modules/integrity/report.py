@@ -9,8 +9,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from .models import CheckReport, CheckStatus, Issue, RepairResult, Severity
 from .engine import FixResult, FixSummary
+from .models import CheckReport, CheckStatus, Issue, RepairResult, Severity
 
 
 @dataclass
@@ -156,7 +156,9 @@ class ReportGenerator:
         for check_result in report.check_results:
             for issue in check_result.issues:
                 if issue.severity != Severity.INFO:  # Skip info-level in CSV
-                    repair_res = next((r for r in check_result.repairs if r.issue == issue), None)
+                    repair_res = next(
+                        (r for r in check_result.repairs if r.issue == issue), None
+                    )
                     auto_fixed = "yes" if (repair_res and repair_res.success) else "no"
                     details = {
                         "table": issue.table,
@@ -187,13 +189,19 @@ class ReportGenerator:
         lines.append("🔍 Batho Fix Report")
         lines.append("━" * 50)
         lines.append(f"Database:    {report.bundle_dir}")
-        lines.append(f"Mode:        {report.mode} {'(use --deep for full scan)' if report.mode == 'quick' else ''}")
-        lines.append(f"Duration:    {self._format_duration(report.summary.duration_ms)}")
+        lines.append(
+            f"Mode:        {report.mode} {'(use --deep for full scan)' if report.mode == 'quick' else ''}"
+        )
+        lines.append(
+            f"Duration:    {self._format_duration(report.summary.duration_ms)}"
+        )
         lines.append("")
 
         # Summary
         passed_checks = report.summary.checks_passed + report.summary.checks_fixed
-        lines.append(f"✅ Checks Passed:   {passed_checks}/{report.summary.total_checks}")
+        lines.append(
+            f"✅ Checks Passed:   {passed_checks}/{report.summary.total_checks}"
+        )
         if report.summary.checks_fixed > 0:
             lines.append(f"🔧 Auto-Fixed:     {report.summary.checks_fixed} phases")
         if report.summary.checks_failed > 0:
@@ -220,7 +228,9 @@ class ReportGenerator:
                 for rep in check_result.repairs:
                     status = "✅" if rep.success else "⚠️"
                     err_msg = f" (Error: {rep.error})" if rep.error else ""
-                    lines.append(f"  {status} [{check_result.phase}] Fixed {rep.issue.type}: {rep.issue.description}{err_msg}")
+                    lines.append(
+                        f"  {status} [{check_result.phase}] Fixed {rep.issue.type}: {rep.issue.description}{err_msg}"
+                    )
             lines.append("")
 
         # Failed/unfixed issues
@@ -255,7 +265,9 @@ class ReportGenerator:
         if exit_code == 2:
             lines.append("🚨 Critical issues found! Database integrity is compromised.")
         elif exit_code == 1 or report.summary.checks_failed > 0 or has_unrepaired:
-            lines.append("⚠️  Some issues could not be automatically fixed. Manual intervention may be required.")
+            lines.append(
+                "⚠️  Some issues could not be automatically fixed. Manual intervention may be required."
+            )
         else:
             lines.append("✨ All checks passed or issues were fixed!")
 
@@ -302,11 +314,7 @@ class ReportGenerator:
                 "",
             ]
 
-        repairs = [
-            (cr.phase, rep)
-            for cr in report.check_results
-            for rep in cr.repairs
-        ]
+        repairs = [(cr.phase, rep) for cr in report.check_results for rep in cr.repairs]
         if repairs:
             lines += ["## Repairs Made", ""]
             for phase, rep in repairs:

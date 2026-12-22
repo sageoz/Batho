@@ -20,11 +20,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from batho.core.schemas import Entity, EntityType
 from batho.modules.extraction.extractor import MarkupConfigExtractor
 from batho.modules.extraction.submodules.languages._structured import (
     StructuredDataExtractorMixin,
 )
-from batho.core.schemas import Entity, EntityType
 
 try:
     import yaml

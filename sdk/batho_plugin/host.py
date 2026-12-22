@@ -162,7 +162,9 @@ class PluginHost:
         if plugin.plugin_id in self._hooks:
             raise PluginLoadError(f"duplicate plugin_id: {plugin.plugin_id!r}")
         stages = getattr(plugin, "stages", None)
-        if not isinstance(stages, tuple) or not all(isinstance(s, Stage) for s in stages):
+        if not isinstance(stages, tuple) or not all(
+            isinstance(s, Stage) for s in stages
+        ):
             raise PluginLoadError(
                 f"{plugin.plugin_id!r}.stages must be a tuple of Stage"
             )
@@ -288,11 +290,11 @@ class PluginHost:
         if no_plugins:
             return host
         cfg = dict(config or {})
-        plugins_cfg = cfg.get("plugins", cfg) if isinstance(cfg.get("plugins", cfg), dict) else {}
-
-        core_required = bool(
-            (plugins_cfg.get("core") or {}).get("required", True)
+        plugins_cfg = (
+            cfg.get("plugins", cfg) if isinstance(cfg.get("plugins", cfg), dict) else {}
         )
+
+        core_required = bool((plugins_cfg.get("core") or {}).get("required", True))
         external_enabled = bool(
             (plugins_cfg.get("external") or {}).get("enabled", False)
         )
@@ -331,7 +333,9 @@ class PluginHost:
         host._validate_dependency_cycles()
         return host
 
-    def _load_pack(self, module_name: str, select: list[str] | None = None) -> list[str]:
+    def _load_pack(
+        self, module_name: str, select: list[str] | None = None
+    ) -> list[str]:
         """Import a pack module and register its ``get_plugins()`` exports.
 
         ``select`` is an optional allowlist of plugin_ids/stems (external
@@ -372,9 +376,7 @@ class PluginHost:
                         plugin.plugin_id,
                         plugin.version,
                         rule_ids,
-                        plugin_class=str(
-                            getattr(plugin, "plugin_class", "standard")
-                        ),
+                        plugin_class=str(getattr(plugin, "plugin_class", "standard")),
                         requires=_plugin_requires(plugin),
                         source_hash=str(getattr(plugin, "source_hash", "") or ""),
                     )
@@ -592,9 +594,7 @@ class PluginHost:
                 self.telemetry.record(
                     plugin_id, stage.value, ns, changed=False, error=True
                 )
-                results.append(
-                    StageResult(changed=False, detail={"error": str(exc)})
-                )
+                results.append(StageResult(changed=False, detail={"error": str(exc)}))
         return results
 
     # -- introspection -------------------------------------------------------

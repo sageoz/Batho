@@ -49,7 +49,12 @@ class PluginTelemetry:
         return (plugin_id, stage)
 
     def record(
-        self, plugin_id: str, stage: str, ns: int, changed: bool = False, error: bool = False
+        self,
+        plugin_id: str,
+        stage: str,
+        ns: int,
+        changed: bool = False,
+        error: bool = False,
     ) -> None:
         """Record one hook invocation."""
         key = self._key(plugin_id, stage)
@@ -82,9 +87,7 @@ class PluginTelemetry:
         if self._sink_dir is None:
             self._sink_dir = tempfile.mkdtemp(prefix="batho_plugin_telemetry_")
             if not self._sink_cleanup_registered:
-                atexit.register(
-                    shutil.rmtree, self._sink_dir, ignore_errors=True
-                )
+                atexit.register(shutil.rmtree, self._sink_dir, ignore_errors=True)
                 self._sink_cleanup_registered = True
         return self._sink_dir
 

@@ -29,11 +29,11 @@ from batho.core.schemas import (
 from batho.mcp._support import (
     resolve_repo_for_ctx,
     resolve_repo_target,
-    try_enumerate_app_components,
     resolve_value_type,
     result_meta,
     tool_meta,
     tool_output_schema,
+    try_enumerate_app_components,
     value_type_of,
 )
 from batho.mcp.metadata import METADATA_FILTER_OPS, parse_metadata
@@ -44,14 +44,14 @@ from batho.mcp.profiles import (
 )
 from batho.mcp.registry import RepoRegistry
 from batho.mcp.status import (
-    read_table_or_none,
-    safe_manifest,
-    table_rows,
     active_tables,
     artifact_identity,
     metadata_coverage,
+    read_table_or_none,
     reconcile_counts,
     refinement_status,
+    safe_manifest,
+    table_rows,
 )
 from batho.modules.storage.arrow_bundle.paths import resolve_bundle_dir
 from batho.utils.logging import get_logger
@@ -77,7 +77,8 @@ def _resolve_transport(ctx: Any) -> str:
         return configured.strip()
     return _TRANSPORT
 
-HARNESS_PROFILES: frozenset[str] = frozenset({"harness", "harness-apply", "all"})
+
+HARNESS_PROFILES: frozenset[str] = frozenset({"harness"})
 
 _RESPONSE_FORMATS: dict[str, str] = {
     "concise": "~50 tokens per entity, minimal detail",
@@ -94,9 +95,7 @@ _ENTITY_CATEGORIES: dict[str, list[str]] = {
     category.name.lower(): sorted(et.name for et in ENTITY_CATEGORIES[category])
     for category in sorted(ENTITY_CATEGORIES, key=lambda c: c.name.lower())
 }
-_RELATIONSHIP_TYPES: tuple[str, ...] = tuple(
-    sorted(r.name for r in RelationshipType)
-)
+_RELATIONSHIP_TYPES: tuple[str, ...] = tuple(sorted(r.name for r in RelationshipType))
 _DEPRECATED_RELATIONSHIP_TYPES: tuple[str, ...] = tuple(
     sorted(DEPRECATED_RELATIONSHIP_TYPES)
 )
@@ -326,13 +325,9 @@ def _component_maps(
     return tools, sorted(prompts), sorted(resources)
 
 
-
-
-
-
-
-
-def _target_root(repo: str | None, ctx: Any) -> tuple[str | None, str | None, str | None, str | None]:
+def _target_root(
+    repo: str | None, ctx: Any
+) -> tuple[str | None, str | None, str | None, str | None]:
     registry = getattr(ctx, "registry", None)
     default_root = getattr(ctx, "default_root", None)
     try:
@@ -481,9 +476,7 @@ def _tool_descriptors(
         if not isinstance(title, str) or not title.strip():
             title = name
         annotations = (
-            getattr(component, "annotations", None)
-            if component is not None
-            else None
+            getattr(component, "annotations", None) if component is not None else None
         )
         read_only_hint = (
             getattr(annotations, "readOnlyHint", None)
@@ -573,10 +566,7 @@ def _render_markdown(structured: dict[str, Any]) -> str:
                 f"- relationship_types ({len(vocabulary['relationship_types'])}): "
                 f"{', '.join(vocabulary['relationship_types'])}"
             ),
-            (
-                f"- response_formats: "
-                f"{', '.join(vocabulary['response_formats'])}"
-            ),
+            (f"- response_formats: " f"{', '.join(vocabulary['response_formats'])}"),
             f"- change_kinds: {', '.join(vocabulary['change_kinds'])}",
             (
                 f"- metadata_filter_ops: "
@@ -620,7 +610,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         relation vocabularies, metadata key summaries, and feature flags.
         Works without an artifact (artifact.available=false) and never writes
         to disk. DO NOT USE for code-structure queries (use batho_overview or
-        batho_query) or raw artifact rows (use read_artifact_table).
+        batho_query) or raw artifact rows (use batho_table).
 
         Args:
             repo: Optional repo name or root. If omitted, tries the artifact-aware
@@ -652,7 +642,9 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
         meta_resolved_via: str | None = "none"
 
         if repo_name is not None and resolved_via is not None and root is not None:
-            entry = ctx.registry.get(repo_name) if getattr(ctx, "registry", None) else None
+            entry = (
+                ctx.registry.get(repo_name) if getattr(ctx, "registry", None) else None
+            )
             artifact_dir = (
                 Path(entry.artifact_dir)
                 if entry is not None
@@ -665,7 +657,9 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             )
             if artifact_present and (artifact_dir / "meta.json").exists():
                 try:
-                    _resolved_repo, reader, _resolved_via = resolve_repo_for_ctx(repo, ctx)
+                    _resolved_repo, reader, _resolved_via = resolve_repo_for_ctx(
+                        repo, ctx
+                    )
                     artifact, metadata_keys, generation = _artifact_block(
                         reader, repo_name, resolved_via, root
                     )
@@ -691,9 +685,7 @@ def register(app: FastMCP, ctx: MergedToolContext) -> None:
             "refinement_loop": {
                 "enabled": bool(refinement.get("enabled", True)),
                 "mode": str(refinement.get("mode") or "shadow"),
-                "unattended_enabled": bool(
-                    refinement.get("unattended_enabled", False)
-                ),
+                "unattended_enabled": bool(refinement.get("unattended_enabled", False)),
             },
             "harness_profile": profile in HARNESS_PROFILES,
             "streamable_http": transport in _STREAMABLE_HTTP_TRANSPORTS,

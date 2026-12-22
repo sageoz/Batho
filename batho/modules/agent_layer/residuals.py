@@ -20,17 +20,21 @@ RESIDUALS_SCHEMA = "batho.refinement_residuals.v1"
 RESIDUALS_FILENAME = "residuals.json"
 MAX_RESIDUALS_BYTES = 1024 * 1024
 
-RESIDUAL_KINDS: frozenset[str] = frozenset({
-    "gap",
-    "apply-only-rule",
-    "dead-rule",
-    "not-split-worthy",
-})
-RESIDUAL_OWNERSHIPS: frozenset[str] = frozenset({
-    "NeedsEngineChange",
-    "NeedsData",
-    "ManualReview",
-})
+RESIDUAL_KINDS: frozenset[str] = frozenset(
+    {
+        "gap",
+        "apply-only-rule",
+        "dead-rule",
+        "not-split-worthy",
+    }
+)
+RESIDUAL_OWNERSHIPS: frozenset[str] = frozenset(
+    {
+        "NeedsEngineChange",
+        "NeedsData",
+        "ManualReview",
+    }
+)
 ENTRY_REQUIRED_FIELDS: tuple[str, ...] = (
     "kind",
     "ref",
@@ -81,7 +85,9 @@ def _validate_entry(entry: Any, prefix: str) -> list[str]:
             continue
         if field == "kind" and value not in RESIDUAL_KINDS:
             allowed = ", ".join(sorted(RESIDUAL_KINDS))
-            errors.append(f"{prefix}.kind: unsupported value {value!r} (allowed: {allowed})")
+            errors.append(
+                f"{prefix}.kind: unsupported value {value!r} (allowed: {allowed})"
+            )
         if field == "ownership" and value not in RESIDUAL_OWNERSHIPS:
             allowed = ", ".join(sorted(RESIDUAL_OWNERSHIPS))
             errors.append(
@@ -133,7 +139,9 @@ def validate_residuals_document(document: Any) -> list[str]:
     return errors
 
 
-def _legacy_entries(entries: Any, label: str) -> tuple[list[dict[str, Any]] | None, list[str]]:
+def _legacy_entries(
+    entries: Any, label: str
+) -> tuple[list[dict[str, Any]] | None, list[str]]:
     if not isinstance(entries, list):
         return None, [f"{label}: 'residuals' must be a list"]
     for index, entry in enumerate(entries):
@@ -168,10 +176,12 @@ def read_residuals(root: Path | str) -> dict[str, Any]:
         except OSError as exc:
             return _invalid([f"failed to stat residuals file: {exc}"])
         if size > MAX_RESIDUALS_BYTES:
-            return _invalid([
-                f"residuals file size {size} bytes exceeds 1 MiB cap "
-                f"({MAX_RESIDUALS_BYTES} bytes); refusing to read"
-            ])
+            return _invalid(
+                [
+                    f"residuals file size {size} bytes exceeds 1 MiB cap "
+                    f"({MAX_RESIDUALS_BYTES} bytes); refusing to read"
+                ]
+            )
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
@@ -191,20 +201,23 @@ def read_residuals(root: Path | str) -> dict[str, Any]:
             present=True,
             schema="legacy",
             residuals=entries,
-            warnings=["legacy residuals document: top-level list without schema", *entry_warnings],
+            warnings=[
+                "legacy residuals document: top-level list without schema",
+                *entry_warnings,
+            ],
         )
 
     if not isinstance(document, dict):
-        return _invalid([
-            f"residuals document must be a JSON object or list, got "
-            f"{type(document).__name__}"
-        ])
+        return _invalid(
+            [
+                f"residuals document must be a JSON object or list, got "
+                f"{type(document).__name__}"
+            ]
+        )
 
     if "schema" not in document:
         if "residuals" not in document:
-            return _invalid([
-                "legacy residuals document: missing 'residuals' list"
-            ])
+            return _invalid(["legacy residuals document: missing 'residuals' list"])
         entries, entry_warnings = _legacy_entries(
             document["residuals"], "legacy residuals document"
         )

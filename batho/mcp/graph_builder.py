@@ -24,24 +24,48 @@ LOGGER = get_logger(__name__, component="mcp.graph_builder")
 TOKEN_HEURISTIC_DIVISOR = 4
 
 _TYPE_ABBREV: dict[str, str] = {
-    "FUNCTION": "FUNC", "METHOD": "METH", "CLASS": "CLASS",
-    "MODULE": "MOD", "STRUCT": "STRUCT", "INTERFACE": "IFACE",
-    "FIELD": "FIELD", "ENUM": "ENUM", "TRAIT": "TRAIT",
-    "TYPE_ALIAS": "TYPE", "CONSTANT": "CONST", "NAMESPACE": "NS",
-    "VARIABLE": "VAR", "PROPERTY": "PROP", "ENTRY_POINT": "ENTRY",
-    "EXTERNAL_SYMBOL": "EXT", "GLOBAL_STATEMENT": "STMT",
-    "IMPORT_BLOCK": "IMPORT", "COMMENT_BLOCK": "COMMENT",
+    "FUNCTION": "FUNC",
+    "METHOD": "METH",
+    "CLASS": "CLASS",
+    "MODULE": "MOD",
+    "STRUCT": "STRUCT",
+    "INTERFACE": "IFACE",
+    "FIELD": "FIELD",
+    "ENUM": "ENUM",
+    "TRAIT": "TRAIT",
+    "TYPE_ALIAS": "TYPE",
+    "CONSTANT": "CONST",
+    "NAMESPACE": "NS",
+    "VARIABLE": "VAR",
+    "PROPERTY": "PROP",
+    "ENTRY_POINT": "ENTRY",
+    "EXTERNAL_SYMBOL": "EXT",
+    "GLOBAL_STATEMENT": "STMT",
+    "IMPORT_BLOCK": "IMPORT",
+    "COMMENT_BLOCK": "COMMENT",
 }
 
 _REL_ARROW: dict[str, str] = {
-    "CALLS": "calls", "IMPORTS": "imports", "INHERITS": "inherits",
-    "IMPLEMENTS": "implements", "USES": "uses", "CONTAINS": "contains",
-    "REFERENCES": "references", "READS": "reads", "WRITES": "writes", "DEFINES": "defines",
-    "CALLED_BY": "called by", "IMPORTED_BY": "imported by",
-    "OVERRIDES": "overrides", "WRAPPED_BY": "wrapped by",
-    "DEPENDS_ON_API": "depends on", "REFERENCED_IN": "referenced in",
-    "CONTAINED_WITHIN": "contained in", "HAS_ATTRIBUTE": "has attr",
-    "LINKS_TO": "links to", "IMPORTS_STYLE": "imports style",
+    "CALLS": "calls",
+    "IMPORTS": "imports",
+    "INHERITS": "inherits",
+    "IMPLEMENTS": "implements",
+    "USES": "uses",
+    "CONTAINS": "contains",
+    "REFERENCES": "references",
+    "READS": "reads",
+    "WRITES": "writes",
+    "DEFINES": "defines",
+    "CALLED_BY": "called by",
+    "IMPORTED_BY": "imported by",
+    "OVERRIDES": "overrides",
+    "WRAPPED_BY": "wrapped by",
+    "DEPENDS_ON_API": "depends on",
+    "REFERENCED_IN": "referenced in",
+    "CONTAINED_WITHIN": "contained in",
+    "HAS_ATTRIBUTE": "has attr",
+    "LINKS_TO": "links to",
+    "IMPORTS_STYLE": "imports style",
 }
 
 
@@ -85,10 +109,12 @@ def select_storage_row(storage_rows: list[dict] | None) -> dict | None:
     """Deterministic storage-row pick: first by (start_byte asc, end_byte asc)."""
     if not storage_rows:
         return None
+
     def _key(row: dict) -> tuple:
         sb = row.get("start_byte")
         eb = row.get("end_byte")
         return (sb is None, sb if sb is not None else 0, eb if eb is not None else 0)
+
     return sorted(storage_rows, key=_key)[0]
 
 
@@ -156,7 +182,9 @@ def build_node_dict(
         node["start_byte"] = storage_row.get("start_byte")
         node["end_byte"] = storage_row.get("end_byte")
     if include_source:
-        node["source"] = build_source_dict(storage_row, max_source_chars) if storage_row else None
+        node["source"] = (
+            build_source_dict(storage_row, max_source_chars) if storage_row else None
+        )
     return node
 
 
@@ -179,7 +207,9 @@ def normalize_legacy_rel_rows(rels_rows: list[dict]) -> list[dict]:
             out.append(rel)
             continue
         norm = dict(rel)
-        norm["source_id"], norm["target_id"] = rel.get("target_id", ""), rel.get("source_id", "")
+        norm["source_id"], norm["target_id"] = rel.get("target_id", ""), rel.get(
+            "source_id", ""
+        )
         norm["relation_type"] = forward.name
         meta: dict = {}
         meta_json = norm.get("metadata_json")
@@ -230,18 +260,29 @@ def build_edge_dict(rel_row: dict, resolver=None) -> dict:
 
 
 def build_meta(
-    total_nodes: int, total_edges: int,
-    returned_nodes: int, returned_edges: int,
-    offset: int, limit: int, truncated: bool,
-    generation: int, tokens_used: int, token_budget: int,
+    total_nodes: int,
+    total_edges: int,
+    returned_nodes: int,
+    returned_edges: int,
+    offset: int,
+    limit: int,
+    truncated: bool,
+    generation: int,
+    tokens_used: int,
+    token_budget: int,
     applied_filters: dict | None = None,
 ) -> dict:
     meta = {
-        "total_nodes": total_nodes, "total_edges": total_edges,
-        "returned_nodes": returned_nodes, "returned_edges": returned_edges,
-        "offset": offset, "limit": limit, "truncated": truncated,
+        "total_nodes": total_nodes,
+        "total_edges": total_edges,
+        "returned_nodes": returned_nodes,
+        "returned_edges": returned_edges,
+        "offset": offset,
+        "limit": limit,
+        "truncated": truncated,
         "artifact_generation": generation,
-        "tokens_used": tokens_used, "token_budget": token_budget,
+        "tokens_used": tokens_used,
+        "token_budget": token_budget,
     }
     if applied_filters is not None:
         meta["applied_filters"] = applied_filters
@@ -265,7 +306,9 @@ def format_concise(
 
     rels_by_source: dict[str, list[dict]] = {}
     rels_by_target: dict[str, list[dict]] = {}
-    name_by_id: dict[str, str] = {r.get("entity_id", ""): r.get("name", "") for r in agent_rows}
+    name_by_id: dict[str, str] = {
+        r.get("entity_id", ""): r.get("name", "") for r in agent_rows
+    }
     for rel in rels_rows:
         sid = rel.get("source_id", "")
         tid = rel.get("target_id", "")
@@ -282,7 +325,10 @@ def format_concise(
             prefix = f"- {name} [{etype} {lr}]"
             outgoing = rels_by_source.get(eid, [])
             if outgoing:
-                targets = [name_by_id.get(r.get("target_id", ""), r.get("target_id", "")) for r in outgoing]
+                targets = [
+                    name_by_id.get(r.get("target_id", ""), r.get("target_id", ""))
+                    for r in outgoing
+                ]
                 rel_types = [_rel_arrow(r.get("relation_type", "")) for r in outgoing]
                 parts = [f"{rt}: {t}" for rt, t in zip(rel_types, targets)]
                 prefix += " → " + ", ".join(parts)
@@ -340,7 +386,9 @@ def format_detailed(
 
     rels_by_source: dict[str, list[dict]] = {}
     rels_by_target: dict[str, list[dict]] = {}
-    name_by_id: dict[str, str] = {r.get("entity_id", ""): r.get("name", "") for r in agent_rows}
+    name_by_id: dict[str, str] = {
+        r.get("entity_id", ""): r.get("name", "") for r in agent_rows
+    }
     file_by_id: dict[str, str] = {}
     for row in agent_rows:
         fp = file_paths.get(row.get("file_id", -1), "")
@@ -388,7 +436,9 @@ def format_detailed(
                     lines.append(src["raw_content"])
                     lines.append("```")
                     if src["truncated"]:
-                        lines.append(f"(source truncated from {src['original_chars']} chars)")
+                        lines.append(
+                            f"(source truncated from {src['original_chars']} chars)"
+                        )
 
             outgoing = rels_by_source.get(eid, [])
             if outgoing:
@@ -426,7 +476,9 @@ def format_summary(
     total_rels = stats.get("total_relationships", 0)
     total_files = stats.get("total_files", 0)
     indexed_files = sum(1 for f in stats.get("files", []) if f.get("indexed", False))
-    lines.append(f"- {total_entities} entities across {total_files} files ({indexed_files} indexed)")
+    lines.append(
+        f"- {total_entities} entities across {total_files} files ({indexed_files} indexed)"
+    )
     lines.append(f"- {total_rels} relationships")
 
     # Scale classification
@@ -457,7 +509,10 @@ def format_summary(
     entity_breakdown = stats.get("entity_breakdown", {})
     if entity_breakdown:
         lines.append("### Entity Types")
-        parts = [f"{k}: {v}" for k, v in sorted(entity_breakdown.items(), key=lambda x: -x[1])]
+        parts = [
+            f"{k}: {v}"
+            for k, v in sorted(entity_breakdown.items(), key=lambda x: -x[1])
+        ]
         lines.append(" | ".join(parts))
         lines.append("")
 
@@ -465,7 +520,9 @@ def format_summary(
     rel_breakdown = stats.get("relationship_breakdown", {})
     if rel_breakdown:
         lines.append("### Relationships")
-        parts = [f"{k}: {v}" for k, v in sorted(rel_breakdown.items(), key=lambda x: -x[1])]
+        parts = [
+            f"{k}: {v}" for k, v in sorted(rel_breakdown.items(), key=lambda x: -x[1])
+        ]
         lines.append(" | ".join(parts))
         lines.append("")
 
@@ -497,7 +554,10 @@ def format_summary(
         if dirs_with_entities:
             sorted_dirs = dirs_with_entities[:8]
             lines.append("### Module Structure")
-            dir_parts = [f"{d}/: {c} entities ({dir_file_counts[d]} files)" for d, c in sorted_dirs]
+            dir_parts = [
+                f"{d}/: {c} entities ({dir_file_counts[d]} files)"
+                for d, c in sorted_dirs
+            ]
             lines.append(" | ".join(dir_parts))
             lines.append("")
         elif total_files > 0:
@@ -527,11 +587,17 @@ def format_summary(
     if total_files > 0 and total_entities > 0:
         avg_ent_per_file = total_entities / total_files
         avg_rel_per_ent = total_rels / total_entities if total_entities else 0
-        files_with_entities = sum(1 for f in files_list if f.get("entities", 0) > 0) if files_list else 0
+        files_with_entities = (
+            sum(1 for f in files_list if f.get("entities", 0) > 0) if files_list else 0
+        )
         lines.append("### Density")
-        lines.append(f"Avg {avg_ent_per_file:.1f} entities/file | Avg {avg_rel_per_ent:.1f} relationships/entity")
+        lines.append(
+            f"Avg {avg_ent_per_file:.1f} entities/file | Avg {avg_rel_per_ent:.1f} relationships/entity"
+        )
         if files_with_entities > 0:
-            lines.append(f"{files_with_entities} files with entities | {total_files - files_with_entities} files without")
+            lines.append(
+                f"{files_with_entities} files with entities | {total_files - files_with_entities} files without"
+            )
         lines.append("")
 
     # Connectivity assessment
@@ -568,7 +634,9 @@ def format_summary(
         if denom > 0 and unresolved_count / denom > 0.20:
             pct = int(unresolved_count / denom * 100)
             patterns.append(f"External dependencies significant ({pct}% unresolved)")
-        function_count = entity_breakdown.get("FUNCTION", 0) + entity_breakdown.get("METHOD", 0)
+        function_count = entity_breakdown.get("FUNCTION", 0) + entity_breakdown.get(
+            "METHOD", 0
+        )
         class_count = entity_breakdown.get("CLASS", 0)
         if class_count > 0 and function_count > class_count * 3:
             patterns.append("Function-centric codebase")
@@ -579,13 +647,21 @@ def format_summary(
         inherits_count = rel_breakdown.get("INHERITS", 0)
         calls_count = rel_breakdown.get("CALLS", 0)
         contains_count = rel_breakdown.get("CONTAINS", 0)
-        if imports_count > 0 and total_entities > 0 and imports_count / total_entities > 0.15:
+        if (
+            imports_count > 0
+            and total_entities > 0
+            and imports_count / total_entities > 0.15
+        ):
             patterns.append("Modular architecture with explicit imports")
         if inherits_count > 0:
             patterns.append("OOP with class inheritance")
         if calls_count > 0 and contains_count > 0 and calls_count > contains_count:
             patterns.append("Call-heavy interaction graph")
-        if contains_count > 0 and total_entities > 0 and contains_count / total_entities > 0.3:
+        if (
+            contains_count > 0
+            and total_entities > 0
+            and contains_count / total_entities > 0.3
+        ):
             patterns.append("Nested entity structure")
     if patterns:
         lines.append("### Patterns")
@@ -597,22 +673,32 @@ def format_summary(
     if entity_breakdown and total_entities > 0:
         top_type = max(entity_breakdown.items(), key=lambda x: x[1])
         pct = int(top_type[1] / total_entities * 100)
-        observations.append(f"Dominant entity type: {top_type[0]} ({pct}% of all entities)")
+        observations.append(
+            f"Dominant entity type: {top_type[0]} ({pct}% of all entities)"
+        )
     if rel_breakdown and total_rels > 0:
         top_rel = max(rel_breakdown.items(), key=lambda x: x[1])
         pct = int(top_rel[1] / total_rels * 100)
-        observations.append(f"Dominant relationship: {top_rel[0]} ({pct}% of all relationships)")
+        observations.append(
+            f"Dominant relationship: {top_rel[0]} ({pct}% of all relationships)"
+        )
     if files_list and total_files > 0:
         files_with_ent = sum(1 for f in files_list if f.get("entities", 0) > 0)
         if files_with_ent > 0:
             max_file = max(files_list, key=lambda f: f.get("entities", 0))
-            observations.append(f"Largest file: {max_file['path']} ({max_file['entities']} entities)")
+            observations.append(
+                f"Largest file: {max_file['path']} ({max_file['entities']} entities)"
+            )
             coverage = int(files_with_ent / total_files * 100)
-            observations.append(f"Entity coverage: {files_with_ent}/{total_files} files ({coverage}%)")
+            observations.append(
+                f"Entity coverage: {files_with_ent}/{total_files} files ({coverage}%)"
+            )
     if total_entities > 0 and total_rels > 0:
         ratio = total_rels / total_entities
         if ratio > 2.0:
-            observations.append("High relationship density suggests complex interdependencies")
+            observations.append(
+                "High relationship density suggests complex interdependencies"
+            )
         elif ratio < 0.5:
             observations.append("Low relationship density suggests isolated components")
     if observations:
@@ -663,7 +749,10 @@ def build_dual_output(
 ) -> tuple[str, dict]:
     if response_format == "detailed":
         markdown = format_detailed(
-            agent_rows, rels_rows, storage_rows, file_paths,
+            agent_rows,
+            rels_rows,
+            storage_rows,
+            file_paths,
             include_metadata=include_metadata,
             metadata_keys=metadata_keys,
             max_metadata_value_chars=max_metadata_value_chars,
@@ -672,7 +761,9 @@ def build_dual_output(
         )
     else:
         markdown = format_concise(
-            agent_rows, rels_rows, file_paths,
+            agent_rows,
+            rels_rows,
+            file_paths,
             include_metadata=include_metadata,
             metadata_keys=metadata_keys,
             max_metadata_value_chars=max_metadata_value_chars,
@@ -697,7 +788,9 @@ def build_dual_output(
     for r in agent_rows:
         node = build_node_dict(
             r,
-            storage_row=source_row_by_id.get(r.get("entity_id", "")) if include_source else None,
+            storage_row=(
+                source_row_by_id.get(r.get("entity_id", "")) if include_source else None
+            ),
             file_path=file_paths.get(r.get("file_id", -1), ""),
             include_metadata=include_metadata,
             metadata_keys=metadata_keys,
@@ -717,11 +810,16 @@ def build_dual_output(
         edges_truncated = True
 
     meta = build_meta(
-        total_nodes=tn, total_edges=te,
-        returned_nodes=len(nodes), returned_edges=len(edges),
-        offset=offset, limit=limit, truncated=was_truncated,
+        total_nodes=tn,
+        total_edges=te,
+        returned_nodes=len(nodes),
+        returned_edges=len(edges),
+        offset=offset,
+        limit=limit,
+        truncated=was_truncated,
         generation=artifact_generation,
-        tokens_used=estimate_tokens(truncated_md), token_budget=max_tokens,
+        tokens_used=estimate_tokens(truncated_md),
+        token_budget=max_tokens,
         applied_filters=applied_filters,
     )
     if edges_truncated:
@@ -803,6 +901,10 @@ def format_file_connectivity(
         f"{stats.get('outgoing_files', 0)} outgoing · "
         f"{stats.get('incoming_files', 0)} incoming · "
         f"{stats.get('unresolved_stubs', 0)} unresolved"
-        + (f" · generation {stats['artifact_generation']}" if stats.get("artifact_generation") else "")
+        + (
+            f" · generation {stats['artifact_generation']}"
+            if stats.get("artifact_generation")
+            else ""
+        )
     )
     return "\n".join(lines)

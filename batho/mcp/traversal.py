@@ -21,7 +21,9 @@ from batho.mcp.entity_resolution import get_resolver, redirect_endpoint
 from batho.mcp.graph_builder import normalize_legacy_rel_rows
 
 _MAX_ADJACENCY_CACHE = 16
-_INDEX_CACHE: weakref.WeakKeyDictionary[Any, TraversalIndex] = weakref.WeakKeyDictionary()
+_INDEX_CACHE: weakref.WeakKeyDictionary[Any, TraversalIndex] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 class TraversalIndex:
@@ -40,7 +42,9 @@ class TraversalIndex:
 
     def _ensure(self) -> None:
         generation = manifest_gen(self._reader)
-        if self._generation == generation and (self._generation is not None or self._edges):
+        if self._generation == generation and (
+            self._generation is not None or self._edges
+        ):
             return
         table = self._reader.read_table("rels_views")
         if table.num_rows == 0:
@@ -50,7 +54,17 @@ class TraversalIndex:
             return
         columns = table.column_names
         rows = table.select(
-            [c for c in ("source_id", "target_id", "relation_type", "roles", "confidence") if c in columns]
+            [
+                c
+                for c in (
+                    "source_id",
+                    "target_id",
+                    "relation_type",
+                    "roles",
+                    "confidence",
+                )
+                if c in columns
+            ]
         ).to_pylist()
         normalized = normalize_legacy_rel_rows(rows)
         resolver = get_resolver(self._reader)
@@ -67,13 +81,15 @@ class TraversalIndex:
                 continue
             roles = rel.get("roles")
             conf = rel.get("confidence")
-            edges.append((
-                sid,
-                tid,
-                str(rel.get("relation_type", "")),
-                roles if isinstance(roles, int) else None,
-                float(conf) if conf is not None else None,
-            ))
+            edges.append(
+                (
+                    sid,
+                    tid,
+                    str(rel.get("relation_type", "")),
+                    roles if isinstance(roles, int) else None,
+                    float(conf) if conf is not None else None,
+                )
+            )
         self._edges = tuple(edges)
         self._generation = generation
         self._adjacency_cache.clear()
@@ -105,7 +121,10 @@ class TraversalIndex:
             if role_mask is not None and ((roles or 0) & role_mask) == 0:
                 continue
             effective_conf = 1.0 if conf is None else conf
-            if confidence_threshold is not None and effective_conf < confidence_threshold:
+            if (
+                confidence_threshold is not None
+                and effective_conf < confidence_threshold
+            ):
                 continue
             if rt not in TRACE_TRAVERSABLE_RELATIONS:
                 # DEPRECATED inverse types were normalized above; any remaining

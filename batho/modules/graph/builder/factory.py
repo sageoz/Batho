@@ -88,8 +88,14 @@ def create_graph(
         return ArrowGraph(
             staging_dir=staging_dir,
             flush_rows=int(cfg.get("arrow_flush_rows", defaults.arrow_flush_rows)),
-            flush_bytes_mb=float(cfg.get("arrow_flush_bytes_mb", defaults.arrow_flush_bytes_mb)),
-            recompact_delta_ratio=float(cfg.get("arrow_recompact_delta_ratio", defaults.arrow_recompact_delta_ratio)),
+            flush_bytes_mb=float(
+                cfg.get("arrow_flush_bytes_mb", defaults.arrow_flush_bytes_mb)
+            ),
+            recompact_delta_ratio=float(
+                cfg.get(
+                    "arrow_recompact_delta_ratio", defaults.arrow_recompact_delta_ratio
+                )
+            ),
         )
     raise ValueError(
         f"Unknown graph backend: {backend!r}. "

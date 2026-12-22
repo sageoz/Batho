@@ -13,11 +13,11 @@ from fastmcp import FastMCP
 
 from batho.mcp._support import (
     EDGE_OUTPUT_SCHEMA,
-    McpAppContext,
     NODE_OUTPUT_SCHEMA,
     PAGINATION_SCHEMA,
     TRACE_EDGE_PRIORITY,
     TRACE_TRAVERSABLE_RELATIONS,
+    McpAppContext,
     artifact_error_for_resolution,
     bind_app_context,
     canonicalize_input_path,
@@ -28,7 +28,9 @@ from batho.mcp._support import (
     expand_entity_categories,
     file_paths_map,
     filter_table_by_metadata,
-    framework as mcp_framework,
+)
+from batho.mcp._support import framework as mcp_framework
+from batho.mcp._support import (
     invalidate_reader_pool,
     manifest_gen,
     mark_schema,
@@ -60,14 +62,12 @@ from batho.mcp.metadata import (
     validate_metadata_filters,
     validate_metadata_keys,
 )
-from batho.mcp.status import (
-    active_tables as status_active_tables,
-    artifact_identity as status_artifact_identity,
-    metadata_coverage as status_metadata_coverage,
-    reconcile_counts as status_reconcile_counts,
-    refinement_status as status_refinement_status,
-    server_status as status_server_status,
-)
+from batho.mcp.status import active_tables as status_active_tables
+from batho.mcp.status import artifact_identity as status_artifact_identity
+from batho.mcp.status import metadata_coverage as status_metadata_coverage
+from batho.mcp.status import reconcile_counts as status_reconcile_counts
+from batho.mcp.status import refinement_status as status_refinement_status
+from batho.mcp.status import server_status as status_server_status
 from batho.mcp.tools_impl.common import (
     _as_dict,
     _changelog_with_paths,
@@ -79,9 +79,9 @@ from batho.mcp.tools_impl.common import (
     build_node_dict_simple,
 )
 from batho.mcp.tools_impl.middleware import (
-    SessionSurface,
     _SESSION_TOOL_NAMES,
     _STDIO_TRANSPORTS,
+    SessionSurface,
     _SecurityLimitsMiddleware,
     _SessionMiddleware,
     _tool_result_is_error,
@@ -105,6 +105,9 @@ from batho.mcp.tools_impl.response_cap import (
 )
 from batho.mcp.tools_impl.runtime import ToolRuntime
 from batho.mcp.tools_impl.schemas import (
+    _FILE_CONNECTIVITY_CELL_SCHEMA,
+    _FILE_DEPENDENCIES_SCHEMA,
+    _META_OUTPUT_SCHEMA,
     ADD_REPO_OUTPUT_SCHEMA,
     FILE_CONNECTIVITY_OUTPUT_SCHEMA,
     FILE_GRAPH_OUTPUT_SCHEMA,
@@ -116,11 +119,14 @@ from batho.mcp.tools_impl.schemas import (
     SEARCH_ENTITIES_OUTPUT_SCHEMA,
     SET_DEFAULT_REPO_OUTPUT_SCHEMA,
     TRACE_PATH_OUTPUT_SCHEMA,
-    _FILE_CONNECTIVITY_CELL_SCHEMA,
-    _FILE_DEPENDENCIES_SCHEMA,
-    _META_OUTPUT_SCHEMA,
 )
 from batho.mcp.tools_impl.schemas_admin import (
+    _COMMUNITY_META_SCHEMA,
+    _COMMUNITY_SUMMARY_ROW_SCHEMA,
+    _HISTORY_META_SCHEMA,
+    _PROFILE_GROUP_SCHEMA,
+    _PROFILE_SECTION_SCHEMA,
+    _REFINE_META_SCHEMA,
     BATHO_BUILD_OUTPUT_SCHEMA,
     BATHO_EXPORT_OUTPUT_SCHEMA,
     BATHO_FIX_OUTPUT_SCHEMA,
@@ -136,19 +142,12 @@ from batho.mcp.tools_impl.schemas_admin import (
     REFINE_APPLY_OUTPUT_SCHEMA,
     REFINE_REPORT_OUTPUT_SCHEMA,
     REFINE_TRIAL_OUTPUT_SCHEMA,
-    _COMMUNITY_META_SCHEMA,
-    _COMMUNITY_SUMMARY_ROW_SCHEMA,
-    _HISTORY_META_SCHEMA,
-    _PROFILE_GROUP_SCHEMA,
-    _PROFILE_SECTION_SCHEMA,
-    _REFINE_META_SCHEMA,
 )
 from batho.mcp.tools_impl.toolsets import (
     DEFAULT_DISABLED_TOOLS,
     TOOLSETS,
     resolve_disabled_tools,
 )
-
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="mcp.tools")

@@ -113,6 +113,7 @@ def estimate_batch_size_bytes(batch_item: dict) -> int:
 
         dumps: Callable[[Any], bytes] = orjson.dumps
     except ImportError:
+
         def dumps(value: Any) -> bytes:
             return json.dumps(value).encode("utf-8")
 
@@ -140,9 +141,7 @@ def flush_batch_with_rss_guard(
 
     should_rss_flush = should_flush_for_memory(rss_flush_threshold_mb)
     if not (
-        count >= batch_size
-        or current_bytes >= bytes_threshold
-        or should_rss_flush
+        count >= batch_size or current_bytes >= bytes_threshold or should_rss_flush
     ):
         return False
     rss_before = get_rss_mb() if should_rss_flush else 0.0
@@ -212,9 +211,7 @@ def apply_bsg_runtime_overrides(
 
 def log_effective_memory_config(memory_cfg: Any) -> float:
     """Log the effective memory thresholds; return the RSS flush threshold."""
-    rss_flush_threshold_mb = float(
-        memory_cfg.get("rss_flush_threshold_mb", 1000.0)
-    )
+    rss_flush_threshold_mb = float(memory_cfg.get("rss_flush_threshold_mb", 1000.0))
     LOGGER.info(
         "effective_memory_config",
         warning_threshold_mb=memory_cfg.get("warning_threshold_mb", 800.0),
@@ -291,8 +288,7 @@ def merge_completion_hits(
     cp_plugins = cp_plugins or {}
     merged_rule_hits = dict(rule_stats_payload.get("rule_hits") or {})
     merged_perf = {
-        k: dict(v)
-        for k, v in (rule_stats_payload.get("rule_perf") or {}).items()
+        k: dict(v) for k, v in (rule_stats_payload.get("rule_perf") or {}).items()
     }
     merged_plugin_hits = dict(rule_stats_payload.get("plugin_hits") or {})
     for rule_name, count in cp_hits.items():
@@ -328,19 +324,21 @@ def project_agent_entities(entities: Any) -> list[dict[str, Any]]:
     projected: list[dict[str, Any]] = []
     for entity in entities:
         e_dict = entity.to_dict(view="agent") if hasattr(entity, "to_dict") else entity
-        projected.append({
-            "id": e_dict.get("id"),
-            "name": e_dict.get("name"),
-            "type": e_dict.get("type") or e_dict.get("entity_type"),
-            "start_line": e_dict.get("start_line"),
-            "end_line": e_dict.get("end_line"),
-            "signature": e_dict.get("signature"),
-            "content_hash": (
-                getattr(entity, "content_hash", None)
-                or e_dict.get("content_hash", "")
-            ),
-            "metadata": e_dict.get("metadata"),
-        })
+        projected.append(
+            {
+                "id": e_dict.get("id"),
+                "name": e_dict.get("name"),
+                "type": e_dict.get("type") or e_dict.get("entity_type"),
+                "start_line": e_dict.get("start_line"),
+                "end_line": e_dict.get("end_line"),
+                "signature": e_dict.get("signature"),
+                "content_hash": (
+                    getattr(entity, "content_hash", None)
+                    or e_dict.get("content_hash", "")
+                ),
+                "metadata": e_dict.get("metadata"),
+            }
+        )
     return projected
 
 
@@ -348,23 +346,27 @@ def project_storage_delta_entities(entities: Any) -> list[dict[str, Any]]:
     """Project entities into the persisted storage-delta entity shape."""
     projected: list[dict[str, Any]] = []
     for entity in entities:
-        e_dict = entity.to_dict(view="storage") if hasattr(entity, "to_dict") else entity
-        projected.append({
-            "id": e_dict.get("id"),
-            "raw_content": e_dict.get("raw_content"),
-            "syntax_glue": {
-                "leading_whitespace": e_dict.get("leading_whitespace", ""),
-                "trailing_whitespace": e_dict.get("trailing_whitespace", ""),
-            },
-            "raw_bytes": e_dict.get("raw_bytes"),
-            "start_byte": e_dict.get("start_byte"),
-            "end_byte": e_dict.get("end_byte"),
-            "parent_id": e_dict.get("parent_id"),
-            "ast_node_type": e_dict.get("ast_node_type"),
-            "children_order": e_dict.get("children_order"),
-            "metadata": e_dict.get("metadata"),
-            "content_hash": e_dict.get("content_hash"),
-        })
+        e_dict = (
+            entity.to_dict(view="storage") if hasattr(entity, "to_dict") else entity
+        )
+        projected.append(
+            {
+                "id": e_dict.get("id"),
+                "raw_content": e_dict.get("raw_content"),
+                "syntax_glue": {
+                    "leading_whitespace": e_dict.get("leading_whitespace", ""),
+                    "trailing_whitespace": e_dict.get("trailing_whitespace", ""),
+                },
+                "raw_bytes": e_dict.get("raw_bytes"),
+                "start_byte": e_dict.get("start_byte"),
+                "end_byte": e_dict.get("end_byte"),
+                "parent_id": e_dict.get("parent_id"),
+                "ast_node_type": e_dict.get("ast_node_type"),
+                "children_order": e_dict.get("children_order"),
+                "metadata": e_dict.get("metadata"),
+                "content_hash": e_dict.get("content_hash"),
+            }
+        )
     return projected
 
 
@@ -376,11 +378,13 @@ def dependency_edge_lists(
     for file_path in sorted(bsg_map.dependencies.keys()):
         targets = bsg_map.dependencies[file_path]
         if targets:
-            deps_list.append({
-                "file": file_path,
-                "depends_on": sorted(targets),
-                "dependency_count": len(targets),
-            })
+            deps_list.append(
+                {
+                    "file": file_path,
+                    "depends_on": sorted(targets),
+                    "dependency_count": len(targets),
+                }
+            )
     rdeps: dict[str, list[str]] = {}
     for file_path, targets in bsg_map.dependencies.items():
         for target in targets:
@@ -436,17 +440,19 @@ def load_communities_graph_from_artifact(db: Any, root: Path) -> Any:
                 rtype = RelationshipType[row.get("relation_type", "")]
             except KeyError:
                 continue
-            relationships.append(SimpleNamespace(
-                id=build_relationship_id(
-                    row.get("source_id", ""),
-                    row.get("target_id", ""),
-                    rtype.name,
-                ),
-                source_id=row.get("source_id", ""),
-                target_id=row.get("target_id", ""),
-                type=rtype,
-                confidence=row.get("confidence"),
-            ))
+            relationships.append(
+                SimpleNamespace(
+                    id=build_relationship_id(
+                        row.get("source_id", ""),
+                        row.get("target_id", ""),
+                        rtype.name,
+                    ),
+                    source_id=row.get("source_id", ""),
+                    target_id=row.get("target_id", ""),
+                    type=rtype,
+                    confidence=row.get("confidence"),
+                )
+            )
     return InMemoryGraph(entities=entities, relationships=relationships)
 
 
@@ -489,7 +495,10 @@ def refresh_communities(
     t_comm_0 = time.monotonic()
     try:
         graph = graph_source() if callable(graph_source) else graph_source
-        from batho.modules.graph.community import communities_to_rows, detect_communities
+        from batho.modules.graph.community import (
+            communities_to_rows,
+            detect_communities,
+        )
         from batho.modules.storage.arrow_bundle.schemas import COMMUNITIES_SCHEMA
 
         communities = detect_communities(graph, community_cfg)
@@ -497,7 +506,10 @@ def refresh_communities(
         if isolate_carry_errors:
             try:
                 carried = _carry_forward_community_labels(
-                    db, comm_rows, graph, community_cfg,
+                    db,
+                    comm_rows,
+                    graph,
+                    community_cfg,
                     guard_empty_previous=guard_empty_previous,
                 )
             except Exception as exc:
@@ -505,7 +517,10 @@ def refresh_communities(
                 carried = 0
         else:
             carried = _carry_forward_community_labels(
-                db, comm_rows, graph, community_cfg,
+                db,
+                comm_rows,
+                graph,
+                community_cfg,
                 guard_empty_previous=guard_empty_previous,
             )
         if carried:

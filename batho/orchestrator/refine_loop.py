@@ -80,6 +80,7 @@ def _acquire_mutation_lock(root: Path) -> tuple[Any | None, str]:
         return None, error
     return lock, ""
 
+
 # Target axes the metadata loop may optimize (val_bpb spec VB-2): plugins
 # write metadata/tags/category — they cannot resolve stubs, and community
 # structure moves only via Level-D adjudication.
@@ -93,7 +94,7 @@ _TERMINAL_STATUSES = frozenset(
 @dataclass
 class RefineLoopOptions:
     root: Path
-    mode: str | None = None          # None = config default (shadow)
+    mode: str | None = None  # None = config default (shadow)
     budget_minutes: float | None = None
     keep_scratch: bool = False
     json_output: bool = False
@@ -103,7 +104,7 @@ class RefineLoopOptions:
 class RefineTrialResult:
     success: bool
     message: str = ""
-    outcome: str = ""                # accepted | rejected | no_proposal | crashed | ...
+    outcome: str = ""  # accepted | rejected | no_proposal | crashed | ...
     attempt_id: str = ""
     val_bpb_before: float | None = None
     val_bpb_after: float | None = None
@@ -130,16 +131,23 @@ def _hash_text(path: Path) -> str:
 
 
 def scan_plugin_hashes(root: Path) -> dict[str, str]:
-    """name → sha256[:16] for every plugin file in the agent layer (the
-    candidate-detection key: any diff vs the latest recorded state —
-    attempt or apply_published — means a pending proposal)."""
+    """name → sha256[:16] for every ACTIVE plugin file in the agent layer
+    (the candidate-detection key: any diff vs the latest recorded state —
+    attempt or apply_published — means a pending proposal). Tombstones
+    (``discarded``/``retired``) never scan: they are inert audit trail, not
+    proposals — a retired file must not re-enter trials just because the
+    state flip changed its bytes."""
     from batho.modules.agent_layer import plugins_dir
+    from batho.orchestrator.plugin_service import plugin_file_state
+    from batho_plugin.rule_discovery import INACTIVE_PLUGIN_STATES
 
     d = plugins_dir(root)
     out: dict[str, str] = {}
     if d.is_dir():
         for pattern in ("*.yaml", "*.yml"):
             for p in sorted(d.glob(pattern)):
+                if plugin_file_state(p) in INACTIVE_PLUGIN_STATES:
+                    continue
                 out[p.name] = _hash_text(p)
     return out
 
@@ -213,9 +221,7 @@ def _baseline_entry_state(
         elif op == APPLY_PUBLISHED_OP:
             hashes = payload.get("plugin_hashes")
             if isinstance(hashes, dict):
-                baseline = {
-                    str(name): str(digest) for name, digest in hashes.items()
-                }
+                baseline = {str(name): str(digest) for name, digest in hashes.items()}
                 source = _baseline_source_meta(
                     "apply_published", entry, payload, baseline
                 )
@@ -388,7 +394,7 @@ def _scratch_evaluate(
                 pass  # non-empty (keep_scratch residue or a concurrent trial)
 
 
-def _set_plugin_state(path: Path, state: str, reason: str) -> None:
+def set_plugin_state(path: Path, state: str, reason: str) -> None:
     """Flip a plugin file's lifecycle ``state`` (RB-1) — text-level edit so
     the author's comments survive; the journal stays the authoritative
     decision record."""
@@ -470,9 +476,7 @@ def _record_attempt(
         },
         "inputs": {
             "ruleset_hashes": dict(sorted(plugin_hashes.items())),
-            "evaluator_version": (after or before or {}).get(
-                "evaluator_version", ""
-            ),
+            "evaluator_version": (after or before or {}).get("evaluator_version", ""),
             "journal_head": len(_read_attempts(root)),
         },
         "eval": after or before or {},
@@ -737,9 +741,7 @@ def run_refine_trial(options: RefineLoopOptions) -> RefineTrialResult:
         if axis in before_components and axis in after_components
     }
     declared_target = max(deltas, key=lambda k: deltas[k]) if deltas else ""
-    accepted, reason = evaluate_acceptance(
-        baseline, scratch_eval, declared_target, cfg
-    )
+    accepted, reason = evaluate_acceptance(baseline, scratch_eval, declared_target, cfg)
 
     lock, lock_err = _acquire_mutation_lock(root)
     if lock is None:
@@ -792,7 +794,7 @@ def run_refine_trial(options: RefineLoopOptions) -> RefineTrialResult:
             for name in sorted(candidates):
                 path = pdir / name
                 if _hash_text(path) != baseline_hashes.get(name):
-                    _set_plugin_state(
+                    set_plugin_state(
                         path, "discarded", f"rejected: {reason} (attempt {attempt_id})"
                     )
             # Record the POST-flip hashes: the state flip changes file content,
@@ -842,4 +844,3 @@ def run_refine_trial(options: RefineLoopOptions) -> RefineTrialResult:
             "elapsed_min": round(elapsed, 2),
         },
     )
-

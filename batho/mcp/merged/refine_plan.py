@@ -32,7 +32,7 @@ from batho.mcp._support import (
 from batho.mcp.errors import CLIENT_ERROR, EXTERNAL_ERROR, err
 from batho.mcp.merged.communities import build_candidate_graph_view
 from batho.mcp.metadata import parse_metadata
-from batho.mcp.status import read_table_or_none, table_rows, file_paths_by_id
+from batho.mcp.status import file_paths_by_id, read_table_or_none, table_rows
 from batho.modules.agent_layer.residuals import read_residuals
 from batho.orchestrator.plugin_service import plugin_file_state
 from batho.orchestrator.refine_loop import candidate_state, scan_plugin_hashes
@@ -90,7 +90,7 @@ _NOISE_PATH_NOTE = (
 )
 _UNRESOLVED_NOTE = (
     "diagnostic axis (stub) — trial-ineligible; publish via "
-    "refine_apply with evidence and record the residual"
+    "batho_refine_apply with evidence and record the residual"
 )
 
 _SCHEMA: dict[str, Any] = {
@@ -256,8 +256,6 @@ _SCHEMA: dict[str, Any] = {
 }
 
 
-
-
 def _load_json_dict(raw: Any) -> dict[str, Any] | None:
     if isinstance(raw, dict):
         return raw
@@ -268,8 +266,6 @@ def _load_json_dict(raw: Any) -> dict[str, Any] | None:
     except (TypeError, ValueError):
         return None
     return value if isinstance(value, dict) else None
-
-
 
 
 def _load_refinement_cfg(root: Path) -> dict[str, Any]:
@@ -501,7 +497,10 @@ def _record_is_stub(record: dict[str, Any]) -> bool:
     if str(record.get("entity_id") or "").startswith("unresolved:"):
         return True
     metadata = record.get("metadata")
-    return isinstance(metadata, dict) and metadata.get("stub_resolution_state") == "pending"
+    return (
+        isinstance(metadata, dict)
+        and metadata.get("stub_resolution_state") == "pending"
+    )
 
 
 def _record_category(record: dict[str, Any]) -> str:
@@ -558,11 +557,14 @@ def _gap_population(kind: str, records: list[dict[str, Any]]) -> list[str]:
         ]
     if kind == "domain_taxonomy_missing":
         return [
-            record["entity_id"]
-            for record in records
-            if not _record_has_domain(record)
+            record["entity_id"] for record in records if not _record_has_domain(record)
         ]
     return []
+
+
+def _scope_topdir_key(record: dict[str, Any]) -> str:
+    rel = str(record.get("file") or "").replace("\\", "/")
+    return rel.split("/")[0] if "/" in rel else rel or "<unknown>"
 
 
 def _apply_scope_to_gaps(
@@ -573,9 +575,7 @@ def _apply_scope_to_gaps(
     sample_limit: int,
 ) -> None:
     scoped_total = len(records)
-    populations = {
-        kind: _gap_population(kind, records) for kind in KNOWN_GAP_KINDS
-    }
+    populations = {kind: _gap_population(kind, records) for kind in KNOWN_GAP_KINDS}
     records_by_id = {record["entity_id"]: record for record in records}
     for gap in gaps:
         kind = str(gap.get("gap") or "")
@@ -619,15 +619,29 @@ def _apply_scope_to_gaps(
                 {
                     str(record.get("file")).replace("\\", "/").split("/")[0]
                     for record in records
-                    if record.get("file") and "/" in str(record.get("file")).replace("\\", "/")
+                    if record.get("file")
+                    and "/" in str(record.get("file")).replace("\\", "/")
                 }
             )
             gap["top_level_dirs"] = dirs
-        gap["samples"] = (
-            population_ids[:sample_limit]
-            if include_samples and sample_limit > 0
-            else []
-        )
+        if include_samples and sample_limit > 0:
+            # stratified-proportional, never first-k — the same honesty
+            # rule as the enrich profile's own samples: exotic-tail clumps
+            # must not overrepresent in the evidence agents author from.
+            from batho.modules.enrich.gap_report import (
+                stratified_sample_ids,
+                stub_class_key,
+            )
+
+            pop_records = [records_by_id[pid] for pid in population_ids]
+            key_fn = (
+                stub_class_key
+                if kind == "unresolved_stub_density"
+                else _scope_topdir_key
+            )
+            gap["samples"] = stratified_sample_ids(pop_records, key_fn, sample_limit)
+        else:
+            gap["samples"] = []
     gaps[:] = [
         gap
         for gap in gaps
@@ -649,8 +663,7 @@ def _samples_by_gap(
         return {}
     record_ids = {record["entity_id"] for record in records}
     populations = {
-        kind: sorted(set(_gap_population(kind, records)))
-        for kind in KNOWN_GAP_KINDS
+        kind: sorted(set(_gap_population(kind, records))) for kind in KNOWN_GAP_KINDS
     }
     result: dict[str, list[str]] = {}
     for gap in gaps:
@@ -663,11 +676,12 @@ def _samples_by_gap(
         ]
         if scope_active:
             if rows_available:
-                ids = population if kind in KNOWN_GAP_KINDS else []
-                if not ids and raw_samples:
-                    ids = [
-                        sample for sample in raw_samples if sample in record_ids
-                    ]
+                # prefer the gap entry's own samples — the scoped
+                # re-derivation already stratified them; raw population
+                # first-k is the biased fallback, never the preference.
+                ids = [sample for sample in raw_samples if sample in record_ids]
+                if not ids:
+                    ids = population if kind in KNOWN_GAP_KINDS else []
             else:
                 ids = []
         else:
@@ -693,9 +707,7 @@ def _samples_by_gap(
 
 
 def _attach_noise_path_definition(gaps: list[dict[str, Any]]) -> None:
-    if not any(
-        gap.get("gap") == "noise_path_entities_not_quarantined" for gap in gaps
-    ):
+    if not any(gap.get("gap") == "noise_path_entities_not_quarantined" for gap in gaps):
         return
     try:
         from batho.modules.enrich.gap_report import noise_sets
@@ -795,9 +807,9 @@ def _community_worklist(
             counts[directory] += 1
         return [
             directory
-            for directory, _ in sorted(
-                counts.items(), key=lambda kv: (-kv[1], kv[0])
-            )[:top]
+            for directory, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[
+                :top
+            ]
         ]
 
     rows: list[dict[str, Any]] = []
@@ -962,9 +974,7 @@ def _fitness_section(
         plugin_states = {}
     return {
         "score_available": enrich_score is not None,
-        "insufficient_history": bool(
-            (enrich_score or {}).get("insufficient_history")
-        ),
+        "insufficient_history": bool((enrich_score or {}).get("insufficient_history")),
         "runs_analyzed": (enrich_score or {}).get("runs_analyzed"),
         "rules": rules_sorted,
         "plugin_states": plugin_states,
@@ -1156,15 +1166,13 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
     ) -> ToolResult:
         """Read-only refinement plan state: control, candidates, gaps, samples, fitness, journal, residuals, communities.
 
-        Consolidates refine_report state, ME-4 candidate detection, ME-5
+        Consolidates refinement report state, ME-4 candidate detection, ME-5
         residual registry state, deterministic per-gap samples, rule fitness,
         and a capped community worklist in one read-only call. Sections:
         summary (default), gaps, fitness, journal, candidates, communities,
         or all; combine tokens with '+' or ',' or pass sections[].
         """
-        allowed_hint = (
-            f"Allowed sections: {list(ALLOWED_SECTION_TOKENS)}."
-        )
+        allowed_hint = f"Allowed sections: {list(ALLOWED_SECTION_TOKENS)}."
         if section is not None and not isinstance(section, str):
             return err(
                 "section must be a string.",
@@ -1196,11 +1204,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
                 hint=allowed_hint,
             )
         unknown = sorted(
-            {
-                token
-                for token in tokens
-                if token not in ALLOWED_SECTION_TOKENS
-            }
+            {token for token in tokens if token not in ALLOWED_SECTION_TOKENS}
         )
         if unknown:
             return err(
@@ -1257,7 +1261,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
             return err(
                 str(exc),
                 error_type=CLIENT_ERROR,
-                hint="Call list_repos to see available repos.",
+                hint="Call batho_repos(action='list') to see available repos.",
             )
         registry = getattr(ctx, "registry", None)
         entry = registry.get(repo_name) if registry else None
@@ -1290,9 +1294,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
             for run in reversed(runs):
                 run_uuid = run.get("run_uuid")
                 try:
-                    candidate = (
-                        reader.get_run_artifacts(run_uuid or "") or {}
-                    )
+                    candidate = reader.get_run_artifacts(run_uuid or "") or {}
                 except Exception:
                     candidate = {}
                 if not isinstance(candidate, dict):
@@ -1303,9 +1305,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
                     break
             profile = _load_json_dict(row.get("enrich_profile_json"))
             enrich_score = _load_json_dict(row.get("enrich_score_json"))
-            community_review = _load_json_dict(
-                row.get("community_review_json")
-            )
+            community_review = _load_json_dict(row.get("community_review_json"))
         if not runs:
             return err(
                 "No runs found in artifact.",
@@ -1316,9 +1316,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
         artifact_generation = safe_int(manifest_gen(reader), 0)
         refinement_cfg = _load_refinement_cfg(root)
         try:
-            min_delta = float(
-                refinement_cfg.get("min_delta") or DEFAULT_MIN_DELTA
-            )
+            min_delta = float(refinement_cfg.get("min_delta") or DEFAULT_MIN_DELTA)
         except (TypeError, ValueError):
             min_delta = DEFAULT_MIN_DELTA
 
@@ -1348,9 +1346,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
             except (TypeError, ValueError):
                 continue
         try:
-            recovery_pct = float(
-                refinement_cfg.get("recovery_budget_pct", 10.0)
-            )
+            recovery_pct = float(refinement_cfg.get("recovery_budget_pct", 10.0))
         except (TypeError, ValueError):
             recovery_pct = 10.0
         usable_min = budget_minutes * (1.0 - recovery_pct / 100.0)
@@ -1363,11 +1359,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
         stall_streak = 0
         for entry in reversed(attempts):
             payload = entry.get("payload")
-            decision = (
-                payload.get("decision")
-                if isinstance(payload, dict)
-                else None
-            )
+            decision = payload.get("decision") if isinstance(payload, dict) else None
             status = decision.get("status") if isinstance(decision, dict) else None
             if status in ("rejected", "crashed"):
                 stall_streak += 1
@@ -1397,9 +1389,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
                 continue
             eval_after = payload.get("eval")
             val_bpb = (
-                eval_after.get("val_bpb")
-                if isinstance(eval_after, dict)
-                else None
+                eval_after.get("val_bpb") if isinstance(eval_after, dict) else None
             )
             if not isinstance(val_bpb, (int, float)) or isinstance(val_bpb, bool):
                 continue
@@ -1503,9 +1493,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
             "warnings": list(residual_result.get("warnings") or []),
         }
 
-        rows_available, records = _entity_records(
-            reader, root, normalized_scope
-        )
+        rows_available, records = _entity_records(reader, root, normalized_scope)
         scope_active = normalized_scope is not None
         scope_applied = (
             "samples_and_populations"
@@ -1532,9 +1520,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
         else:
             totals = profile.get("totals") if isinstance(profile, dict) else None
             total_entities = (
-                safe_int(totals.get("entities"), 0)
-                if isinstance(totals, dict)
-                else 0
+                safe_int(totals.get("entities"), 0) if isinstance(totals, dict) else 0
             )
         _attach_noise_path_definition(gaps_list)
         _apply_feasibility(gaps_list, total_entities, min_delta)
@@ -1561,9 +1547,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
             scope=normalized_scope,
             community_limit=community_limit,
         )
-        journal_available = bool(
-            candidate_detection.get("journal_available", False)
-        )
+        journal_available = bool(candidate_detection.get("journal_available", False))
         control_block: dict[str, Any] = {
             "artifact_generation": artifact_generation,
             "journal_head": len(attempts),
@@ -1593,8 +1577,7 @@ def register(app: "FastMCP", ctx: "MergedToolContext") -> None:
             "components": (eval_record or {}).get("components") or {},
             "components_active": (eval_record or {}).get("components_active") or [],
             "integrity_violations": (
-                ((eval_record or {}).get("integrity") or {}).get("violations")
-                or []
+                ((eval_record or {}).get("integrity") or {}).get("violations") or []
             ),
             "gaps_firing": gaps_firing,
             "best": best,

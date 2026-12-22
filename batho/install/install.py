@@ -124,17 +124,25 @@ def write_pack(
         for skill in names:
             src = skills_src / skill
             if not src.is_dir():
-                records.append(InstallRecord(target.agent_id, target.skills_dir / skill, "missing"))
+                records.append(
+                    InstallRecord(target.agent_id, target.skills_dir / skill, "missing")
+                )
                 continue
             if target.agent_id in ("canonical", "custom"):
                 status = install_one(
-                    src, target.skills_dir / skill,
-                    copy=True, force=force, link_anchor=canonical,
+                    src,
+                    target.skills_dir / skill,
+                    copy=True,
+                    force=force,
+                    link_anchor=canonical,
                 )
             else:
                 status = install_one(
-                    canonical / skill, target.skills_dir / skill,
-                    copy=copy, force=force, link_anchor=canonical,
+                    canonical / skill,
+                    target.skills_dir / skill,
+                    copy=copy,
+                    force=force,
+                    link_anchor=canonical,
                 )
             dst = target.skills_dir / skill
             if status == "copied":
@@ -156,9 +164,7 @@ def remove_pack_dirs(
     for target in targets:
         for skill in names:
             dst = target.skills_dir / skill
-            records.append(
-                InstallRecord(target.agent_id, dst, remove_one(dst, anchor))
-            )
+            records.append(InstallRecord(target.agent_id, dst, remove_one(dst, anchor)))
     return records
 
 
@@ -186,7 +192,11 @@ def remove_orphan_skills(
         for child in sorted(sdir.iterdir()):
             if child.name in keep_names:
                 continue
-            ours = (child / MARKER).is_file() if child.is_dir() and not child.is_symlink() else False
+            ours = (
+                (child / MARKER).is_file()
+                if child.is_dir() and not child.is_symlink()
+                else False
+            )
             if child.is_symlink():
                 try:
                     ours = child.resolve().parent == canonical
@@ -195,8 +205,6 @@ def remove_orphan_skills(
             if not ours:
                 continue
             records.append(
-                InstallRecord(
-                    target.agent_id, child, remove_one(child, canonical)
-                )
+                InstallRecord(target.agent_id, child, remove_one(child, canonical))
             )
     return records

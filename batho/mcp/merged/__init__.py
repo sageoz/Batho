@@ -43,9 +43,7 @@ class MergedToolContext:
     _tool_names_getter: Callable[[], Iterable[str]] | None = field(
         default=None, repr=False, compare=False
     )
-    app_context: McpAppContext | None = field(
-        default=None, repr=False, compare=False
-    )
+    app_context: McpAppContext | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.app_context is None:
@@ -91,9 +89,9 @@ class MergedToolContext:
         return tool_name in self.allowed_names
 
 
-def _discover_merged_modules() -> list[
-    tuple[str, Any, tuple[str, ...], Callable[..., Any]]
-]:
+def _discover_merged_modules() -> (
+    list[tuple[str, Any, tuple[str, ...], Callable[..., Any]]]
+):
     """Import valid merged modules in sorted name order; skip broken ones."""
     discovered: list[tuple[str, Any, tuple[str, ...], Callable[..., Any]]] = []
     try:

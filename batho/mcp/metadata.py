@@ -8,8 +8,8 @@ False) preserve the pre-existing ``metadata: {}`` output byte-for-byte.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
+from dataclasses import dataclass
 from typing import Any
 
 DEFAULT_MAX_METADATA_VALUE_CHARS = 2000
@@ -17,10 +17,19 @@ TRUNCATION_SUFFIX = "…[truncated]"
 MAX_METADATA_FILTERS = 256
 
 # Existing strict ops (semantics unchanged) + new list-aware ops (PR-3).
-METADATA_FILTER_OPS = frozenset({
-    "eq", "neq", "exists", "missing", "in", "not_in",
-    "contains", "contains_any", "contains_all",
-})
+METADATA_FILTER_OPS = frozenset(
+    {
+        "eq",
+        "neq",
+        "exists",
+        "missing",
+        "in",
+        "not_in",
+        "contains",
+        "contains_any",
+        "contains_all",
+    }
+)
 _PRESENCE_OPS = frozenset({"exists", "missing"})
 _LIST_VALUE_OPS = frozenset({"in", "not_in", "contains_any", "contains_all"})
 
@@ -46,9 +55,7 @@ def validate_metadata_filters(
         )
     cap = MAX_METADATA_FILTERS if max_filters is None else max_filters
     if len(filters) > cap:
-        raise MetadataFilterError(
-            f"too many metadata_filters ({len(filters)} > {cap})"
-        )
+        raise MetadataFilterError(f"too many metadata_filters ({len(filters)} > {cap})")
     allowed = ", ".join(sorted(METADATA_FILTER_OPS))
     normalized: list[dict[str, Any]] = []
     for idx, mf in enumerate(filters):
@@ -79,8 +86,11 @@ def validate_metadata_filters(
             raise MetadataFilterError(
                 f"metadata_filters[{idx}] (op='contains') requires a scalar 'value'"
             )
-        normalized.append({"key": key, "op": op, "value": value} if op not in _PRESENCE_OPS
-                          else {"key": key, "op": op})
+        normalized.append(
+            {"key": key, "op": op, "value": value}
+            if op not in _PRESENCE_OPS
+            else {"key": key, "op": op}
+        )
     return normalized
 
 
@@ -92,7 +102,9 @@ def _contains_element(actual: Any, value: Any) -> bool:
     return False
 
 
-def metadata_matches(metadata: dict[str, Any], filters: list[dict[str, Any]] | None) -> bool:
+def metadata_matches(
+    metadata: dict[str, Any], filters: list[dict[str, Any]] | None
+) -> bool:
     """Return True iff metadata matches all filters (AND)."""
     if not filters:
         return True
@@ -225,7 +237,9 @@ def format_metadata_line(
     """Render deterministic ``metadata: k=v, …`` line (empty string if none)."""
     if not metadata:
         return ""
-    parts = [f"{key}={format_metadata_value(metadata[key])}" for key in sorted(metadata)]
+    parts = [
+        f"{key}={format_metadata_value(metadata[key])}" for key in sorted(metadata)
+    ]
     line = "metadata: " + ", ".join(parts)
     if truncated:
         line += f" (truncated: {', '.join(sorted(truncated))})"
@@ -255,15 +269,27 @@ def metadata_line_for_row(
 # ---------------------------------------------------------------------------
 
 ALLOWED_NODE_FIELDS: tuple[str, ...] = (
-    "id", "type", "name", "file", "start_line", "end_line", "signature",
-    "is_exported", "fqn", "parent_id", "start_byte", "end_byte",
-    "metadata", "metadata_truncated",
+    "id",
+    "type",
+    "name",
+    "file",
+    "start_line",
+    "end_line",
+    "signature",
+    "is_exported",
+    "fqn",
+    "parent_id",
+    "start_byte",
+    "end_byte",
+    "metadata",
+    "metadata_truncated",
 )
 
 
 @dataclass(frozen=True)
 class NodeProjection:
     """Parsed ``fields`` projection: top-level fields + dotted metadata keys."""
+
     fields: tuple[str, ...]
     metadata_keys: tuple[str, ...]
 
@@ -288,7 +314,7 @@ def parse_fields(fields: Any) -> NodeProjection | None:
             continue
         seen.add(item)
         if item.startswith("metadata."):
-            key = item[len("metadata."):]
+            key = item[len("metadata.") :]
             if not key or key.startswith(".") or key.endswith(".") or ".." in key:
                 raise ValueError(
                     f"Invalid metadata field path {item!r}; use 'metadata.<key>'"
@@ -313,13 +339,19 @@ def effective_metadata_options(
     """Resolve include_metadata/metadata_keys with dotted fields selectors."""
     if projection is None:
         return include_metadata, metadata_keys
-    include = include_metadata or bool(projection.metadata_keys) or "metadata" in projection.fields
+    include = (
+        include_metadata
+        or bool(projection.metadata_keys)
+        or "metadata" in projection.fields
+    )
     if projection.metadata_keys:
         return include, list(projection.metadata_keys)
     return include, metadata_keys
 
 
-def project_node(node: dict[str, Any], projection: NodeProjection | None) -> dict[str, Any]:
+def project_node(
+    node: dict[str, Any], projection: NodeProjection | None
+) -> dict[str, Any]:
     """Return node projected to requested fields (canonical key order)."""
     if projection is None:
         return node

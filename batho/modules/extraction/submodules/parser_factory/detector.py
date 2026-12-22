@@ -133,11 +133,7 @@ def detect_by_extension(filepath: Path, content: bytes) -> DetectionResult | Non
     ext = filepath.suffix.lower()
     if ext in _EXT_TO_LANG:
         language = _EXT_TO_LANG[ext]
-        if (
-            ext == ".h"
-            and content
-            and _OBJC_HEADER_MARKER_RE.search(content[:4096])
-        ):
+        if ext == ".h" and content and _OBJC_HEADER_MARKER_RE.search(content[:4096]):
             language = "objectivec"
         _logger.debug(
             "detection_by_extension",
@@ -544,10 +540,7 @@ class LanguageDetector:
 
         # Fallback: try extension only with lower threshold
         result = detect_by_extension(filepath, content)
-        if (
-            result is not None
-            and _is_detectable_language(result.language)
-        ):
+        if result is not None and _is_detectable_language(result.language):
             _logger.debug(
                 "detection_fallback_to_extension",
                 filepath=str(filepath),

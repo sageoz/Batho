@@ -9,13 +9,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from batho.utils.logging import get_logger
-
 from batho_plugin.semantic_edges import (
     _append_semantic_relations,
     _derive_semantic_relations,
 )
 from batho_plugin.semantic_tags import _apply_semantic_usn_tags
+
+from batho.utils.logging import get_logger
 
 if TYPE_CHECKING:
     from batho.modules.graph.builder.protocol import GraphBackend

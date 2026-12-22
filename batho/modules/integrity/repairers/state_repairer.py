@@ -33,7 +33,9 @@ class StateRepairer:
         """Mark stuck run as failed via BathoBundle.fail_run()."""
         run_uuid = issue.identifier.get("run_uuid")
         if not run_uuid:
-            return RepairResult(issue=issue, success=False, error="Missing run_uuid in identifier")
+            return RepairResult(
+                issue=issue, success=False, error="Missing run_uuid in identifier"
+            )
 
         try:
             self.db.fail_run(run_uuid, error_message="Aborted by batho fix")
@@ -45,12 +47,18 @@ class StateRepairer:
         """Reset is_indexed flag for a desynced file path."""
         file_path = issue.identifier.get("file_path")
         if not file_path:
-            return RepairResult(issue=issue, success=False, error="Missing file_path in identifier")
+            return RepairResult(
+                issue=issue, success=False, error="Missing file_path in identifier"
+            )
 
         try:
             tracking = self.db.get_file_tracking(file_path)
             if tracking is None:
-                return RepairResult(issue=issue, success=False, error=f"No tracking record for {file_path!r}")
+                return RepairResult(
+                    issue=issue,
+                    success=False,
+                    error=f"No tracking record for {file_path!r}",
+                )
             tracking["is_indexed"] = False
             tracking["last_run_uuid"] = None
             self.db.upsert_file_tracking([tracking])

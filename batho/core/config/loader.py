@@ -75,9 +75,7 @@ ENV_OVERRIDES: tuple[EnvOverride, ...] = (
     EnvOverride(
         "BATHO_WATCH_MAX_STALENESS_MS", (("watch", "max_staleness_ms"),), "int"
     ),
-    EnvOverride(
-        "BATHO_WATCH_FLUSH_THRESHOLD", (("watch", "flush_threshold"),), "int"
-    ),
+    EnvOverride("BATHO_WATCH_FLUSH_THRESHOLD", (("watch", "flush_threshold"),), "int"),
     EnvOverride(
         "BATHO_GRAPH_CYCLE_DETECTION_ENABLED",
         (("graph", "cycle_detection", "enabled"),),
@@ -151,9 +149,7 @@ ENV_OVERRIDES: tuple[EnvOverride, ...] = (
         "bool",
     ),
     EnvOverride("BATHO_RULES_ENABLED", (("rules", "enabled"),), "bool"),
-    EnvOverride(
-        "BATHO_RULES_BUILTIN_PLUGINS", (("rules", "builtin_plugins"),), "csv"
-    ),
+    EnvOverride("BATHO_RULES_BUILTIN_PLUGINS", (("rules", "builtin_plugins"),), "csv"),
     EnvOverride("BATHO_RULES_DISABLED_RULES", (("rules", "disabled_rules"),), "csv"),
     EnvOverride(
         "BATHO_RULES_CUSTOM_RULES_PATH",
@@ -266,11 +262,11 @@ ENV_OVERRIDES: tuple[EnvOverride, ...] = (
         "int",
     ),
     EnvOverride("BATHO_MCP_ENABLED", (("mcp", "enabled"),), "bool"),
-    EnvOverride(
-        "BATHO_MCP_TOOLS_DISABLED", (("mcp", "tools", "disabled"),), "csv"
-    ),
+    EnvOverride("BATHO_MCP_TOOLS_DISABLED", (("mcp", "tools", "disabled"),), "csv"),
     EnvOverride("BATHO_MCP_TOOLS_ENABLED", (("mcp", "tools", "enabled"),), "csv"),
-    EnvOverride("BATHO_MCP_SESSIONS_ENABLED", (("mcp", "sessions", "enabled"),), "bool"),
+    EnvOverride(
+        "BATHO_MCP_SESSIONS_ENABLED", (("mcp", "sessions", "enabled"),), "bool"
+    ),
     EnvOverride(
         "BATHO_MCP_SESSIONS_STORE",
         (("mcp", "sessions", "store_path"),),
@@ -281,7 +277,9 @@ ENV_OVERRIDES: tuple[EnvOverride, ...] = (
         (("mcp", "sessions", "auto_resume"),),
         "bool",
     ),
-    EnvOverride("BATHO_BSG_PARALLEL_ENABLED", (("bsg", "parallel", "enabled"),), "bool"),
+    EnvOverride(
+        "BATHO_BSG_PARALLEL_ENABLED", (("bsg", "parallel", "enabled"),), "bool"
+    ),
     EnvOverride("BATHO_BSG_MAX_WORKERS", (("bsg", "parallel", "max_workers"),), "int"),
     EnvOverride("BATHO_BSG_CACHE_ENABLED", (("bsg", "cache", "enabled"),), "bool"),
     EnvOverride("BATHO_BSG_CACHE_TTL_DAYS", (("bsg", "cache", "ttl_days"),), "int"),
@@ -548,6 +546,65 @@ def _merge_config(base: dict[str, Any], override: dict[str, Any]) -> dict[str, A
     return merged
 
 
+# Schema keys removed since v2.0.0, keyed by dotted path. Stale entries in
+# older batho.yaml files (any layer) are dropped before strict validation so
+# upgrading repositories load cleanly; each drop logs
+# `removed_config_key_ignored`. Keep in sync with the changelog's
+# breaking-change notes.
+REMOVED_CONFIG_KEYS: dict[tuple[str, ...], str] = {
+    ("llm",): (
+        "machine community labeling removed in v2.1.0; "
+        "agent-authored decisions replace it"
+    ),
+    ("community_detection", "llm"): (
+        "machine community labeling removed in v2.1.0; "
+        "agent-authored decisions replace it"
+    ),
+    ("community_detection", "max_community_fraction"): (
+        "replaced by community_detection.max_cluster_size in v2.1.0"
+    ),
+    ("flags", "audit_log_enabled"): "dead key removed in v2.1.0",
+    ("rules", "cache_ttl"): "dead key removed in v2.1.0",
+    ("plugins", "host"): "plugin host dispatch config removed in v2.1.0",
+    ("artifact_blobs", "file_artifacts"): (
+        "dead storage-view artifact blobs removed in v2.1.0"
+    ),
+    ("dependency", "cache"): "dead cache section removed in v2.1.0",
+    ("dependency", "max_deps_per_manifest"): "dead key removed in v2.1.0",
+    ("dependency", "introspection", "venv_auto_detect"): ("dead key removed in v2.1.0"),
+    ("extraction", "cache"): "dead cache section removed in v2.1.0",
+    ("bsg", "parallel", "chunk_size"): "dead key removed in v2.1.0",
+    ("bsg", "cache", "max_size_mb"): "dead key removed in v2.1.0",
+    ("bsg", "bidirectional", "enabled"): "dead key removed in v2.1.0",
+    ("bsg", "bidirectional", "verify_integrity"): "dead key removed in v2.1.0",
+    ("bsg", "bidirectional", "storage_view"): "dead key removed in v2.1.0",
+    ("refinement_loop", "adjudication_call_budget"): "dead key removed in v2.1.0",
+    ("refinement_loop", "ci_require"): "dead key removed in v2.1.0",
+}
+
+
+def _strip_removed_config_keys(config: dict[str, Any]) -> None:
+    """Drop known-removed keys from a merged config dict, in place.
+
+    Walks :data:`REMOVED_CONFIG_KEYS` dotted paths; a path whose parent
+    section is absent or not a mapping is skipped silently.
+    """
+    for path, reason in REMOVED_CONFIG_KEYS.items():
+        node: Any = config
+        for segment in path[:-1]:
+            if not isinstance(node, dict) or segment not in node:
+                node = None
+                break
+            node = node[segment]
+        if isinstance(node, dict) and path[-1] in node:
+            del node[path[-1]]
+            LOGGER.warning(
+                "removed_config_key_ignored",
+                key=".".join(path),
+                reason=reason,
+            )
+
+
 def _safe_get_nested(d: Any, keys: list[str], default: Any) -> Any:
     curr = d
     for k in keys:
@@ -597,17 +654,11 @@ def _apply_refinement_safety(
                     reason="widening requires global config or BATHO_REFINEMENT_MODE",
                 )
             effective_mode = (
-                "apply"
-                if global_authorized and repo_mode != "shadow"
-                else "shadow"
+                "apply" if global_authorized and repo_mode != "shadow" else "shadow"
             )
-            _safe_set_nested(
-                base_cfg, ["refinement_loop", "mode"], effective_mode
-            )
+            _safe_set_nested(base_cfg, ["refinement_loop", "mode"], effective_mode)
 
-    env_unattended_present, env_unattended = _env_override_value(
-        unattended_override
-    )
+    env_unattended_present, env_unattended = _env_override_value(unattended_override)
     if env_unattended_present:
         _safe_set_nested(
             base_cfg,
@@ -631,9 +682,7 @@ def _apply_refinement_safety(
                         "BATHO_REFINEMENT_UNATTENDED"
                     ),
                 )
-            effective_unattended = bool(
-                global_authorized and raw_repo is not False
-            )
+            effective_unattended = bool(global_authorized and raw_repo is not False)
             _safe_set_nested(
                 base_cfg,
                 ["refinement_loop", "unattended_enabled"],
@@ -729,6 +778,8 @@ def get_config_with_root(
 
     _apply_env_overrides(base_cfg, ENV_OVERRIDES)
     _apply_refinement_safety(base_cfg, global_refinement, repo_refinement)
+
+    _strip_removed_config_keys(base_cfg)
 
     try:
         cfg = Config.model_validate(base_cfg)

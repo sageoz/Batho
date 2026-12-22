@@ -9,63 +9,69 @@ from __future__ import annotations
 
 import heapq
 import warnings
+from copy import deepcopy
+from functools import lru_cache
 from collections import defaultdict
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping
 
 import yaml
+from batho_plugin.rule_seam import facade_callable
 
 from batho.utils.logging import get_logger
 from batho.utils.path_sanitizer import sanitize_path
-from batho_plugin.rule_seam import facade_callable
 
 _LOGGER = get_logger(__name__, component="bsg_rules")
 
 
-_PLUGIN_ALIASES: Mapping[str, str] = MappingProxyType({
-    "bsg_core": "graph_foundation",
-    "bsg_graph_foundation": "graph_foundation",
-    "bsg_file_categorization": "classification",
-    "bsg_token_optimization": "token_optimization",
-    "bsg_detection_foundation": "manifests",
-    "bsg_detection_cicd": "cicd",
-    "bsg_detection_cloud_providers": "cloud_providers",
-    "bsg_detection_test_frameworks": "test_frameworks",
-    "bsg_detection_cpp": "cpp",
-    "bsg_detection_csharp": "csharp",
-    "bsg_detection_dart": "dart",
-    "bsg_detection_elixir": "elixir",
-    "bsg_detection_kotlin": "kotlin",
-    "bsg_detection_php": "php",
-    "bsg_detection_ruby": "ruby",
-    "bsg_detection_scala": "scala",
-    "bsg_detection_swift": "swift",
-    "bsg_framework_angular": "angular",
-    "bsg_framework_django": "django",
-    "bsg_framework_flask": "flask",
-    "bsg_framework_nodejs": "nodejs",
-    "bsg_framework_other": "other",
-    "bsg_framework_python": "python",
-    "bsg_framework_react": "react",
-    "bsg_framework_vue": "vue",
-    "bsg_bidirectional_foundation": "bidirectional_foundation",
-    "bsg_api_contract_guardian": "api_contract_guardian",
-    "bsg_auth_boundary_shield": "auth_boundary_shield",
-    "bsg_dependency_blast_radius": "dependency_blast_radius",
-    "bsg_hardcoded_secret_catcher": "hardcoded_secret_catcher",
-    "bsg_iac_drift_sentinel": "iac_drift_sentinel",
-    "bsg_nplus1_query_catcher": "nplus1_query_catcher",
-    "bsg_reconstruction_interceptors": "reconstruction",
-    "bsg_resource_leak_preventer": "resource_leak_preventer",
-    "bsg_schema_migration_enforcer": "schema_migration_enforcer",
-    "bsg_silent_failure_catcher": "silent_failure_catcher",
-})
+_PLUGIN_ALIASES: Mapping[str, str] = MappingProxyType(
+    {
+        "bsg_core": "graph_foundation",
+        "bsg_graph_foundation": "graph_foundation",
+        "bsg_file_categorization": "classification",
+        "bsg_token_optimization": "token_optimization",
+        "bsg_detection_foundation": "manifests",
+        "bsg_detection_cicd": "cicd",
+        "bsg_detection_cloud_providers": "cloud_providers",
+        "bsg_detection_test_frameworks": "test_frameworks",
+        "bsg_detection_cpp": "cpp",
+        "bsg_detection_csharp": "csharp",
+        "bsg_detection_dart": "dart",
+        "bsg_detection_elixir": "elixir",
+        "bsg_detection_kotlin": "kotlin",
+        "bsg_detection_php": "php",
+        "bsg_detection_ruby": "ruby",
+        "bsg_detection_scala": "scala",
+        "bsg_detection_swift": "swift",
+        "bsg_framework_angular": "angular",
+        "bsg_framework_django": "django",
+        "bsg_framework_flask": "flask",
+        "bsg_framework_nodejs": "nodejs",
+        "bsg_framework_other": "other",
+        "bsg_framework_python": "python",
+        "bsg_framework_react": "react",
+        "bsg_framework_vue": "vue",
+        "bsg_bidirectional_foundation": "bidirectional_foundation",
+        "bsg_api_contract_guardian": "api_contract_guardian",
+        "bsg_auth_boundary_shield": "auth_boundary_shield",
+        "bsg_dependency_blast_radius": "dependency_blast_radius",
+        "bsg_hardcoded_secret_catcher": "hardcoded_secret_catcher",
+        "bsg_iac_drift_sentinel": "iac_drift_sentinel",
+        "bsg_nplus1_query_catcher": "nplus1_query_catcher",
+        "bsg_reconstruction_interceptors": "reconstruction",
+        "bsg_resource_leak_preventer": "resource_leak_preventer",
+        "bsg_schema_migration_enforcer": "schema_migration_enforcer",
+        "bsg_silent_failure_catcher": "silent_failure_catcher",
+    }
+)
 
 
-_EDGE_ALIASES: Mapping[str, str] = MappingProxyType({
-    "INHERITS_FROM": "INHERITS",
-})
+_EDGE_ALIASES: Mapping[str, str] = MappingProxyType(
+    {
+        "INHERITS_FROM": "INHERITS",
+    }
+)
 
 
 _DEPRECATED_ALIAS_WARNED: set[str] = set()
@@ -106,6 +112,17 @@ def _normalize_edge_name(edge: str) -> str:
 _GENERATED_MARKER_KEY = "bsg.generated"
 
 
+@lru_cache(maxsize=1024)
+def _packaged_plugin_is_generated_for(path_str: str, mtime_ns: int, size: int) -> bool:
+    """Stat-keyed cache for :func:`_packaged_plugin_is_generated`.
+
+    Plugin discovery runs once per rule load and the packaged YAMLs are
+    re-parsed every time; the guardrail verdict is a pure function of the
+    file bytes, so it is keyed on (path, mtime, size) and reused.
+    """
+    return _packaged_plugin_is_generated_uncached(Path(path_str))
+
+
 def _packaged_plugin_is_generated(path: Path) -> bool:
     """True when a packaged rule plugin carries ``bsg.generated: true``.
 
@@ -121,6 +138,14 @@ def _packaged_plugin_is_generated(path: Path) -> bool:
     treated as generated (rejected with a loud warning) rather than silently
     cataloged.
     """
+    try:
+        st = path.stat()
+    except OSError:
+        return _packaged_plugin_is_generated_uncached(path)
+    return _packaged_plugin_is_generated_for(str(path), st.st_mtime_ns, st.st_size)
+
+
+def _packaged_plugin_is_generated_uncached(path: Path) -> bool:
     try:
         doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     except Exception as exc:
@@ -146,7 +171,9 @@ def _packaged_plugin_is_generated(path: Path) -> bool:
     )
 
 
-def _discover_packaged_plugins(external_cfg: dict[str, Any] | None = None) -> dict[str, Path]:
+def _discover_packaged_plugins(
+    external_cfg: dict[str, Any] | None = None,
+) -> dict[str, Path]:
     plugin_paths: dict[str, Path] = {}
 
     from batho_plugin.packs import _is_rule_plugin_file
@@ -204,7 +231,9 @@ def _discover_packaged_plugins(external_cfg: dict[str, Any] | None = None) -> di
             # The external pack is opt-in — a broken/missing module while
             # enabled must surface, not silently yield zero external rules.
             _LOGGER.warning(
-                "external_pack_import_failed", module="batho_plugin.external", error=str(exc)
+                "external_pack_import_failed",
+                module="batho_plugin.external",
+                error=str(exc),
             )
     return plugin_paths
 
@@ -247,10 +276,37 @@ def effective_rules_config(cfg: dict[str, Any]) -> dict[str, Any]:
     return rules_cfg if isinstance(rules_cfg, dict) else {}
 
 
+@lru_cache(maxsize=512)
+def _read_yaml_with_text_cached(path_str: str, mtime_ns: int, size: int) -> tuple[Any, str]:
+    """Stat-keyed cache for :func:`_read_yaml_with_text`.
+
+    The parsed document is shared between loads of the same plugin file (a
+    gate run loads the builtin set once per stage); callers may normalize
+    the document in place, so each call gets its own deep copy.
+    """
+    text = Path(path_str).read_text(encoding="utf-8")
+    return yaml.safe_load(text), text
+
+
 def _read_yaml_with_text(path: Path) -> tuple[Any, str]:
-    text = path.read_text(encoding="utf-8")
-    data = yaml.safe_load(text)
-    return data, text
+    try:
+        st = path.stat()
+    except OSError:
+        text = path.read_text(encoding="utf-8")
+        return yaml.safe_load(text), text
+    data, text = _read_yaml_with_text_cached(str(path), st.st_mtime_ns, st.st_size)
+    return deepcopy(data), text
+
+
+INACTIVE_PLUGIN_STATES = frozenset({"discarded", "retired"})
+"""Terminal lifecycle states excluded from the effective ruleset.
+
+``discarded`` — RB-1: a rejected trial candidate, flipped by the loop.
+``retired`` — superseded by migration: the file's live rules were copied
+verbatim (same rule_ids) into a replacement file, so unloading this one
+produces zero stamp churn. Tombstones stay on disk as the audit trail;
+they never load, never shadow, never validate as candidates.
+"""
 
 
 def _plugin_file_state(path: Path) -> str:
@@ -261,9 +317,7 @@ def _plugin_file_state(path: Path) -> str:
     try:
         doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     except Exception as exc:
-        _LOGGER.debug(
-            "plugin_file_state_unreadable", path=str(path), error=str(exc)
-        )
+        _LOGGER.debug("plugin_file_state_unreadable", path=str(path), error=str(exc))
         return "active"
     if isinstance(doc, dict) and doc.get("state"):
         return str(doc["state"])
@@ -486,6 +540,8 @@ def _rule_ids_by_plugin_file(paths: list[Path]) -> dict[str, Path]:
             )
             continue
         if not isinstance(doc, dict):
+            continue
+        if str(doc.get("state") or "active") in INACTIVE_PLUGIN_STATES:
             continue
         for raw_rule in doc.get("rules") or []:
             if not isinstance(raw_rule, dict):

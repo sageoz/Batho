@@ -22,13 +22,13 @@ import json
 import re
 from typing import Any
 
+from batho.core.schemas import Entity, EntityType
 from batho.modules.extraction.extractor import MarkupConfigExtractor
 from batho.modules.extraction.submodules.languages._structured import (
     StructuredDataExtractorMixin,
 )
-from batho.core.schemas import Entity, EntityType
 
-_JSONC_STRING_ESCAPES = re.compile(r'\\.')
+_JSONC_STRING_ESCAPES = re.compile(r"\\.")
 
 
 def _strip_jsonc(content: str) -> str:

@@ -29,10 +29,10 @@ class CheckStatus(Enum):
 class Issue:
     """Single integrity issue detected."""
 
-    type: str                           # e.g., "corrupt_zstd_blob", "stuck_run"
-    severity: Severity                  # CRITICAL, ERROR, WARNING, INFO
-    table: str = ""                     # Database table name
-    identifier: dict[str, Any] = field(default_factory=dict) # Primary key values
+    type: str  # e.g., "corrupt_zstd_blob", "stuck_run"
+    severity: Severity  # CRITICAL, ERROR, WARNING, INFO
+    table: str = ""  # Database table name
+    identifier: dict[str, Any] = field(default_factory=dict)  # Primary key values
     description: str = ""
     repair_strategy: str | None = None
     auto_fixable: bool = False
@@ -52,7 +52,7 @@ class RepairResult:
 class CheckReport:
     """Report from a single checker."""
 
-    phase: str                          # "db", "state", "blobs", "graph"
+    phase: str  # "db", "state", "blobs", "graph"
     status: CheckStatus
     issues: list[Issue] = field(default_factory=list)
     repairs: list[RepairResult] = field(default_factory=list)
@@ -71,9 +71,7 @@ def unresolved_issue_counts(
     critical = 0
     error = 0
     for report in check_results:
-        succeeded = [
-            rep.issue for rep in report.repairs if rep.success
-        ]
+        succeeded = [rep.issue for rep in report.repairs if rep.success]
         for issue in report.issues:
             if issue.severity not in (Severity.CRITICAL, Severity.ERROR):
                 continue
