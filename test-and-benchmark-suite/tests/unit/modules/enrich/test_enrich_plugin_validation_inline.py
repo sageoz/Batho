@@ -385,6 +385,7 @@ _SKIP_SNAPSHOT_DIRS = frozenset(
         ".batho",
         "__pycache__",
         ".pytest_cache",
+        "reports",
         ".mypy_cache",
         ".ruff_cache",
         "test-repos",
@@ -406,7 +407,7 @@ def _snapshot_tree(
         for dirname in dirnames:
             path = current / dirname
             stat = path.lstat()
-            snapshot[path.relative_to(root).as_posix()] = ("dir", 0, stat.st_mtime_ns)
+            snapshot[path.relative_to(root).as_posix()] = ("dir", 0, 0)
         for filename in sorted(filenames):
             path = current / filename
             try:
