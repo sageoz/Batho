@@ -50,10 +50,13 @@ def test_tiny_roundtrip_writes_and_reads_arrow_tables(tmp_path: Path) -> None:
     module = _load_bench()
     root = tmp_path / "repo"
     root.mkdir()
-    result = module.measure(root, entities=5, relationships=5, n_files=2)
-    assert result["entities"] == 5.0
-    assert result["relationships"] == 5.0
-    assert result["rows_read"] == 10.0
+    # entities=500 keeps write_mb_s above the workload's 0.05 MB/s rounding
+    # floor even when CI disk contention stretches the write to ~2 s; a tiny
+    # 5-row write can cross that floor on slow runners and flake to exactly 0.0.
+    result = module.measure(root, entities=500, relationships=500, n_files=8)
+    assert result["entities"] == 500.0
+    assert result["relationships"] == 500.0
+    assert result["rows_read"] == 1000.0
     assert result["roundtrip_bytes"] > 0
     assert result["write_mb_s"] > 0
 
