@@ -40,16 +40,27 @@ rules:
         bsg.noise: true
 
   - rule_id: quarantine-unresolvable-externals
-    name: Quarantine unresolvable external symbols
-    description: External symbols that can never resolve (stdlib/3rd-party ghosts) get quarantined.
+    name: Quarantine unresolvable external namespaces
+    description: Pending stub targets in foreign namespaces that can never resolve.
     severity: info
     priority: 90
     enabled: true
     matchers:
       entity_types:
         - external_symbol
+      metadata_conditions:
+        # scopes the rule to unresolved stubs — bare external_symbol also
+        # covers legitimate dependency-graph symbols, never quarantine those
+        - key: stub_resolution_state
+          operator: eq
+          value: pending
       name_patterns:
-        - 'unresolved:*'
+        # explicit foreign namespaces, one per top-target family — names are
+        # the bare target (no unresolved: prefix — that lives in ids only).
+        # Enumerate, don't broad-match: a wide dotted-regex would catch
+        # your own first-party namespaces too
+        - 'org.slf4j.*'
+        - 'com.google.*'
     actions:
       metadata:
         bsg.generated: true
@@ -91,6 +102,7 @@ rules:
 
   - rule_id: category-test-prefix
     name: Test Files by Prefix
+    description: Detect test files by the test_ filename prefix.
     severity: info
     priority: 390
     enabled: true
@@ -140,7 +152,7 @@ rules:
         - PerformanceSensitive
 ```
 
-## Domain taxonomy (T15 feeder)
+## Domain taxonomy
 
 When the profile shows uncategorized entities hurting community quality, emit
 `bsg.domain` assignments — feeds the L0 domain tier:

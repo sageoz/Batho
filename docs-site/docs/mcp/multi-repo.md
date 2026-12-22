@@ -29,15 +29,15 @@ The registry is a JSON file at `~/.batho/mcp-repos.json` that maps repo names to
 
 ```
 User: Add my frontend repo at /projects/frontend
-Agent: [calls add_repo(name="frontend", path="/projects/frontend")]
+Agent: [calls batho_repos(action="add", name="frontend", path="/projects/frontend")]
        Registered "frontend" — 892 entities, 180 files. Artifact: ready.
 
 User: Add my backend repo at /projects/backend
-Agent: [calls add_repo(name="backend", path="/projects/backend")]
+Agent: [calls batho_repos(action="add", name="backend", path="/projects/backend")]
        Registered "backend" — 650 entities, 95 files. Artifact: ready.
 
 User: What repos are available?
-Agent: [calls list_repos()]
+Agent: [calls batho_repos(action="list")]
        - frontend: /projects/frontend (892 entities, ready)
        - backend: /projects/backend (650 entities, ready)
 ```
@@ -48,11 +48,11 @@ Pass the `repo` parameter to any tool:
 
 ```
 User: Show me the overview of backend
-Agent: [calls graph_overview(repo="backend")]
+Agent: [calls batho_overview(repo="backend")]
        650 entities, 1200 relationships, 95 files...
 
 User: Search for validate in frontend
-Agent: [calls search_entities(query="validate", repo="frontend")]
+Agent: [calls batho_query(query="validate", repo="frontend")]
        3 matches found in frontend...
 ```
 
@@ -62,7 +62,7 @@ If `repo` is omitted, the first registered repo is used as default.
 
 ```
 User: Remove the frontend repo
-Agent: [calls remove_repo(name="frontend")]
+Agent: [calls batho_repos(action="remove", name="frontend")]
        Removed "frontend" from registry.
 ```
 
@@ -102,7 +102,7 @@ Agent: [calls remove_repo(name="frontend")]
 }
 ```
 
-The registry persists across server restarts. Adding a new repo is as simple as `batho build` + `add_repo` from agent chat. See [Registry v3 Schema](/docs/mcp#registry-v3-schema) for field details and auto-migration behavior.
+The registry persists across server restarts. Adding a new repo is as simple as `batho build` + `batho_repos(action="add")` from agent chat. See [Registry v3 Schema](/docs/mcp#registry-v3-schema) for field details and auto-migration behavior.
 
 ### File Watcher (Auto-Patch)
 
@@ -110,7 +110,7 @@ Enable per-repo filesystem monitoring to keep artifacts fresh automatically:
 
 ```
 User: Add my frontend repo with auto-update
-Agent: [calls add_repo(name="frontend", path="/projects/frontend", watch=true, debounce_ms=2000)]
+Agent: [calls batho_repos(action="add", name="frontend", path="/projects/frontend", watch=true, debounce_ms=2000)]
        Registered "frontend" with file watcher (debounce: 2000ms).
 ```
 
@@ -147,20 +147,20 @@ batho build --root /projects/my-monorepo --verbose
 
 # Register as a single repo
 batho mcp
-# Then in agent: add_repo(name="monorepo", path="/projects/my-monorepo")
+# Then in agent: batho_repos(action="add", name="monorepo", path="/projects/my-monorepo")
 ```
 
 The agent can query specific packages using `file_path` filters:
 
 ```
 User: Show me everything in packages/auth/
-Agent: [calls graph_query(file_path="packages/auth/", repo="monorepo")]
+Agent: [calls batho_query(file_path="packages/auth/", repo="monorepo")]
 ```
 
 ### When to Use
 
 - All code shares a single `.batho/` artifact directory
-- You want cross-package relationship traversal (e.g., `trace_path` from frontend to backend)
+- You want cross-package relationship traversal (e.g., `batho_path` from frontend to backend)
 - Community detection should see the full dependency graph
 
 ## Multi-Agent Workflows
@@ -203,7 +203,7 @@ Each tool call returns up to 25K tokens by default. When querying multiple repos
 | **Reduce per-call budget** | Set `max_tokens=10000` for overview calls |
 | **Use `response_format: "summary"`** | Summary format is the most compact |
 | **Query one repo at a time** | Ask "show me the backend overview" instead of "show me all overviews" |
-| **Use `graph_query` with filters** | Filter by file_path or entity_types to reduce result size |
+| **Use `batho_query` with filters** | Filter by file_path or entity_types to reduce result size |
 
 ## Configuration Matrix
 

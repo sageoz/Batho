@@ -1,14 +1,14 @@
 ---
 sidebar_position: 1
 title: "Whitepaper Overview"
-description: "Batho v2.0.1 Technical Whitepaper — Bidirectional AST Traversal & Hypergraph Orchestrator"
+description: "Batho v2.1.0 Technical Whitepaper — Bidirectional AST Traversal & Hypergraph Orchestrator"
 ---
 
-# Batho v2.0.1 Technical Whitepaper
+# Batho v2.1.0 Technical Whitepaper
 
 ## Bidirectional AST Traversal & Hypergraph Orchestrator
 
-**Document Version:** 2.0.1  
+**Document Version:** 2.1.0  
 **Date:** December 2026  
 **Classification:** Public — Enterprise Technical Reference  
 **Author:** Batho Core Team  
@@ -18,7 +18,7 @@ description: "Batho v2.0.1 Technical Whitepaper — Bidirectional AST Traversal 
 
 ## Executive Summary
 
-Batho (Bidirectional AST Traversal & Hypergraph Orchestrator) is a deterministic, production-grade code intelligence engine that transforms raw codebases into queryable, time-aware structured hypergraphs. Version 2.0.1 delivers a unified configuration schema (`batho.yaml`), a high-performance Arrow IPC Bundle storage format, lossless bidirectional traversal support, a streamlined CLI interface, and an Arrow-backed columnar graph backend with auto-selection for memory-efficient large-codebase indexing. Building on 2.0.0's graph-accuracy overhaul, 2.0.1 adds the persistent agent layer (`.batho/agent/` with append-only refinement journal and automatic replay across rebuilds), ownership-atom community detection (classes cluster as indivisible units), the `.batho/report/overview.md` + `.batho/review/review.md` report pair, and the agent layer's `plugins/` home — derived from `paths.artifact_dir` — as the default for repository-specific rule plugins. Batho is designed for polyglot enterprises managing millions of lines of code across hundreds of repositories.
+Batho (Bidirectional AST Traversal & Hypergraph Orchestrator) is a deterministic, production-grade code intelligence engine that transforms raw codebases into queryable, time-aware structured hypergraphs. Version 2.1.0 delivers a unified configuration schema (`batho.yaml`), a high-performance Arrow IPC Bundle storage format, lossless bidirectional traversal support, a streamlined CLI interface, and an Arrow-backed columnar graph backend with auto-selection for memory-efficient large-codebase indexing. Building on 2.0.0's graph-accuracy overhaul, 2.1.0 adds the persistent agent layer (`.batho/agent/` with append-only refinement journal and automatic replay across rebuilds), ownership-atom community detection (classes cluster as indivisible units), the `.batho/report/overview.md` + `.batho/review/review.md` report pair, 13 merged read-only MCP tools with durable sessions (SQLite-backed, restart-surviving, auto-resumed), a supervised refinement-trial CLI (`batho refine`), config vNext with a clean-upgrade shim for removed keys, and a CI benchmark-gate harness. Batho is designed for polyglot enterprises managing millions of lines of code across hundreds of repositories.
 
 **Key Value Propositions**
 
@@ -27,7 +27,8 @@ Batho (Bidirectional AST Traversal & Hypergraph Orchestrator) is a deterministic
 | Supported Languages | 34 (27 tree-sitter grammars + 7 native parsers) |
 | Context Compression | Up to 10x for LLM injection |
 | Incremental Patch Speed | 10–100x faster than full re-index |
-| Test Coverage | 2439 automated tests |
+| Test Coverage | 4,133 automated tests |
+| Cold Build Budget | ≤60 s gate (≈50 s on the reference repo) |
 | Cache Hit Rate | >95% on typical PR-sized changes |
 | Snapshot Retention | 90 days default, configurable |
 | Max Indexed Files | 200,000 per repository |
@@ -135,7 +136,7 @@ flowchart TB
 
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
-| 2.0.1 | 2026-12-14 | Batho Core Team | Persistent agent layer (`.batho/agent/` decisions home, append-only journal, automatic refinement replay across rebuilds), ownership-atom community detection with seeded Leiden/Louvain, `.batho/report/overview.md` + `.batho/review/review.md` report pair replacing `score.md`, automatic community review bundle, machine-independent community cards, worker-side rule-fitness telemetry, agent-layer `plugins/` home as the default for repository-specific rule plugins, and removal of the machine community labeler (agent-authored decisions replace it) |
+| 2.1.0 | 2026-12-21 | Batho Core Team | 267-finding architecture remediation (261 fixed: HCL extraction crash fixes, dead-code removal, monolith decomposition, canonical ordering, plugin contract hardening, versioned artifact tables, read-only enforcement, config vNext), 13 merged read-only MCP tools with profile gating, durable SQLite-backed MCP sessions with auto-resume, `batho refine` supervised trial CLI, benchmark gate harness in CI (cold ≤60 s, patch ≤4 s, stdlib resolution), clean-upgrade shim dropping removed config keys with warnings; folds the previously prepared 2.0.1 work: persistent agent layer (`.batho/agent/` decisions home, append-only journal, automatic refinement replay across rebuilds), ownership-atom community detection with seeded Leiden/Louvain, `.batho/report/overview.md` + `.batho/review/review.md` report pair replacing `score.md`, automatic community review bundle, machine-independent community cards, worker-side rule-fitness telemetry, agent-layer `plugins/` home as the default for repository-specific rule plugins, and removal of the machine community labeler (agent-authored decisions replace it) |
 | 2.0.0 | 2026-10-08 | Batho Core Team | Receiver-type method resolution, unresolved-ref quarantine, labeled communities with hierarchy, kind-aware search ranking, package-root aliasing, trace_path whitelisting, rationale edges, `batho install`/`plugins`/`communities`/`doctor` CLI, watcher v2 git-sentinel, and the batho-plugin-sdk workspace migration |
 | 1.4.2 | 2026-09-08 | Batho Core Team | MCP relationship filtering, entity categories, file_connectivity tool, and round-4 stub-ID hardening |
 | 1.4.1 | 2026-08-26 | Batho Core Team | Review hardening, thread safety, path sanitization, atomic writes, and documentation updates |

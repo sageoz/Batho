@@ -1,7 +1,7 @@
 ---
 sidebar_position: 5
 title: "Tools Reference"
-description: "Complete documentation for all 20 Batho MCP tools (16 enabled by default)"
+description: "Documentation for the 22-tool harness-only Batho MCP surface"
 ---
 
 # MCP Tools Reference
@@ -10,17 +10,46 @@ All Batho MCP tools return dual output:
 - **`content`** — Compact markdown for the AI model (token-optimized)
 - **`structuredContent`** — Full JSON for programmatic consumers
 
-All graph tools accept `repo` as an optional parameter. If omitted, the first registered repo is used. Use `list_repos` to see available repos.
+All graph tools accept `repo` as an optional parameter. If omitted, the repo is resolved via the artifact-aware ladder (explicit > session > sticky default > sole artifact repo > most recently built). Use `batho_repos(action="list")` to see available repos.
 
-## Tool Surface (20 tools)
+## Tool Surface
 
-| Tier | Tools | Default |
-|------|-------|---------|
-| Registry | `list_repos`, `add_repo`, `remove_repo` | enabled |
-| Retrieval | `graph_overview`, `graph_query`, `get_entity`, `trace_path`, `get_file_graph`, `file_connectivity`, `search_entities`, `get_delta` | enabled |
-| Diagnostics | `batho_status`, `batho_list_runs`, `batho_history` | enabled |
-| Admin (Tier-3) | `batho_patch`, `batho_fix` | enabled |
-| Admin (Tier-3) | `batho_build`, `batho_export`, `batho_load`, `batho_gc` | **disabled** (CLI-first) |
+The MCP server exposes a single **harness** profile: 22 `batho_*` tools covering merged reads, path/repos/maintenance, refine trial/apply, and sessions. The legacy `default` profile and legacy tool names (`graph_overview`, `get_entity`, `trace_path`, …) have been removed.
+
+| Group | Tools |
+|-------|-------|
+| Orientation & search | `batho_overview`, `batho_query`, `batho_entity`, `batho_file`, `batho_impact`, `batho_context`, `batho_path` |
+| Metadata, history & diagnostics | `batho_metadata`, `batho_changes`, `batho_communities`, `batho_table`, `batho_status` |
+| Refinement loop | `batho_refine_plan`, `batho_refine_validate`, `batho_refine_trial`, `batho_refine_apply` |
+| Verification & discovery | `batho_verify`, `batho_capabilities` |
+| Registry & maintenance | `batho_repos`, `batho_maintenance` |
+| Sessions | `batho_session`, `batho_session_status` |
+
+## Tool Gating
+
+**All 22 tools register by default** — nothing is hidden. Two config keys adjust the surface in `batho.yaml`:
+
+```yaml
+mcp:
+  tools:
+    # Blocklist — these tools disappear from tools/list.
+    # Example: a read-only surface for shared or unattended hosts:
+    disabled: []  # [batho_maintenance, batho_refine_apply, batho_refine_trial, batho_repos, batho_session]
+    # Allowlist — if set, ONLY these tools register (disabled is ignored):
+    enabled: null  # [batho_overview, batho_query, batho_entity, batho_file, batho_path]
+```
+
+The CLI flag `--enable-tool <name>` (repeatable) re-enables a blocklisted tool for one server process. With `mcp.sessions.enabled=false` the two session tools are absent (20 tools exposed).
+
+Mutating tools (candidates for blocklisting on shared hosts):
+
+| Tool | Why it mutates |
+|------|----------------|
+| `batho_maintenance` | Runs `build`/`patch`/`fix`/`export`/`gc`/`load` as subprocesses |
+| `batho_refine_apply` | Publishes refinement plugins and community decisions into `.batho` |
+| `batho_refine_trial` | Evaluates one refinement candidate, writes scratch state |
+| `batho_repos` | Mutates `~/.batho/mcp-repos.json` |
+| `batho_session` | Writes the durable session store |
 
 ## Annotations (MCP tool hints)
 
@@ -29,890 +58,651 @@ calls and gate destructive ones:
 
 | Tool | readOnlyHint | destructiveHint | idempotentHint | openWorldHint |
 |------|--------------|-----------------|----------------|---------------|
-| `list_repos` | true | false | true | false |
-| `add_repo` | false | true | — | false |
-| `remove_repo` | false | true | — | false |
-| `graph_overview` | true | false | true | false |
-| `graph_query` | true | false | true | false |
-| `get_entity` | true | false | true | false |
-| `trace_path` | true | false | true | false |
-| `get_file_graph` | true | false | true | false |
-| `file_connectivity` | true | false | true | false |
-| `search_entities` | true | false | true | false |
-| `get_delta` | true | false | true | false |
+| `batho_capabilities` | true | false | true | false |
+| `batho_changes` | true | false | true | false |
+| `batho_communities` | true | false | true | false |
+| `batho_context` | true | false | true | false |
+| `batho_entity` | true | false | true | false |
+| `batho_file` | true | false | true | false |
+| `batho_impact` | true | false | true | false |
+| `batho_maintenance` | false | true | false | true |
+| `batho_metadata` | true | false | true | false |
+| `batho_overview` | true | false | true | false |
+| `batho_path` | true | false | true | false |
+| `batho_query` | true | false | true | false |
+| `batho_refine_apply` | false | true | true | false |
+| `batho_refine_plan` | true | false | true | false |
+| `batho_refine_trial` | false | true | false | false |
+| `batho_refine_validate` | true | false | true | false |
+| `batho_repos` | false | true | true | false |
+| `batho_session` | false | false | false | false |
+| `batho_session_status` | true | false | true | false |
 | `batho_status` | true | false | true | false |
-| `batho_list_runs` | true | false | true | false |
-| `batho_history` | true | false | true | false |
-| `batho_build` | false | true | — | true |
-| `batho_patch` | false | true | true | true |
-| `batho_export` | false | true | — | true |
-| `batho_gc` | false | true | — | false |
-| `batho_fix` | false | true | — | false |
-| `batho_load` | false | true | — | false |
+| `batho_table` | true | false | true | false |
+| `batho_verify` | true | false | true | false |
 
 ## outputSchema (structured outputs)
 
-The 8 dual-output tools declare an `outputSchema` (MCP 2025-06-18) matching
-their `structuredContent` shape, so hosts can validate and render typed UIs:
+All 22 tools declare an `outputSchema` (MCP 2025-06-18) matching their
+`structuredContent` shape, so hosts can validate responses and render typed
+UIs. `batho_capabilities` returns the effective catalog in one call; the
+versioned descriptors also ship in the repo at
+`test-and-benchmark-suite/tests/fixtures/golden/mcp/tool_definitions_harness_22.json`.
 
-| Tool | Top-level keys |
-|------|----------------|
-| `graph_overview` | `overview`, `meta` |
-| `graph_query`, `get_entity`, `get_file_graph` | `graph` (`nodes`, `edges`), `meta` |
-| `trace_path` | `path`, `depth`, `meta` |
-| `file_connectivity` | `file`, `depends_on`, `depended_on_by`, `external`, `stats`, `meta` |
-| `search_entities` | `results`, `meta` |
-| `get_delta` | `changes`, `delta_stats`, `run_info` |
-
-Tool descriptions follow a **USE when / DO NOT USE when** template (biggest
-measured lever on tool-selection accuracy), and the server ships a top-level
-`instructions` string with Batho-first routing guidance. Tool groups can be
-gated via `mcp.toolsets` in `batho.yaml` (`retrieval`, `diagnostics`,
-`registry`, `admin`) — defaults are unchanged when the section is absent.
+Tool descriptions follow a **USE when / DO NOT USE when** template (the
+biggest measured lever on tool-selection accuracy), and the server ships a
+top-level `instructions` string with Batho-first routing guidance.
 
 ---
 
-## `list_repos`
+## `batho_overview`
 
-List all registered repos with artifact status and entity counts.
+One-call read-only orientation: counts, breakdowns, communities, quality warnings.
+
+USE FIRST in any unfamiliar codebase or workflow to obtain a deterministic
+orientation snapshot without chaining separate status, community,
+and quality queries. DO NOT USE for entity-level detail (use
+batho_entity) or raw artifact rows (use batho_table); nothing is written.
 
 ### Parameters
 
-None.
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `max_tokens` | integer | — | Maximum tokens for the content field. Default: 25000. |
+| `repo` | string | — | Name of the registered repo. If None, resolves via the artifact-aware ladder: sticky default (set via batho_repos) → sole repo with an artifact → most recently built repo with an artifact (deterministic). See batho_status. |
+| `response_format` | string | — | Markdown verbosity: 'summary' (default), 'concise', or 'detailed'. |
 
-### Example
+## `batho_query`
 
-```
-list_repos()
-```
+Unified ranked and filtered code-graph query tool.
 
-### Output
-
-**Markdown:**
-```markdown
-## Registered Repos
-
-- **frontend** — /projects/frontend (✓ ready, 892 entities)
-- **backend** — /projects/backend (✓ ready, 650 entities)
-```
-
-**JSON:**
-```json
-{
-  "repos": [
-    {"name": "frontend", "path": "/projects/frontend", "has_artifact": true, "entity_count": 892},
-    {"name": "backend", "path": "/projects/backend", "has_artifact": true, "entity_count": 650}
-  ],
-  "total": 2
-}
-```
-
----
-
-## `add_repo`
-
-Register a repository in the Batho MCP registry. The repo must have a `.batho` artifact (run `batho build` first).
+USE for any code-graph search or filtered traversal: ranked name search
+(``query``), entity/type/category/role relation filters, metadata
+filters, deterministic edges, field/metadata projection, and pagination.
+DO NOT USE for single-entity dossiers (use ``batho_entity``), file
+dossiers (use ``batho_file``), or raw table access (use
+``batho_table``). Returns dual-output markdown content plus
+structured graph nodes/edges and meta (pagination, applied_filters,
+artifact_generation).
 
 ### Parameters
 
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `name` | string | Yes | — | Repo name (unique identifier in registry) |
-| `path` | string | Yes | — | Absolute path to the repository root |
-| `watch` | `boolean` | No | `false` | Enable file watching for automatic re-indexing |
-| `debounce_ms` | `integer` | No | `2000` | Debounce interval in milliseconds for file watch events |
-| `max_file_size_kb` | `integer` | No | `null` | Maximum file size in KB to index (null for default) |
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `confidence_threshold` | number | — | Minimum edge confidence in [0.0, 1.0]. |
+| `entity_categories` | string[] | — | Entity categories to expand via ENTITY_CATEGORIES (OR within list, combined with entity_types using OR semantics). |
+| `entity_types` | string[] | — | Entity types to include (case-insensitive, OR within list). |
+| `fields` | string[] | — | Optional node field projection (allowed node fields or `metadata.<key>`). |
+| `file_path` | string | — | Restrict to a repo-relative file path. |
+| `include_metadata` | boolean | — | Include persisted node metadata. Default False. |
+| `include_quarantined` | boolean | — | Include plugin-quarantined entities. Default False. |
+| `include_relations` | boolean | — | Include edges in the result. Default True. |
+| `include_unresolved` | boolean | — | Include unresolved reference stub entities. Default False. |
+| `limit` | integer | — | Maximum nodes returned per page (1..500). Default 50. |
+| `max_tokens` | integer | — | Token budget for markdown content. Default 25000. |
+| `metadata_filters` | object[] | — | Metadata predicate list `[{key, op, value}]` ANDed together. |
+| `metadata_keys` | string[] | — | Optional subset of metadata keys to expose. |
+| `name_pattern` | string | — | Regex pattern matching entity names. |
+| `offset` | integer | — | Zero-based pagination offset. Default 0. |
+| `query` | string | — | Optional name substring or regex query; ranked via search_ranking. |
+| `relation_direction` | string | — | Edge direction relative to returned nodes: 'both', 'outgoing', or 'incoming'. |
+| `relation_types` | string[] | — | Relationship types to include on returned edges (case-insensitive, OR within list). |
+| `repo` | string | — | Registered repo name. None resolves via the artifact-aware ladder. |
+| `response_format` | string | — | 'concise' (default) or 'detailed' markdown content. |
+| `symbol_roles` | string[] | — | Symbol roles filtering both edges and participating entities (OR within list). |
 
-### Example
+## `batho_entity`
 
-```
-add_repo(name="myapp", path="/projects/myapp")
-```
+Get a complete read-only dossier for one entity by exact id or unique name.
 
-### Output
-
-**Markdown:**
-```markdown
-## Repo Registered
-
-- **myapp** — /projects/myapp
-- Entities: 892
-- Artifact: ✓ ready
-```
-
-**JSON:**
-```json
-{"name": "myapp", "path": "/projects/myapp", "entity_count": 892, "has_artifact": true}
-```
-
----
-
-## `remove_repo`
-
-Remove a repository from the Batho MCP registry.
-
-### Parameters
-
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `name` | string | Yes | — | Repo name to remove |
-
-### Example
-
-```
-remove_repo(name="myapp")
-```
-
-### Output
-
-**Markdown:**
-```markdown
-## Repo Removed
-
-- **myapp** — removed from registry
-```
-
-**JSON:**
-```json
-{"name": "myapp", "removed": true}
-```
-
----
-
-## `graph_overview`
-
-Get a high-level overview of the codebase: entity counts, relationship breakdown, file list, community summaries, and ambiguous edge count.
+USE for docs, specs, reviews, and QA — one call assembles what would
+otherwise require separate file, community, and change-history queries.
+Resolves by
+exact entity_id (including unresolved: stubs) or unique exact name with
+optional file_path scope; ambiguous names return AMBIGUOUS_ENTITY with
+ranked candidates and missing entities return ENTITY_NOT_FOUND with
+nearest real matches. Returns metadata (default on), optional source
+with byte/line spans, bounded deterministic relations, leaf community,
+optional capped history/delta, citations, and meta.
 
 ### Parameters
 
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `repo` | string | No | Registry default | Repo name from registry |
-| `response_format` | string | No | `"summary"` | Output detail level: `summary`, `concise`, `detailed` |
-| `max_tokens` | int | No | `25000` | Token budget for markdown output |
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `entity_id` | string | — | Exact entity id (including unresolved: stubs). Mutually exclusive with name. |
+| `file_path` | string | — | Optional repo-relative file path scope for name resolution. |
+| `include_community` | boolean | — | Include the leaf non-absorbed community. Default True. |
+| `include_delta` | boolean | — | Include up to 10 newest delta rows. Default False. |
+| `include_history` | boolean | — | Include up to 10 newest history rows. Default False. |
+| `include_metadata` | boolean | — | Include persisted entity metadata. Default True. |
+| `include_relations` | boolean | — | Include relations touching the entity. Default True. |
+| `include_source` | boolean | — | Include source code from storage_views with spans. Default False. |
+| `max_source_chars` | integer | — | Maximum source characters returned when include_source=True. |
+| `max_tokens` | integer | — | Maximum tokens for the markdown content. Default 25000. |
+| `metadata_keys` | string[] | — | Optional subset of metadata keys to include. |
+| `name` | string | — | Exact entity display name. Mutually exclusive with entity_id. |
+| `relation_direction` | string | — | 'both' (default), 'outgoing', or 'incoming'. |
+| `relation_types` | string[] | — | Optional list of relation types to include. |
+| `repo` | string | — | Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status). |
+| `response_format` | string | — | 'detailed' (default) or 'concise'. |
 
-### Example
+## `batho_file`
 
-```
-graph_overview(repo="myapp", response_format="summary")
-```
+Get a complete read-only dossier for one tracked file.
 
-### Output
-
-**Markdown (`content`):**
-```markdown
-# Codebase Overview
-
-**Stats:** 1542 entities, 4823 relationships, 312 files
-**Run:** abc-123 | commit: a1b2c3d | branch: main
-
-## Entity Breakdown
-- function: 892
-- class: 124
-- method: 387
-
-## Communities
-1. **UserService** — 45 entities across 8 files
-2. **ApiClient** — 32 entities across 5 files
-```
-
-**JSON (`structuredContent`):**
-```json
-{
-  "overview": {
-    "stats": {
-      "total_entities": 1542,
-      "total_relationships": 4823,
-      "total_files": 312,
-      "entity_breakdown": {"function": 892, "class": 124},
-      "unresolved_refs": 87,
-      "relationship_breakdown": {"calls": 2100, "imports": 1800},
-      "ambiguous_edge_count": 0,
-      "run_id": "abc-123",
-      "git_commit": "a1b2c3d"
-    },
-    "communities": [
-      {
-        "id": 0,
-        "name": "UserService",
-        "entity_count": 45,
-        "file_count": 8,
-        "top_entities": ["AuthManager", "UserRepo"],
-        "description": "src/auth · key: AuthManager, UserRepo",
-        "file_paths": ["src/auth/manager.py", "..."]
-      },
-      {"id": -1, "name": "… 6 smaller communities", "entity_count": 58, "file_count": 0, "top_entities": [], "description": "", "file_paths": [], "is_aggregate": true}
-    ]
-  },
-  "meta": {
-    "artifact_generation": 3,
-    "tokens_used": 1840,
-    "token_budget": 25000,
-    "truncated": false
-  }
-}
-```
-
-`stats.unresolved_refs` counts quarantined `unresolved:` reference stubs (cross-file references that did not resolve to a concrete entity); entity-type counts and `total_entities` cover resolved entities only. `overview.communities` lists the top-N communities by entity count (N = `community_detection.overview_top_n`, default `12`), each labeled by a heuristic name with a one-line `description`; singleton communities are hidden, and any communities beyond the top-N collapse into a single trailing aggregate entry (`id: -1`, `is_aggregate: true`).
-
----
-
-## `graph_query`
-
-Query the code graph with optional filters. Returns paginated nodes and edges.
+USE when you need a file's entities, internal edges, cross-file
+references, dependency summary, manifest context, and citations in
+one call. Resolves exact
+tracked paths after normalization (rejecting traversal/absolute paths);
+missing files return FILE_NOT_FOUND with deterministic top-5 suffix
+matches. Entities include all rows in the file (stubs and quarantined
+included), sorted by start_line then entity_id and capped at 2000 with
+entities_truncated. Metadata is included by default; fields and
+metadata_keys project rows. Cross-file refs can be disabled, and
+connectivity aggregates via the endpoint resolver. manifest_context
+lists matching workspace_manifests rows (longest ancestor first).
 
 ### Parameters
 
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `repo` | string | No | Registry default | Repo name from registry |
-| `file_path` | string | No | — | Filter entities by file path |
-| `entity_types` | list[string] | No | — | Filter by entity type (e.g., `["function", "class"]`) |
-| `relation_types` | list[string] | No | — | Filter relationships by type |
-| `symbol_roles` | list[string] | No | — | Filter relationships by symbol role (OR semantics). Valid: `Definition`, `Import`, `WriteAccess`, `ReadAccess`, `Generated`, `Declaration`, `Dynamic`, `Heuristic` (case-insensitive) |
-| `confidence_threshold` | float | No | — | Only return relationships with `confidence >= threshold` (0.0–1.0). See [Confidence Tiers](#confidence-tiers) |
-| `relation_direction` | string | No | `"both"` | Filter by edge direction: `outgoing` (entity is source), `incoming` (entity is target), `both` |
-| `name_pattern` | string | No | — | Regex pattern to match entity names |
-| `entity_categories` | list[string] | No | — | Filter by entity category (expands to member types). Valid: `code`, `external`, `infrastructure`, `markup`, `structural` (case-insensitive). Combines with `entity_types` using OR semantics |
-| `response_format` | string | No | `"concise"` | Output format: `concise`, `detailed` |
-| `limit` | int | No | `50` | Max entities to return |
-| `offset` | int | No | `0` | Pagination offset |
-| `max_tokens` | int | No | `25000` | Token budget |
-| `include_unresolved` | bool | No | `false` | Include `unresolved:` reference stubs in node results. Default `false`: stubs are quarantined so node lists show resolved entities only (edges referencing them are unaffected) |
-| `include_quarantined` | bool | No | `false` | Include entities quarantined by rules (`bsg.noise`/`bsg.quarantined` metadata). Default `false`: quarantined entities are hidden; the suppressed count is reported in `meta.quarantined_suppressed` and a markdown footer line |
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `fields` | string[] | — | Optional projection of entity node fields (or `metadata.<key>`). |
+| `file_path` | string | Yes | Repo-relative path to the tracked file (forward slashes). |
+| `include_connectivity` | boolean | — | Include file-level connectivity summary. Default True. |
+| `include_cross_file_refs` | boolean | — | Include cross-file reference edges. Default True (null when False). |
+| `include_external` | boolean | — | Include stdlib/external references in markdown connectivity. Default False. |
+| `include_metadata` | boolean | — | Include persisted entity metadata. Default True. |
+| `include_source` | boolean | — | Include source code from storage_views with spans. Default False. |
+| `max_source_chars` | integer | — | Maximum source characters returned when include_source=True. |
+| `max_tokens` | integer | — | Maximum tokens for the markdown content. Default 25000. |
+| `metadata_keys` | string[] | — | Optional subset of metadata keys to include. |
+| `min_confidence` | number | — | Only include edges with confidence >= this value (0.0-1.0). |
+| `relation_direction` | string | — | Connectivity direction: 'both' (default), 'outgoing', or 'incoming'. |
+| `relation_types` | string[] | — | Optional list of relation types to include in edges/connectivity. |
+| `repo` | string | — | Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status). |
+| `response_format` | string | — | 'concise' (default) or 'detailed'. |
 
-### Example
+## `batho_impact`
 
-```
-graph_query(repo="myapp", file_path="src/auth/", entity_types=["function"], limit=20)
-graph_query(repo="myapp", symbol_roles=["WriteAccess"], confidence_threshold=0.85)
-graph_query(repo="myapp", relation_types=["CALLS"], relation_direction="incoming")
-```
+Compute a deterministic, read-only blast-radius impact report.
 
-### Output
-
-Returns nodes (entities) and edges (relationships) matching the filters, with pagination metadata in `structuredContent`.
-
----
-
-## `get_entity`
-
-Get detailed information about a single entity, including its relationships and optionally source code.
+USE to answer "what depends on X / what breaks if I change X" for an
+entity (exact id or unique name) or a tracked file. Performs a bounded
+BFS with direction/max_depth(1..4)/relation_types(default 18 structural)/
+symbol_roles/confidence filters, excludes the seed, unresolved stubs,
+and quarantined entities from affected sets, and aggregates affected
+entities, files, leaf non-absorbed communities, relation counts, and
+fixed deterministic risk hints. Nothing is written and repeated calls
+are byte-identical.
 
 ### Parameters
 
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `entity_id` | string | Yes | — | Entity ID from previous query results |
-| `repo` | string | No | Registry default | Repo name from registry |
-| `include_source` | bool | No | `false` | Include source code snippet |
-| `response_format` | string | No | `"detailed"` | Output format |
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `confidence_threshold` | number | — | Optional minimum edge confidence in [0.0, 1.0]. |
+| `direction` | string | — | 'incoming' (default), 'outgoing', or 'both'. |
+| `include_communities` | boolean | — | Include affected leaf non-absorbed communities. Default True. |
+| `limit` | integer | — | Maximum affected_entities returned, clamped to 1..500. Default 100. |
+| `max_depth` | integer | — | BFS depth limit, clamped to 1..4. Default 2. |
+| `max_tokens` | integer | — | Token budget for markdown content. Default 25000. |
+| `relation_types` | string[] | — | Optional structural relation types; defaults to the 18 trace-traversable types. |
+| `repo` | string | — | Registered repo name; omitted resolves via the artifact-aware ladder. |
+| `response_format` | string | — | 'concise' (default) or 'detailed'. |
+| `scope` | object | Yes | Object `{"kind": "entity" \| "file", "value": "..."}`. |
+| `symbol_roles` | string[] | — | Optional symbol role filter list (OR semantics). |
 
-### Example
+## `batho_context`
 
-```
-get_entity(entity_id="src/auth.py:AuthManager.validate_token", repo="myapp", include_source=true)
-```
+Build a deterministic, token-budgeted evidence bundle for a scope.
 
-### Output
-
-Returns the entity's metadata (name, type, file, line range), all relationships where it appears as source or target, and optionally the source code from `storage_views`.
-
----
-
-## `trace_path`
-
-Find the shortest path between two entities in the code graph using BFS traversal.
-
-Traversal is **default-deny**: only whitelisted structural edge kinds are expanded — `CALLS` > `INHERITS`/`IMPLEMENTS` > `IMPORTS` > `READS`/`WRITES` > `CONTAINS` > other structural relations (`USES`, `DEFINES`, `OVERRIDES`, `STACK_BOUNDARY`, `WRAPPED_BY`, `DEPENDS_ON_API`, `CLEANED_BY`, `HAS_ATTRIBUTE`, `LINKS_TO`, `IMPORTS_STYLE`, `REFERENCES`). Non-structural kinds (`RATIONALE_FOR`, or any future annotation/inferred relation) are never traversed, even when they would produce a shorter path. An explicit `relation_types` filter can only **narrow** this whitelist, never widen it — requesting only non-structural kinds returns a `CLIENT_ERROR`. Among equal-length paths, the one whose earliest hops use higher-priority edge kinds wins; remaining ties resolve deterministically by `entity_id` ordering.
-
-### Parameters
-
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `source_entity_id` | string | Yes | — | Starting entity ID |
-| `target_entity_id` | string | Yes | — | Target entity ID |
-| `repo` | string | No | Registry default | Repo name from registry |
-| `max_depth` | int | No | `5` | Maximum BFS depth (hops; clamped to 1–20) |
-| `relation_types` | list[string] | No | — | Only traverse these relationship types. Can only narrow the structural whitelist — non-structural kinds are dropped (reported in `meta.edge_priority.non_traversable_requested`); if none remain, returns `CLIENT_ERROR` |
-| `symbol_roles` | list[string] | No | — | Only traverse edges matching the specified roles (OR semantics). Valid: `Definition`, `Import`, `WriteAccess`, `ReadAccess`, `Generated`, `Declaration`, `Dynamic`, `Heuristic` |
-| `confidence_threshold` | float | No | — | Only traverse edges with `confidence >= threshold` (0.0–1.0). See [Confidence Tiers](#confidence-tiers) |
-| `relation_direction` | string | No | `"outgoing"` | Direction of edges to traverse: `outgoing` (source→target), `incoming` (target→source, reverse BFS), `both` |
-| `response_format` | string | No | `"concise"` | Output format |
-
-### Example
-
-```
-trace_path(
-  source_entity_id="api.routes.login.handle_login",
-  target_entity_id="auth.SessionHandler.create",
-  repo="myapp",
-  max_depth=10
-)
-
-# Trace only high-confidence import edges (reverse direction)
-trace_path(
-  source_entity_id="auth.SessionHandler.create",
-  target_entity_id="api.routes.login.handle_login",
-  repo="myapp",
-  symbol_roles=["Import"],
-  confidence_threshold=0.85,
-  relation_direction="incoming"
-)
-```
-
-### Output
-
-**Markdown:**
-```markdown
-## Path Trace
-  handle_login
-  → [CALLS] AuthManager.validate_token
-  → [CALLS] SessionHandler.create
-
-Depth: 3 hops
-```
-
-**JSON:**
-```json
-{
-  "path": [
-    {"entity_id": "api.routes.login.handle_login", "relation_type": "", "name": "handle_login"},
-    {"entity_id": "auth.AuthManager.validate_token", "relation_type": "CALLS", "name": "validate_token", "direction": "forward"},
-    {"entity_id": "auth.SessionHandler.create", "relation_type": "CALLS", "name": "create", "direction": "forward"}
-  ],
-  "depth": 2,
-  "meta": {
-    "artifact_generation": 3,
-    "edge_priority": {
-      "preference": ["CALLS", "IMPLEMENTS", "INHERITS", "IMPORTS", "READS", "WRITES", "CONTAINS", "..."],
-      "path_edge_kinds": ["CALLS", "CALLS"],
-      "excluded_edge_kinds": {"RATIONALE_FOR": 4},
-      "non_traversable_requested": ["RATIONALE_FOR"]
-    },
-    "applied_filters": {"relation_types": ["CALLS"]}
-  }
-}
-```
-
-Each `path` entry after the first carries an optional `direction` field: `"forward"` (source→target edge) or `"reverse"` (target→source edge, only when `relation_direction` is `incoming` or `both`); rendered as `→`/`←` in the markdown.
-
-`meta.edge_priority` reports the traversal policy applied:
-- `preference` — all traversable edge kinds in tie-break preference order.
-- `path_edge_kinds` — the edge kinds used at each hop of the returned path.
-- `excluded_edge_kinds` — non-structural kinds present in the filtered edge set that were excluded from traversal, with counts (only present when non-empty).
-- `non_traversable_requested` — requested `relation_types` dropped because they are not traversable structural edges (only present when non-empty).
-
----
-
-## `get_file_graph`
-
-Get all entities and relationships within a single file. Optionally includes cross-file reference stubs.
+USE for grounded evidence gathering over one entity, file, community,
+or query: returns ordered evidence items (entity/file/community/
+relation/source) with citations, a canonical ordering digest that
+pins repeatable retrieval, greedy token budgeting, and offset
+continuation. DO NOT USE for raw table reads (batho_table) or
+for mutations — this tool is read-only.
 
 ### Parameters
 
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `file_path` | string | Yes | — | File path relative to repo root |
-| `repo` | string | No | Registry default | Repo name from registry |
-| `include_cross_file_refs` | bool | No | `true` | Include entities referenced from other files |
-| `response_format` | string | No | `"concise"` | Output format |
-| `max_tokens` | int | No | `25000` | Token budget |
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `artifact_generation` | integer | — | Optional expected artifact generation; mismatch returns STALE_GENERATION. |
+| `depth` | integer | — | Entity neighbor traversal depth, 0..3. Default 1. |
+| `include_community` | boolean | — | Include community evidence for entity scope. Default True. |
+| `include_metadata` | boolean | — | Include persisted entity metadata. Default True. |
+| `include_relations` | boolean | — | Include relation evidence. Default True. |
+| `include_source` | boolean | — | Include source evidence when available. Default True. |
+| `metadata_keys` | string[] | — | Optional subset of metadata keys to include. |
+| `offset` | integer | — | Zero-based evidence offset for continuation. Default 0. |
+| `repo` | string | — | Registered repo name. None resolves via the artifact-aware ladder. |
+| `scope` | object | Yes | Object `{kind: "entity"\|"file"\|"community"\|"query", value}`. |
+| `token_budget` | integer | — | Maximum estimated tokens of evidence, 256..50000. Default 8000. |
 
-### Example
+## `batho_path`
 
-```
-get_file_graph(file_path="src/auth/manager.py", repo="myapp", include_cross_file_refs=true)
-```
+Find the shortest dependency path between two entities in the code graph using BFS.
 
-### Output
+USE for multi-hop 'how does A reach B' or 'what is the call chain from
+A to B' — BFS over the pre-built graph with relation types at each hop.
+DO NOT USE grep to trace call chains, and do NOT use this for
+single-hop caller lookup (use batho_entity) or name search (use
+batho_query first to resolve entity_ids). Returns the ordered path
+with depth and per-hop relation types.
 
-Returns all entities defined in the file, all relationships within the file, and stub entities for cross-file references (when `include_cross_file_refs` is true).
-
----
-
-## `file_connectivity`
-
-File-level dependency connectivity in both directions. Cross-file references (stored as unresolved stubs) are resolved to their defining files, then aggregated per file with relation-type counts and confidence. Ideal for dependency-graph UIs and impact analysis ("who breaks if I change this file?").
-
-### Parameters
-
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `file_path` | string | Yes | — | File path relative to repo root (forward slashes) |
-| `repo` | string | No | Registry default | Repo name from registry |
-| `direction` | string | No | `"both"` | `outgoing` (files this file depends on), `incoming` (files that depend on it), `both` |
-| `include_external` | bool | No | `false` | Include stdlib/external references in the output |
-| `min_confidence` | float | No | — | Only include edges with `confidence >= threshold` (0.0–1.0) |
-| `response_format` | string | No | `"concise"` | Output format |
-| `max_tokens` | int | No | `25000` | Token budget |
-
-### Example
-
-```
-file_connectivity(file_path="src/auth/manager.py", repo="myapp", direction="both")
-file_connectivity(file_path="src/auth/manager.py", repo="myapp", direction="incoming", include_external=true)
-```
-
-### Output
-
-**Markdown:**
-```markdown
-## File Connectivity: src/auth/manager.py
-
-### Depends on (3 files)
-- `src/api/routes.py` — calls×4, imports×2 (via handle_login, ApiClient)
-- `src/models/user.py` — reads×2 (via User)
-
-### Depended on by (2 files)
-- `src/main.py` — calls×1 (via main)
-
-2 outgoing · 1 incoming · 0 unresolved · generation 3
-```
-
-`structuredContent` includes `file_dependencies` (`outgoing` / `incoming` lists with per-relation-type counts, max confidence, and a `via` symbol list) plus optional `external` stdlib/unresolved counts.
-
-The `via` list is direction-aware: `depends_on` cells name the referenced (remote) symbol; `depended_on_by` cells name the referencing (caller-side) symbol — "`src/main.py` — calls×1 (via main)" means main.py's `main` calls into this file. Endpoints with no resolvable name contribute no `via` entry (e.g. alias-named stubs, which are excluded from the name index). `external.stdlib` lists the stdlib root modules referenced (e.g. `os`, `std`); refs that resolve to no known module or stdlib root are counted in `unresolved_stubs`.
-
----
-
-## `search_entities`
-
-Search for entities by name using substring or regex matching.
+Traversal is default-deny: only whitelisted structural edge kinds are
+expanded (CALLS > INHERITS/IMPLEMENTS > IMPORTS > READS/WRITES >
+CONTAINS > other structural relations). Non-structural kinds —
+RATIONALE_FOR or any future annotation/inferred relation —
+are never traversed, even if they would shorten the path, and an
+explicit relation_types filter can only narrow the whitelist. Among
+equal-length paths, the one whose earliest hops use higher-priority
+edge kinds is returned; remaining ties resolve deterministically by
+entity_id ordering. meta.edge_priority reports the preference order,
+the edge kinds used, and any non-structural kinds excluded.
 
 ### Parameters
 
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `query` | string | Yes | — | Search query (substring or regex) |
-| `repo` | string | No | Registry default | Repo name from registry |
-| `entity_types` | list[string] | No | — | Filter by entity type |
-| `entity_categories` | list[string] | No | — | Filter by entity category (expands to member types). Valid: `code`, `external`, `infrastructure`, `markup`, `structural` (case-insensitive). Combines with `entity_types` using OR semantics |
-| `symbol_roles` | list[string] | No | — | Filter to entities that participate in relationships with the specified roles. Valid: `Definition`, `Import`, `WriteAccess`, `ReadAccess`, `Generated`, `Declaration`, `Dynamic`, `Heuristic` |
-| `limit` | int | No | `25` | Max results to return |
-| `response_format` | string | No | `"concise"` | Output format |
-| `include_unresolved` | bool | No | `false` | Also return `unresolved:` reference stubs (failed cross-file resolutions). Default `false`: stubs are quarantined so real definitions rank first; the suppressed count is reported in `meta.unresolved_suppressed` |
-| `include_quarantined` | bool | No | `false` | Also return entities quarantined by rules (`bsg.noise`/`bsg.quarantined` metadata). Default `false`: quarantined entities are hidden; the suppressed count is reported in `meta.quarantined_suppressed` and a markdown footer line |
-
-### Example
-
-```
-search_entities(query="validate", repo="myapp", entity_types=["function"], limit=10)
-search_entities(query="config", repo="myapp", symbol_roles=["WriteAccess"])
-```
-
-### Output
-
-Results are ranked by a deterministic scorer: exact > prefix > substring (regex-only name matches score at substring strength), with kind boosts (CLASS/METHOD/FUNCTION/INTERFACE > MODULE > others; COMMENT_BLOCK and EXTERNAL_SYMBOL penalized), exported-entity and fqn/file-path match bonuses, and ties broken by start_line, file, entity_id — identical queries always return identical order. Ranking reorders only; recall is unchanged.
-
-**Markdown:**
-```markdown
-## Search Results (8 matches, showing 8)
-- validate_token [FUNCTION] src/auth/manager.py:L45-62 — `src/auth/manager.py:AuthManager.validate_token`
-- validate_session [FUNCTION] src/auth/session.py:L12-28 — `src/auth/session.py:validate_session`
-- validate_input [FUNCTION] src/api/middleware.py:L8-20 — `src/api/middleware.py:validate_input`
-- … 2 unresolved reference(s) suppressed (include_unresolved=true to show)
-```
-
-**JSON (`structuredContent`):**
-```json
-{
-  "results": [
-    {
-      "id": "src/auth/manager.py:AuthManager.validate_token",
-      "name": "validate_token",
-      "type": "FUNCTION",
-      "file": "src/auth/manager.py",
-      "start_line": 45,
-      "end_line": 62,
-      "score": 155
-    }
-  ],
-  "meta": {
-    "total_matches": 8,
-    "returned": 8,
-    "artifact_generation": 3,
-    "unresolved_suppressed": 2,
-    "applied_filters": {"entity_types": ["FUNCTION"]}
-  }
-}
-```
-
-Each result carries a `score` — the deterministic ranking score described above. `meta.unresolved_suppressed` (only present when non-zero) counts `unresolved:` stubs hidden by the default quarantine; `meta.applied_filters` echoes active filters (including `include_unresolved` when set).
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `confidence_threshold` | number | — | Only traverse edges with confidence >= threshold (0.0 to 1.0). Confidence tiers: 1.0 (directly extracted), 0.95 (exact match), 0.90 (stdlib method), 0.85 (import map), 0.75 (parent chain), 0.70 (scope qualified), 0.65 (receiver type), 0.0 (unresolved). |
+| `fields` | string[] | — | Optional projection of path-node fields (e.g. ["id","name", "metadata.bsg.category"]); structural entity_id/relation_type/direction are always retained. |
+| `include_metadata` | boolean | — | If True, include persisted entity metadata on path nodes. Default False. |
+| `max_depth` | integer | — | Maximum BFS depth. Default: 5. Maximum: 20. |
+| `metadata_keys` | string[] | — | Optional subset of metadata keys to include (with include_metadata=True). |
+| `relation_direction` | string | — | Direction of edges to traverse during BFS. 'outgoing' (default): follow edges where entity is the source (source→target). 'incoming': follow edges where entity is the target (reverse BFS, target→source). 'both': follow edges in either direction. |
+| `relation_types` | string[] | — | Filter to specific relation types (e.g. ['CALLS']). |
+| `repo` | string | — | Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status). |
+| `response_format` | string | — | 'concise' (default), 'detailed'. |
+| `source_entity_id` | string | Yes | Entity ID or display name of the starting point. |
+| `symbol_roles` | string[] | — | Filter relationships by symbol role (e.g. ['Import']). Valid roles: Definition, Import, WriteAccess, ReadAccess, Generated, Declaration, Dynamic, Heuristic. Only edges matching ANY specified role are traversed (OR semantics). |
+| `target_entity_id` | string | Yes | Entity ID or display name of the destination. |
 
 ---
 
-## `get_delta`
+## `batho_metadata`
 
-Get incremental changes from the latest patch run (or a specific run). Shows added, removed, modified, and renamed nodes.
+Explore persisted entity metadata: key catalog, coverage, groups, and samples.
+
+Use this merged read-only tool to discover which metadata keys exist
+and how complete they are before browsing or refining. Returns a
+deterministic key catalog (counts, coverage, value types, distinct and
+top values, optional samples), filtered by shared metadata predicates
+and optionally grouped by profile-style entity keys. Presets:
+stub_disposition, domain_coverage, noise_paths, category_coverage.
+DO NOT use for raw table reads (batho_table), single-entity lookup
+(batho_entity), or graph traversal (batho_query).
 
 ### Parameters
 
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `repo` | string | No | Registry default | Repo name from registry |
-| `run_id` | string | No | Latest patch | Specific run UUID |
-| `change_kind` | string | No | All | Filter: `added`, `removed`, `modified`, `renamed` |
-| `file_path` | string | No | All | Filter changes by file path |
-| `limit` | int | No | `100` | Max changes to return |
-| `offset` | int | No | `0` | Pagination offset |
-| `response_format` | string | No | `"concise"` | Output format |
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `entity_types` | string[] | — | — |
+| `file_patterns` | string[] | — | — |
+| `group_by` | string \| string[] | — | — |
+| `include_quarantined` | boolean | — | — |
+| `key_top_values` | integer | — | — |
+| `keys` | string[] | — | — |
+| `limit` | integer | — | — |
+| `metadata_filters` | object[] | — | — |
+| `name_globs` | string[] | — | — |
+| `offset` | integer | — | — |
+| `preset` | string | — | — |
+| `repo` | string | — | — |
+| `sample_metadata_keys` | string[] | — | — |
+| `samples` | integer | — | — |
+| `top_n` | integer | — | — |
 
-### Example
+## `batho_changes`
 
-```
-get_delta(repo="myapp", change_kind="added", limit=20)
-```
+View run deltas, inclusive run ranges, and run summaries in one call.
 
-### Output
+USE as the single changes/history view: select one run with run_id
+(default selects the latest patch
+run) or an inclusive since/to_run_id range by runs order (since alone
+spans through the latest run). Filter by change_kind, entity_type
+(uppercase-normalized), and file_path. Returns selected run summaries,
+normalized changes sorted (run order asc, file_path asc, entity_id asc,
+change_kind asc), stats, affected communities, and pagination. Set
+summary_only=true to omit changes (pagination null); missing tables
+degrade to empty lists with meta notes. Nothing is written.
 
-Returns node-level changes (entity name, change kind, file path, line range), delta stats (nodes added/removed/modified/renamed), and run metadata (git commit, branch, duration).
+### Parameters
 
----
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `change_kind` | string | — | Filter to 'added', 'removed', 'modified', or 'renamed'. |
+| `entity_type` | string | — | Filter by entity type (case-insensitive, normalized uppercase). |
+| `file_path` | string | — | Filter to a repo-relative file path. |
+| `include_community_impact` | boolean | — | Include affected communities from the communities table. Default True. |
+| `limit` | integer | — | Maximum changes returned per page (1..500; larger values capped). Default 100. |
+| `offset` | integer | — | Zero-based pagination offset. Default 0. |
+| `repo` | string | — | Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status). |
+| `response_format` | string | — | 'concise' (default) or 'detailed'. |
+| `run_id` | string | — | Specific run id to inspect. Mutually exclusive with since/to_run_id. |
+| `since` | string | — | Inclusive range start run id in runs order. Alone, spans to the latest run. |
+| `summary_only` | boolean | — | Omit changes and return stats/communities only; pagination is null. Default False. |
+| `to_run_id` | string | — | Inclusive range end run id in runs order. Alone, spans from the earliest run. |
+
+## `batho_communities`
+
+Read community views: summary, cards, candidates, members, or full detail.
+
+USE in refinement and harness workflows for deterministic community
+worklists, evidence cards with member_digest anchors, merge/split
+candidates, paginated member lists, and full provenance rows
+(labels, label_source/model, parentage, absorption, digests).
+DO NOT USE for entity lookup (use batho_entity) or raw table reads
+(use batho_table). Labels come only from the communities
+table; nothing is written.
+
+### Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `community_ids` | integer[] | — | Optional community-id filter (max 100). Required for detail='members'. |
+| `detail` | string | — | View: 'summary' (default), 'cards', 'candidates', 'members', or 'detail'. |
+| `include_absorbed` | boolean | — | Include communities absorbed by merges (default false). |
+| `limit` | integer | — | Page size (default 200, max 1000). |
+| `max_tokens` | integer | — | Maximum tokens for markdown content. Default 25000. |
+| `offset` | integer | — | Zero-based offset (default 0). |
+| `repo` | string | — | Registered repo name; omitted resolves via the artifact-aware ladder. |
+| `response_format` | string | — | Markdown verbosity: 'concise' (default) or 'detailed'. |
+
+## `batho_table`
+
+Get raw rows from an artifact table with projection, one predicate, and hard caps — the Level-2 escape hatch behind the bespoke tools.
+
+USE only when the bespoke tools cannot express the need
+(batho_refine_plan for loop state, batho_communities for community
+bundles, batho_metadata for aggregations — those return the engine's
+computed truth; this returns raw rows). Call with describe=true
+FIRST to learn the schema — never guess column names. DO NOT USE for
+aggregations (the tool never groups — that is batho_metadata), for
+single-entity lookup (batho_entity), or for graph traversal
+(batho_query). Returns `{rows, total_unfiltered, truncated,
+columns_returned}`; row cap 1000; metadata_json is parsed only when
+explicitly requested via columns; describe=true returns
+`{tables: [{table, columns, row_count}]}` instead of rows.
+
+### Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `columns` | string[] | — | Column projection (unknown columns are rejected with the available list). metadata_json is parsed to a dict only when requested here. |
+| `describe` | boolean | — | Return the schema (column names + Arrow types + row counts) instead of rows; ignores columns/where/limit/offset. |
+| `limit` | integer | — | Row cap, clamped to 1000 (default 200). |
+| `offset` | integer | — | Row offset after the predicate, before the cap. |
+| `repo` | string | — | Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status). |
+| `table` | string | — | Allowlisted logical table: agent_views \| file_tracking \| communities \| rels_views \| runs \| run_artifacts \| storage_views \| workspace_manifests — or "all" with describe=true. |
+| `where` | object | — | Single predicate `{column, op, value}`; op: eq \| neq \| lt \| gt \| starts_with \| is_null \| not_null. No conjunctive queries — need one? ask for a bespoke tool. |
 
 ## `batho_status`
 
-Show artifact and watcher status for one or all repos. Read-only.
+Show artifact and watcher status for one or all repos.
+
+USE FIRST in any session to verify the artifact exists and is fresh
+(staleness banner, sync state, run count) before running graph queries.
+DO NOT USE for code structure questions (use graph tools) or to change
+state (it is read-only). Returns per-repo artifact presence, run count,
+latest run, watcher state, and pending files.
 
 ### Parameters
 
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `repo` | string | No | All repos | Repo name to check (omit for all registered repos) |
-
-### Example
-
-```
-batho_status(repo="myapp")
-```
-
-### Output
-
-Returns per-repo artifact status (ready/stale/missing), entity/relationship counts, last build run ID, and watcher state (active/inactive, pending changes).
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `repo` | string | — | Name of the registered repo. If None, shows status for all repos. |
 
 ---
 
-## `batho_list_runs`
+## `batho_refine_plan`
 
-List patch/build run IDs for a repo. Read-only.
+Read-only refinement plan state: control, candidates, gaps, samples, fitness, journal, residuals, communities.
+
+Consolidates refinement report state, ME-4 candidate detection, ME-5
+residual registry state, deterministic per-gap samples, rule fitness,
+and a capped community worklist in one read-only call. Sections:
+summary (default), gaps, fitness, journal, candidates, communities,
+or all; combine tokens with '+' or ',' or pass sections[].
 
 ### Parameters
 
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `repo` | string | No | Registry default | Repo name from registry |
-| `limit` | int | No | `20` | Max runs to return |
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `community_limit` | integer | — | — |
+| `include_samples` | boolean | — | — |
+| `repo` | string | — | — |
+| `sample_limit` | integer | — | — |
+| `scope` | object | — | — |
+| `section` | string | — | — |
+| `sections` | string[] | — | — |
 
-### Example
+## `batho_refine_validate`
 
-```
-batho_list_runs(repo="myapp", limit=10)
-```
+Validate inline plugin YAML and community decision JSON without writing anything.
 
-### Output
-
-Returns a list of runs with UUID, timestamp, status, git commit, branch, entity/relationship counts, and duration.
-
----
-
-## `batho_history`
-
-Query node-level change history across runs, entities, or files. Read-only. (Formerly `batho_diff`.)
-
-### Parameters
-
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `repo` | string | No | Registry default | Repo name from registry |
-| `run_id` | string | No | — | Specific run UUID to inspect (exactly one of `run_id`/`entity_id`/`file_path` required) |
-| `entity_id` | string | No | — | Full evolution history for a specific entity |
-| `file_path` | string | No | — | Node changes for a file across runs |
-| `since` | string | No | — | Run UUID lower bound (only with `entity_id`) |
-
-### Example
-
-```
-batho_history(repo="myapp", file_path="src/auth/manager.py")
-```
-
-### Output
-
-Returns added, removed, modified, and renamed nodes with file paths, entity IDs, and changed-field names for each change.
-
----
-
-## `batho_patch`
-
-Run an incremental patch on an existing artifact. **Destructive** — modifies the artifact database.
+USE to pre-validate proposed refinement content against the current
+artifact: plugin schema plus the inline fixture-gate batch (sibling
+conflicts, shared sample, selectivity cap) and community decision
+validation (v2/v1 canonical or v2 fragments, drift anchors reported as
+warnings and skipped entries). Results preserve input order and never
+write plugins, decisions, journal, caches, review files, or the
+artifact. DO NOT USE to apply or publish changes (use batho_refine_apply) or
+to validate files on disk (inline content is required).
 
 ### Parameters
 
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `repo` | string | No | Registry default | Repo name from registry |
-| `max_file_size_kb` | int | No | Config default | Skip files exceeding this size |
-| `graph_backend` | string | No | Config default | `auto`, `in-memory`, or `arrow` |
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `artifact_generation` | integer | — | Optional artifact generation pin; mismatch returns a client_error envelope with the STALE_GENERATION details block (`{code, error_code, artifact_generation, requested_artifact_generation}`) shared with batho_verify. Unlike verify's batch-per-entry success envelope, refine_validate fails the call as a structured client error. |
+| `files` | object[] | Yes | Non-empty list (max 50) of `{path, kind: "plugin"\|"community_decisions", content}`. Each content is at most 1 MiB UTF-8; path is a unique relative identifier (&lt;=512 chars, no NUL, absolute paths, or '..' segments) and never touches the filesystem. |
+| `repo` | string | — | Name of the registered repo. If None, resolves via the artifact-aware ladder: sticky default (set via batho_repos) → sole repo with an artifact → most recently built repo with an artifact (deterministic). See batho_status. |
+| `selectivity` | number | — | Fixture-gate selectivity cap percent (&gt;0 and &lt;=100). Default 10.0. |
+| `validate_fixtures` | boolean | — | Run the inline fixture gate for plugins. False degrades plugin results to schema-only with degraded=true and fixture_result=null. Default True. |
 
-### Example
+## `batho_refine_trial`
 
-```
-batho_patch(repo="myapp")
-```
+Run one supervised refinement trial: evaluate the pending plugin candidate on an isolated generation (shadow by default; the live artifact is never touched).
 
-### Output
-
-Returns patch stats: files changed, entities added/removed/modified, relationships added/removed, duration, and new run UUID.
-
----
-
-## `batho_fix`
-
-Run integrity verification and repair on an artifact database. **Destructive** — may modify or delete corrupt artifacts.
-
-### Parameters
-
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `repo` | string | No | Registry default | Repo name from registry |
-| `deep` | bool | No | `false` | Deep verification (slower, more thorough) |
-| `dry_run` | bool | No | `false` | Report issues without repairing |
-| `target` | string | No | `"all"` | Repair target: `all`, `blobs`, `graph`, `state` |
-| `phase` | int | No | — | Run only a specific repair phase (1-N) |
-| `parallel` | bool | No | `false` | Run repair phases in parallel |
-
-### Example
-
-```
-batho_fix(repo="myapp", dry_run=true)
-```
-
-### Output
-
-Returns verification results, issues found, repairs applied (or proposed if `dry_run`), and a tamper-evident audit log entry.
-
----
-
-## `batho_build`
-
-Run a full index build for a repository. **Destructive** — deletes and rebuilds the artifact database. **Disabled by default** — enable via [Tool Gating](/docs/mcp#tool-gating).
+USE as the loop's evaluator — one trial per proposal: write the
+candidate plugin YAML into .batho/agent/plugins/, then call this and
+read the typed outcome (accepted / rejected / no_proposal / stalled /
+budget_exhausted / crashed). The supervisor owns evaluation,
+publication, budgets, and the ledger. May take several minutes
+(baseline eval + scratch apply + score). mode="apply" publishes
+accepted candidates immediately but requires
+refinement_loop.unattended_enabled in the repo's batho.yaml.
+DO NOT USE for publication without evaluation (use batho_refine_apply) or for loop state (use batho_refine_plan). Returns the typed outcome with
+val_bpb before/after, declared target, deltas, and any RB-1 flipped
+files (rejected candidates leave the ruleset automatically).
 
 ### Parameters
 
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `repo` | string | No | Registry default | Repo name from registry |
-| `full` | bool | No | `false` | Force full rebuild (deletes existing artifact) |
-| `max_workers` | int | No | CPU count | Max parallel workers for parsing |
-| `max_file_size_kb` | int | No | Config default | Skip files exceeding this size |
-| `graph_backend` | string | No | Config default | `auto`, `in-memory`, or `arrow` |
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `budget_minutes` | number | — | Wall-clock budget override for this trial's gate (default: refinement_loop.budget_minutes=45, cumulative over the journal). |
+| `mode` | string | — | 'shadow' (default — evaluate only) or 'apply' (publish accepted candidates; config-gated). |
+| `repo` | string | — | Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status). |
 
-### Example
+## `batho_refine_apply`
 
-```
-batho_build(repo="myapp", full=true)
-```
+Run the refinement publication pipeline: auto-validate the plugin folder, then apply plugin metadata and community decisions (either or both, whichever exist).
 
-### Output
-
-Returns build stats: entity count, relationship count, file count, duration, community count, and new run UUID.
-
----
-
-## `batho_export`
-
-Export a JSON view or Pack artifact from the code graph. **Destructive** — writes files to disk. **Disabled by default** — enable via [Tool Gating](/docs/mcp#tool-gating).
-
-### Parameters
-
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `repo` | string | No | Registry default | Repo name from registry |
-| `view` | string | No | `"storage"` | Export view: `storage` or `agent` |
-| `output` | string | No | Auto-generated | Output file path |
-| `index_id` | string | No | Latest | Specific index/run ID to export |
-| `filter_pattern` | string | No | — | Glob pattern to filter files |
-| `category` | string | No | `"all"` | Export category: `all`, `entities`, `relationships`, `files` |
-| `token_budget` | int | No | — | Token budget for LLM-optimized export |
-| `json_mode` | bool | No | `true` | Export as JSON (false = Pack binary) |
-| `include_relationships` | bool | No | `false` | Include relationship data in export |
-
-### Example
-
-```
-batho_export(repo="myapp", view="agent", json_mode=true)
-```
-
-### Output
-
-Returns the export file path and summary stats (entities exported, file size).
-
----
-
-## `batho_load`
-
-Unpack a transport artifact ZIP into `.batho/artifact/`. **Destructive** — overwrites the artifact directory. **Disabled by default** — enable via [Tool Gating](/docs/mcp#tool-gating).
+USE as the loop's publication step after a trial outcome you want to
+land — it is the "next lifecycle apply" the shadow mode defers to.
+Stage 0 auto-validates every plugin file (schema + fixture gate;
+any schema/fixture-gate error aborts the apply fail-closed with the
+per-file report; warnings pass through). Stage 1 applies the full
+effective plugin ruleset (publishes accepted-shadow candidates,
+lands apply-only populations, strips rejected files' stamps per
+RB-1, replays the journal). Stage 2 applies
+.batho/agent/decisions/decisions.json when it exists (labels,
+merges, splits — idempotent; replayed entries report
+already_applied). Run batho_refine_trial first; batho_refine_apply publishes
+what the ruleset currently says. dry_run=True validates and
+previews everything with no writes — the safe first call.
+DO NOT USE for evaluation (use batho_refine_trial) or loop state
+(use batho_refine_plan). Returns the per-stage report and the refreshed
+bundle hash.
 
 ### Parameters
 
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `artifact_path` | string | Yes | — | Path to the transport artifact ZIP file |
-| `repo` | string | No | Registry default | Repo name from registry |
-| `force` | bool | No | `false` | Overwrite existing artifact without confirmation |
-
-### Example
-
-```
-batho_load(artifact_path="/tmp/myapp_artifact.zip", repo="myapp")
-```
-
-### Output
-
-Returns the unpacked artifact path and verification status.
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `decisions_path` | string | — | Explicit decisions file path (default: .batho/agent/decisions/decisions.json). |
+| `dry_run` | boolean | — | Validate and preview all stages with no writes. |
+| `model` | string | — | Model tag for label_model (free form). |
+| `repo` | string | — | Name of the registered repo. If None, resolves via the artifact-aware ladder (sticky default → sole artifact repo → most recently built; see batho_status). |
+| `selectivity` | number | — | Fixture-gate selectivity cap override for Stage 0 (default 10; pass e.g. 30 for intentionally-broad rules). |
+| `skip_communities` | boolean | — | Skip the community-decisions stage. |
+| `skip_plugins` | boolean | — | Skip the plugin-metadata stage. |
+| `source` | string | — | Harness tag for label_source (e.g. devin, claude-code). |
 
 ---
 
-## `batho_gc`
+## `batho_verify`
 
-Run garbage collection and maintenance on an artifact database. **Destructive** — may delete old run artifacts. **Disabled by default** — enable via [Tool Gating](/docs/mcp#tool-gating).
+Deterministically verify citation entities, spans, and community ids.
+
+USE to batch-verify ids, exact names (with optional file scope),
+file:line spans, and community ids against the current artifact
+generation in one read-only call. When id is supplied with name or
+file, all supplied fields must match the resolved row; a mismatch
+yields not_found with the canonical row as the nearest match. Returns
+input-ordered results with
+explicit statuses (verified, not_found, ambiguous, stale_generation,
+invalid_span), canonical entity fields, real-only nearest matches (top
+5) or sorted ambiguity candidates (cap 10), community labels and
+absorption targets, and a stale-generation error when the optional
+artifact_generation pin does not match. Nothing is written.
 
 ### Parameters
 
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `repo` | string | No | Registry default | Repo name from registry |
-| `subcommand` | string | No | `"status"` | GC action: `status`, `prune`, `compact`, `reclaim` |
-| `run_uuid` | string | No | — | Target a specific run UUID for pruning |
-| `older_than` | int | No | — | Prune runs older than N days |
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `artifact_generation` | integer | — | Optional expected artifact generation; mismatch marks every result stale_generation and reports a top-level error. |
+| `community_ids` | array | — | Optional list (max 500) of integer community ids to verify (including absorbed communities). |
+| `entities` | array | — | List (max 500) of `{id?, name?, file?, start_line?, end_line?}` citation entries; each entry needs at least id or name. |
+| `repo` | string | — | Name of the registered repo. If None, resolves via the artifact-aware ladder: sticky default (set via batho_repos) → sole repo with an artifact → most recently built repo with an artifact (deterministic). See batho_status. |
 
-### Example
+## `batho_capabilities`
 
-```
-batho_gc(repo="myapp", subcommand="prune", older_than=30)
-```
+Return the manifest of server, artifact, vocabulary, and featured tools.
 
-### Output
+USE as a deterministic single-call discovery probe for self-description
+and routing: server identity/version/profile, effective registered
+tools, artifact generation/schema/tables/reconciliation, entity and
+relation vocabularies, metadata key summaries, and feature flags.
+Works without an artifact (artifact.available=false) and never writes
+to disk. DO NOT USE for code-structure queries (use batho_overview or
+batho_query) or raw artifact rows (use batho_table).
 
-Returns GC stats: runs pruned, disk space reclaimed, remaining run count, and fragmentation metrics.
+### Parameters
 
----
-
-## Relationship Filtering
-
-`graph_query`, `trace_path`, and `search_entities` support three relationship-level filters that compose with AND semantics. All filters default to `None` (no filtering) for backward compatibility.
-
-### `symbol_roles`
-
-Filters relationships by the `SymbolRole` bitmask stored on each edge. A relationship is included if **any** of the specified roles match (OR semantics within the parameter).
-
-| Role | Bit | Description |
-|------|-----|-------------|
-| `Definition` | 1 | Relationship defines the target entity |
-| `Import` | 2 | Import statement |
-| `WriteAccess` | 4 | Write access to the target |
-| `ReadAccess` | 8 | Read access to the target |
-| `Generated` | 16 | Auto-generated code |
-| `Declaration` | 32 | Forward declaration |
-| `Dynamic` | 64 | Dynamic dispatch / runtime resolution |
-| `Heuristic` | 128 | Inferred by heuristic, not directly extracted |
-
-Role names are **case-insensitive** (`"writeaccess"`, `"WriteAccess"`, `"WRITEACCESS"` are all valid). Invalid role names return an error listing the valid options.
-
-> **Requires** an artifact built with the `roles` column (Batho v1.4.2+). Older artifacts return a clear error directing you to run `batho build --full`.
-
-### `confidence_threshold`
-
-Filters relationships by their resolution confidence score. Only edges with `confidence >= threshold` are returned or traversed.
-
-<a id="confidence-tiers"></a>
-
-#### Confidence Tiers
-
-| Strategy | Confidence | Description |
-|----------|-----------|-------------|
-| Direct extraction | 1.0 | Captured directly by tree-sitter (no resolution needed) |
-| `exact_match` | 0.95 | Direct dotpath lookup |
-| `stdlib_method` | 0.90 | Stdlib method / module prefix match |
-| `import_map` | 0.85 | Import-map cross-file resolution |
-| `parent_chain` | 0.75 | Parent stub chain building |
-| `scope_qualified` | 0.70 | Caller-scope qualified path |
-| `receiver_type` | 0.65 | Receiver-type inference |
-| `ambiguous` | 0.50 | Multiple equally-plausible candidates (kept for manual review) |
-| `unresolved` | 0.0 | No match found |
-
-The threshold must be between `0.0` and `1.0` inclusive. Use `0.85` for high-confidence edges only, or `0.0` to include everything.
-
-> **Note**: Confidence values are stored as `float32` in Arrow IPC. Values like `0.85` may be stored as `0.84999996` due to binary representation. Use a slightly lower threshold (e.g., `0.84`) if you need to include edges at exact tier boundaries.
-
-### `relation_direction`
-
-Filters relationships by edge direction relative to the entity:
-
-| Value | Behavior |
-|-------|----------|
-| `"outgoing"` | Entity is the **source** (`source_id` matches) |
-| `"incoming"` | Entity is the **target** (`target_id` matches) — enables "who calls X?" queries without inverse relationship types |
-| `"both"` (default for `graph_query`) | No direction filtering |
-| `"outgoing"` (default for `trace_path`) | BFS follows source→target edges |
-| `"incoming"` (trace_path) | Reverse BFS: follows target→source edges |
-| `"both"` (trace_path) | BFS follows edges in either direction |
-
-> **Replaces inverse relationship types**: `relation_direction="incoming"` with `relation_types=["CALLS"]` returns all callers of an entity — equivalent to the legacy `CALLED_BY` type, but without requiring separate edge storage.
-
-### `applied_filters` in Output
-
-All active filters are echoed in `structuredContent.applied_filters`:
-
-```json
-{
-  "applied_filters": {
-    "symbol_roles": ["WriteAccess"],
-    "confidence_threshold": 0.85,
-    "relation_direction": "incoming",
-    "entity_types": ["FUNCTION"],
-    "relation_types": ["CALLS"]
-  }
-}
-```
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `repo` | string | — | Optional repo name or root. If omitted, tries the artifact-aware repo ladder; resolution failures degrade to artifact.available=false. |
 
 ---
 
-## Response Formats
+## `batho_repos`
 
-| Format | Token Efficiency | Use Case |
-|--------|-----------------|----------|
-| `summary` | Most compact | Codebase orientation, architecture overview |
-| `concise` | Balanced | General queries, search results, file graphs |
-| `detailed` | Most verbose | Deep dives with source code, full metadata |
+Manage the MCP repo registry: list, add, remove, or set default.
 
-## Token Budgeting
+### Parameters
 
-All tools accept `max_tokens` (default: 25,000). When output exceeds the budget:
-1. Markdown is truncated with a `[truncated]` marker
-2. `structuredContent.meta.truncated` is set to `true`
-3. Pagination hints are included for follow-up queries
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `action` | string | — | — |
+| `debounce_ms` | integer | — | — |
+| `flush_threshold` | integer | — | — |
+| `max_file_size_kb` | integer | — | — |
+| `max_staleness_ms` | integer | — | — |
+| `name` | string | — | — |
+| `path` | string | — | — |
+| `watch` | boolean | — | — |
+| `watch_mode` | string | — | — |
 
-Token estimation uses a `len(text) / 4` heuristic (approximately 4 characters per token).
+## `batho_maintenance`
 
-## Error Handling
+Run an explicit admin lifecycle action: build, patch, fix, export, gc, or load.
 
-Errors return a `ToolResult` with:
-- **`content`**: `Error: <message>` in plain text (plus an optional `Hint: <hint>` on a new line).
-- **`structuredContent`**: A JSON object containing:
-  ```json
-  {
-    "error": true,
-    "error_type": "CLIENT_ERROR",
-    "message": "Error details",
-    "retryable": false,
-    "hint": "Actionable hint"
-  }
-  ```
+### Parameters
 
-Common errors:
-- `No Batho artifact found at <path>. Run 'batho build' first.`
-- `No repos registered. Use add_repo to register a repo.`
-- `Repo '<name>' not found in registry. Available repos: [...]`
-- `File not indexed: <path>`
-- `Entity not found: <entity_id>`
-- `No patch runs found. Run 'batho patch' first.`
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `action` | string | Yes | — |
+| `artifact_path` | string | — | — |
+| `category` | string | — | — |
+| `deep` | boolean | — | — |
+| `dry_run` | boolean | — | — |
+| `filter_pattern` | string | — | — |
+| `force` | boolean | — | — |
+| `full` | boolean | — | — |
+| `graph_backend` | string | — | — |
+| `include_relationships` | boolean | — | — |
+| `index_id` | string | — | — |
+| `json_mode` | boolean | — | — |
+| `max_file_size_kb` | integer | — | — |
+| `max_workers` | integer | — | — |
+| `older_than` | string | — | — |
+| `output` | string | — | — |
+| `parallel` | boolean | — | — |
+| `phase` | string | — | — |
+| `repo` | string | — | — |
+| `run_uuid` | string | — | — |
+| `subcommand` | string | — | — |
+| `target` | string | — | — |
+| `token_budget` | integer | — | — |
+| `view` | string | — | — |
+
+---
+
+## `batho_session`
+
+Run session lifecycle actions (start, resume, set_repo, end) for a persistent Batho MCP session.
+
+USE to keep a working repo, label, bounded context, and stats across
+calls and restarts; call action="start" before long workflows,
+action="resume" with a session_id to rebind an existing session,
+action="set_repo" to focus a registered repo for zero-argument calls
+(the global registry default stays unchanged), and action="end" when done.
+DO NOT USE for querying code structure (use graph tools), for a
+persistent machine-wide repo preference (use batho_repos(action='set_default')), or for
+read-only inspection (use batho_session_status). Returns a structured
+session snapshot with active-repo resolution, warnings, stats, and
+metadata.
+
+### Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `action` | string | Yes | Lifecycle verb: 'start', 'resume', 'set_repo', or 'end'. |
+| `context` | object | — | Optional bounded JSON object context for 'start' (&lt;=8 KiB, nesting &lt;=4). |
+| `idempotency_key` | string | — | Optional idempotency key for 'start' (&lt;=128 chars). |
+| `label` | string | — | Optional human-readable label for 'start' (&lt;=120 printable chars). |
+| `reason` | string | — | Optional audit reason for 'end' (&lt;=200 chars). |
+| `repo` | string | — | For 'start', optional initial active repo; for 'set_repo', a registered repo name or null to clear. |
+| `session_id` | string | — | Required for 'resume'; optional target session for 'set_repo' and 'end' (defaults to the current bound session). |
+| `ttl_seconds` | integer | — | Optional requested TTL in seconds for 'start'/'resume' (clamped). |
+
+## `batho_session_status`
+
+Show the current session or list the caller's sessions with resolution context.
+
+USE first in long workflows and after restarts to inspect session
+state, active repo, effective zero-argument resolution, stats, and
+recent events without mutating session state. DO NOT USE to
+start/resume/end sessions or change the active repo (use
+batho_session), and do NOT USE for code structure questions (use graph
+tools). Returns a structured session snapshot with effective_resolution
+and server blocks, or sorted summaries for view='all'.
+
+### Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `include_context` | boolean | — | Include bounded context when true (default True). |
+| `include_events` | integer | — | Number of recent events to include (0..100; default 0). |
+| `include_stats` | boolean | — | Include per-tool stats when true (default True). |
+| `session_id` | string | — | Optional session id (defaults to the current bound session). |
+| `view` | string | — | 'current' (default) for one snapshot, or 'all' for owned session summaries. |

@@ -8,18 +8,35 @@ description: "Benchmarks, scaling dimensions, and cache strategy"
 
 ## 10.1 Benchmarks
 
-Performance metrics from production workloads in Batho v2.0.0:
+Performance metrics from production workloads in Batho v2.1.0. Three
+regression gates run in CI on every push/PR
+(`test-and-benchmark-suite/benchmarks/gate_harness.py` and the unified
+benchmark runner, via the `performance-gates` workflow):
+
+| Gate | Budget | Current | Status |
+|------|--------|---------|--------|
+| Cold build (reference repo, 546 files) | ≤60 s | ~50 s | PASS |
+| Patch fixed cost (500/1000-file repos) | ≤3,000 ms | ~2.0–2.4 s | PASS |
+| Stdlib artifact-mode resolution (I1) | exit 0 | 99.7% (355/356) | PASS |
 
 | Metric | Value | Notes |
 |--------|-------|-------|
 | Indexing throughput | ~1,000 files/sec | 8 workers, cached AST |
 | Full build (100K files) | ~3 minutes | Cold start, Python repository |
-| Incremental patch (50 files) | ~1.5 seconds | Content-hash based patch |
+| Incremental patch (50 files) | ~1.5 seconds | Content-hash based patch; fixed cost 2.0–2.4 s (−20–29% vs 2.0.0) |
 | AST Cache hit rate | >95% | Typical pull request size |
 | Memory footprint | ~1.5GB | 100K Python files (InMemoryGraph) |
 | Memory footprint (Arrow) | ~800MB | 100K Python files (ArrowGraph, streaming compaction) |
 | Arrow Bundle size | ~45MB | Compressed Arrow IPC Bundle database |
 | Agent BSG export size | ~3.5MB | 12K token budget |
+
+The 2.1.0 remediation root-caused and fixed the one post-2.0.0 build-time
+regression: the receiver-typing layer's mid-resolution external synthesis
+invalidated the scope manager's module-suffix index cache once per stub
+(~1,386 full global-table rescans per build, ~52 s of redundant work).
+Invalidation is now scoped to first-party `MODULE` defines, and the cold
+build holds the ≤60 s budget while carrying the new review-bundle, report,
+and completion-pass work.
 
 ## 10.2 Scaling Dimensions
 

@@ -15,6 +15,11 @@ grounded in the structured graph.
 | `batho-execute` | Loads spec(s), writes graph-ordered `plan_<name>.md`, implements with pre/post-edit grounding | implemented tasks + verification log |
 | `batho-review` | Verifies implementation against the spec's graph citations | `review_<name>.md` (PASS/GAPS) |
 
+> Artifact refinement (closing review-bundle gaps, community labels/merges/splits)
+> runs through the MCP-first refine workflow — the `batho_refine_plan`,
+> `batho_refine_validate`, and `refine_trial`/`refine_apply` MCP tools plus the
+> `batho refine` CLI — rather than a shipped skill.
+
 ## Install
 
 ```bash

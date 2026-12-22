@@ -76,11 +76,34 @@ Every rule below is derived from patterns already present in the codebase
 
 ## Testing
 
-- pytest; fixtures under `tests/fixtures/`; golden-output files for
-  deterministic pipelines.
+- pytest; the suite is type-scoped under `test-and-benchmark-suite/`:
+  `test-and-benchmark-suite/tests/unit/` (fast, no I/O, 5 s hard
+  cap), `test-and-benchmark-suite/tests/integration/` (builds/CLI/MCP
+  end-to-end, 120 s cap), and
+  `test-and-benchmark-suite/benchmarks/tests/` (benchmark contract tests,
+  30 s cap). Type markers are
+  auto-applied by path via
+  `test-and-benchmark-suite/tests/support/pytest_plugin.py` — never mix
+  types in one file (split instead).
+- Filenames are behaviour-scoped (`test_<module>_<subject>.py`); finding
+  IDs live in `test-and-benchmark-suite/tests/suite_manifest.json`
+  provenance, never in names.
+- fixtures under `test-and-benchmark-suite/tests/fixtures/`; golden-output
+  files for deterministic pipelines; shared helpers in
+  `test-and-benchmark-suite/tests/support/`.
 - Every deterministic pipeline gets a byte-identical golden test.
 - Per-file exception isolation gets a dedicated "one poisoned file" test.
-- Plugin fixtures: `tests/fixtures/plugins/{golden,bad}_plugin.yaml`.
+- Plugin fixtures:
+  `test-and-benchmark-suite/tests/fixtures/plugins/{golden,bad}_plugin.yaml`.
+- Benchmarks: unified runner
+  `python -m test-and-benchmark-suite.benchmarks run --profile quick|ci|full`;
+  workloads/budgets in `test-and-benchmark-suite/benchmarks/`.
+- Suite metrics/report:
+  `python -m test-and-benchmark-suite.tools.suite analyze --check` then
+  `python -m test-and-benchmark-suite.tools.suite report` →
+  `reports/test-suite-report.html`.
+  Agent skill: `.agents/skills/batho-suite` (unified — deterministic
+  pipeline plus the optional non-deterministic LLM analysis phase).
 
 > If a rule of thumb conflicts with performance, measure first — the
 > codebase's fix IDs document every such decision.

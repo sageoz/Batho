@@ -1,8 +1,8 @@
 # Evaluator contract — the val_bpb refinement loop (reference card)
 
-Grounded in `batho/modules/enrich/scoring.py`, `batho/orchestrator/refine_loop.py`,
-and `docs-local/val_bpb.md`. This card exists so the refinement agent NEVER
-reads engine sources — the semantics live here.
+This card is the complete semantic contract of the refinement evaluator.
+It exists so the refinement agent NEVER reads engine sources — everything
+the loop can measure, enforce, and decide is documented here.
 
 ## The score
 
@@ -29,21 +29,20 @@ The last column is **structural eligibility only** — it says which axis a
 trial CAN credit in principle. The per-artifact `feasible` field (next
 subsection) is the ARITHMETIC verdict and **overrides this column at PLAN
 time**: a gap with `feasible: false` is a residual regardless of what this
-table says (the 3rd-run agent hit exactly this apparent conflict — the
-table is not wrong, it is just not the final word).
+table says — the table is not wrong, it is just not the final word.
 
 | gap | prescribed shape | axis it moves | publishable via trial? (structural) |
 |---|---|---|---|
 | A1 `noise_path_entities_not_quarantined` | quarantine | `noise` | yes — structurally; tiny populations are arithmetically infeasible (check `feasible` first) |
 | A2 `generated_or_vendor_files_marked_source` | recategorize | `miscat` | yes — same `feasible` check |
 | A3 `low_category_coverage` | categorize | `taxonomy` | yes — same `feasible` check |
-| A4 `unresolved_stub_density` | quarantine | `stub` (diagnostic only) | **trial-ineligible, apply-publishable** — skip the trial, publish via `refine_apply` with evidence, record the diagnostic residual |
+| A4 `unresolved_stub_density` | quarantine | `stub` (diagnostic only) | **trial-ineligible, apply-publishable** — skip the trial, publish via `batho_refine_apply` with evidence, record the diagnostic residual |
 | B1 `domain_taxonomy_missing` | domain tags | `taxonomy` | yes — same `feasible` check |
 | ratchet (no gap firing) | honest coverage/domain stamps | `taxonomy` | yes when headroom ≥ 5× min_delta |
 
-### The feasibility field (lands with task 18)
+### The feasibility field
 
-Each `refine_report(section="gaps")` entry carries:
+Each `batho_refine_plan(section="gaps")` entry carries:
 
 - `feasible` (bool) — `true` means the gap CAN pass with a good
   candidate (an optimistic upper bound, not a promise); `false` means
@@ -63,7 +62,9 @@ reason (apply-publishable, not trial-creditable).
 ```
 accept(candidate) =
     inputs_comparable            # denominators + component vector match
-  ∧ safety_invariants_pass       # schema validation, selectivity cap (<10%),
+  ∧ safety_invariants_pass       # schema validation, selectivity cap (<10%
+                                 # default; a file may declare its own
+                                 # `selectivity_pct` permit, hard max 50),
                                  # namespace discipline, fixture gate on the
                                  # FULL effective ruleset
   ∧ protected_do_not_regress     # hidden, noise, integrity — tolerance 0
@@ -85,9 +86,14 @@ accept(candidate) =
   legitimate closure for genuinely dead targets.
 - Internal quarantine moves pressure `stub → hidden` (net −0.20/N) — the
   protected axis catches blanket quarantine-floods.
-- Classification is id-prefix/dependency-token based
-  (`gap_report._stub_target_is_external`); there is no resolution action —
-  a plugin cannot create edges or set `stub_resolution_state`.
+- Classification is target-shape based: receiver/relative references
+  and targets rooted in the repo's own package namespaces (derived from
+  its file layout per report) are INTERNAL; dotted foreign namespaces
+  and package-manager-shaped bare names are EXTERNAL; bare simple names
+  are ambiguous and count internal (the conservative direction — VB-4
+  under-credits rather than over-credits quarantine). There is no
+  resolution action — a plugin cannot create edges or set
+  `stub_resolution_state`.
 
 ## RB-1 — the rejected-candidate flip
 
@@ -99,8 +105,34 @@ the next apply. Consequences:
 - **Never edit a plugin file with live hits** (frozen-file rule R2) — a
   rejection flips the WHOLE file, stripping its existing stamps at the
   next apply. Author changes as NEW files.
-- `refine_trial` surfaces the flip via `flipped_files[]`.
+- `batho_refine_trial` surfaces the flip via `flipped_files[]`.
 - Do not un-flip by hand; a substantive edit is a new candidate.
+
+## The retired state — escaping a frozen MIXED file
+
+When a repo restructure kills SOME rules in a file whose other rules
+still carry live hits, the frozen-file rule deadlocks: editing is
+forbidden, deleting strips the live stamps. The escape is migration
+through `state: retired`:
+
+1. Copy the file's LIVE rules VERBATIM (same `rule_id`s — rule identity
+   and stamp continuity live in the rule_id, not the file) into a new
+   plugin file; leave the dead rules behind.
+2. Validate the new file (`batho plugins validate` — per-file, so the
+   overlap-window duplicate ids are intra-plugin-clean).
+3. `batho plugins retire <old-file> --reason "..."` — flips the state
+   text-level (author comments survive). Retired files never load,
+   never shadow, never validate as Stage-0 targets, and never re-enter
+   trial candidate detection — they stay on disk as the audit trail.
+4. Publish via `batho_refine_apply` — the subtractive re-derive unloads the
+   retired file and re-finds the SAME rule_ids in the replacement:
+   byte-identical stamp state, zero entity churn. Verify
+   `entities_updated` is 0 or near-0.
+
+`discarded` vs `retired`: discarded = a REJECTED proposal (RB-1, loop-
+written); retired = a SUPERSEDED document (migration, human-written).
+Both are tombstones inert to every pipeline; the distinction is the
+audit trail.
 
 ## Baseline & budget & stall
 
@@ -123,7 +155,7 @@ the next apply. Consequences:
 
 | outcome | action |
 |---|---|
-| `accepted` | next proposal, or `refine_apply` to publish |
+| `accepted` | next proposal, or `batho_refine_apply` to publish |
 | `rejected` | read `reason`; sharpen ONCE or drop → residual |
 | `no_proposal` | write the emitted work item's plugin; re-run |
 | `stalled` / `budget_exhausted` / `crashed` | STOP and report |

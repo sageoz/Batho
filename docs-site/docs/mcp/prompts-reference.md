@@ -17,21 +17,21 @@ Guides agents through exploring an unfamiliar codebase in a logical sequence.
 - **Parameters**:
   - `repo` (string, optional): Registered repo name.
   - `focus` (string, optional): One of `"architecture"`, `"dependencies"`, `"entry_points"`, `"communities"`. Default is `"architecture"`.
-- **Optimal Tool Sequence**: `list_repos` → `graph_overview` → `graph_query` → `get_file_graph`.
+- **Optimal Tool Sequence**: `batho_repos` → `batho_overview` → `batho_query` → `batho_file`.
 
 ### 2. `understand_function`
 Assists agents in dissecting a specific function, class, or method.
 - **Parameters**:
   - `function_name` (string, required): Name of the function/class/method.
   - `repo` (string, optional): Registered repo name.
-- **Optimal Tool Sequence**: `search_entities` → `get_entity` → `trace_path`.
+- **Optimal Tool Sequence**: `batho_query` → `batho_entity` → `batho_path`.
 
 ### 3. `analyze_file`
 Focuses on analyzing a single file's internal structure and imports.
 - **Parameters**:
   - `file_path` (string, required): File path relative to repo root.
   - `repo` (string, optional): Registered repo name.
-- **Optimal Tool Sequence**: `get_file_graph` → `get_entity` → `graph_query`.
+- **Optimal Tool Sequence**: `batho_file` → `batho_entity` → `batho_query`.
 
 ### 4. `trace_dependency`
 Helps find the calling sequence or dependency chain between two entities.
@@ -39,27 +39,27 @@ Helps find the calling sequence or dependency chain between two entities.
   - `source` (string, required): Source entity name.
   - `target` (string, required): Target entity name.
   - `repo` (string, optional): Registered repo name.
-- **Optimal Tool Sequence**: `search_entities` (for both) → `trace_path`.
+- **Optimal Tool Sequence**: `batho_query` (for both) → `batho_path`.
 
 ### 5. `review_changes`
 Analyzes changes made in the latest patch/build run.
 - **Parameters**:
   - `repo` (string, optional): Registered repo name.
   - `change_kind` (string, optional): Filter by `"added"`, `"removed"`, `"modified"`, or `"renamed"`.
-- **Optimal Tool Sequence**: `get_delta` → `get_entity` → `graph_overview`.
+- **Optimal Tool Sequence**: `batho_changes` → `batho_entity` → `batho_overview`.
 
 ### 6. `impact_analysis`
 Traces the incoming dependents ("blast radius") of a function or class.
 - **Parameters**:
   - `entity_name` (string, required): Target entity name.
   - `repo` (string, optional): Registered repo name.
-- **Optimal Tool Sequence**: `search_entities` → `get_entity` (checking 'Incoming') → `trace_path` → `get_file_graph`.
+- **Optimal Tool Sequence**: `batho_query` → `batho_entity` (checking incoming relations) → `batho_path` → `batho_file`.
 
 ### 7. `architecture_overview`
 Orientation guide to get a fast, token-efficient architectural overview.
 - **Parameters**:
   - `repo` (string, optional): Registered repo name.
-- **Optimal Tool Sequence**: `graph_overview` (in summary mode).
+- **Optimal Tool Sequence**: `batho_overview` (in summary mode) → `batho_query` → `batho_file`.
 
 ---
 

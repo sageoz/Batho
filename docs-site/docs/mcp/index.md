@@ -14,12 +14,13 @@ The Batho MCP (Model Context Protocol) server exposes your codebase's structural
 |-----------|-------------|
 | **Zero-copy reads** | Memory-mapped Arrow IPC — no database, no parsing at query time |
 | **Dual-output** | Compact markdown for the model (34–38% fewer tokens) + structured JSON for programmatic use |
-| **20 tools total (16 default)** | 13 read-only + 3 destructive (default) + 4 admin (opt-in). See [Tool Matrix](#tool-matrix) below. |
+| **Harness-only MCP surface (22 tools)** | Merged reads, path/repos/maintenance, refine trial/apply, and sessions. Legacy `default` profile and legacy tool names are removed. See [Tool Matrix](#tool-matrix) and [Merged Tools](/docs/mcp/tools-reference#merged-tools). |
 | **Tool gating** | Secure-by-default: 4 admin tools disabled. Enable via `batho.yaml`, `--enable-tool` flag, or allowlist. See [Tool Gating](#tool-gating). |
-| **File watcher engine** | Optional per-repo filesystem monitoring with debounced auto-patching. Enable via `add_repo(watch=true)`. See [File Watcher](#file-watcher-engine). |
-| **Relationship filtering** | `symbol_roles`, `confidence_threshold`, and `relation_direction` filters on `graph_query`, `trace_path`, `search_entities`. See [Tools Reference](/docs/mcp/tools-reference#relationship-filtering). |
+| **Durable sessions** | `batho_session` / `batho_session_status` persist working repo, label, bounded context, and stats to a SQLite store — sessions survive server restarts and auto-resume. |
+| **File watcher engine** | Optional per-repo filesystem monitoring with debounced auto-patching. Enable via `batho_repos(action="add", watch=true)`. See [File Watcher](#file-watcher-engine). |
+| **Relationship filtering** | `symbol_roles`, `confidence_threshold`, and `relation_direction` filters on `batho_query`, `batho_path`, and `batho_impact`. See [Tools Reference](/docs/mcp/tools-reference). |
 | **Community detection** | Greedy modularity clustering (`networkx`) produces architectural summaries at build time |
-| **Multi-repo registry** | Register multiple repos via `add_repo` tool — one MCP config entry serves all repos. Registry v3 schema with stable IDs, status tracking, and auto-migration. |
+| **Multi-repo registry** | Register multiple repos via `batho_repos(action="add")` — one MCP config entry serves all repos. Registry v3 schema with stable IDs, status tracking, and auto-migration. |
 | **Incremental updates** | After `batho patch`, the server serves the latest generation — no restart needed |
 | **Token budgeting** | 25K token default with automatic truncation and pagination hints |
 
@@ -33,7 +34,7 @@ flowchart LR
     Arrow --> MCP["MCP Server (stdio)"]
     Registry["~/.batho/mcp-repos.json"] --> MCP
     MCP --> Agent["AI Agent"]
-    Agent -->|add_repo / list_repos| Registry
+    Agent -->|batho_repos| Registry
 
     style Code fill:#e3f2fd,stroke:#1976d2,stroke-width:2px
     style Build fill:#e8f5e9,stroke:#388e3c,stroke-width:2px
@@ -47,65 +48,57 @@ flowchart LR
 
 ## Tool Matrix
 
-### Default-Enabled Tools (16)
+### Harness-Only Tools (22)
 
-| Tool | Purpose | Key Parameters |
-|------|---------|---------------|
-| [`list_repos`](/docs/mcp/tools-reference#list_repos) | List all registered repos with artifact status and entity counts | — |
-| [`add_repo`](/docs/mcp/tools-reference#add_repo) | Register a repository in the MCP registry | `name`, `path`, `watch`, `debounce_ms` |
-| [`remove_repo`](/docs/mcp/tools-reference#remove_repo) | Remove a repository from the registry | `name` |
-| [`graph_overview`](/docs/mcp/tools-reference#graph_overview) | High-level codebase summary: entity counts, relationship breakdown, communities, ambiguous edge count | `repo`, `response_format`, `max_tokens` |
-| [`graph_query`](/docs/mcp/tools-reference#graph_query) | Filtered graph query with file/type/name/role/confidence/direction filters | `repo`, `file_path`, `entity_types`, `relation_types`, `symbol_roles`, `confidence_threshold`, `relation_direction`, `name_pattern`, `limit`, `offset` |
-| [`get_entity`](/docs/mcp/tools-reference#get_entity) | Detailed info for a single entity including relationships | `entity_id`, `repo`, `include_source` |
-| [`trace_path`](/docs/mcp/tools-reference#trace_path) | Shortest path between two entities via BFS with role/confidence/direction filters | `source_entity_id`, `target_entity_id`, `repo`, `max_depth`, `relation_types`, `symbol_roles`, `confidence_threshold`, `relation_direction` |
-| [`get_file_graph`](/docs/mcp/tools-reference#get_file_graph) | All entities and relationships within a file | `file_path`, `repo`, `include_cross_file_refs` |
-| [`file_connectivity`](/docs/mcp/tools-reference#file_connectivity) | File-level dependency connectivity in both directions with external-reference summary | `file_path`, `repo`, `direction`, `include_external`, `min_confidence` |
-| [`search_entities`](/docs/mcp/tools-reference#search_entities) | Substring/regex search across entity names with optional role filter | `query`, `repo`, `entity_types`, `symbol_roles`, `limit` |
-| [`get_delta`](/docs/mcp/tools-reference#get_delta) | Incremental changes from the latest patch run | `repo`, `run_id`, `change_kind`, `file_path` |
-| [`batho_status`](/docs/mcp/tools-reference#batho_status) | Artifact and watcher status for one or all repos (read-only) | `repo` |
-| [`batho_list_runs`](/docs/mcp/tools-reference#batho_list_runs) | List patch/build run IDs for a repo (read-only) | `repo`, `limit` |
-| [`batho_history`](/docs/mcp/tools-reference#batho_history) | Query node-level changes across runs, entities, or files (read-only) | `repo`, `run_id`, `entity_id`, `file_path`, `since` |
-| [`batho_patch`](/docs/mcp/tools-reference#batho_patch) | Run an incremental patch on an existing artifact (destructive) | `repo`, `max_file_size_kb`, `graph_backend` |
-| [`batho_fix`](/docs/mcp/tools-reference#batho_fix) | Run integrity verification and repair (destructive) | `repo`, `deep`, `dry_run`, `target`, `phase`, `parallel` |
+| Tool | Purpose |
+|------|---------|
+| `batho_overview` | Repo orientation, community summary, artifact health |
+| `batho_query` | Unified ranked/filterable search |
+| `batho_entity` | Entity dossier |
+| `batho_file` | File dossier |
+| `batho_impact` | Blast-radius analysis |
+| `batho_context` | Token-budgeted evidence bundle |
+| `batho_path` | Shortest dependency path between entities |
+| `batho_metadata` | Metadata catalog plus profiler presets/filters |
+| `batho_changes` | Deltas, history, run summaries |
+| `batho_communities` | Community summary/cards/candidates/members |
+| `batho_refine_plan` | Refinement loop state/gaps/fitness/journal |
+| `batho_refine_validate` | Inline plugin/decision validation |
+| `batho_refine_trial` | Evaluate one refinement candidate |
+| `batho_refine_apply` | Publish plugin/community refinements |
+| `batho_verify` | Batch entity/file/community verification |
+| `batho_capabilities` | Server/tool/artifact manifest |
+| `batho_status` | Artifact/watcher health |
+| `batho_repos` | Registry list/add/remove/set_default |
+| `batho_table` | Raw artifact table escape hatch |
+| `batho_maintenance` | build/patch/fix/export/gc/load actions |
+| `batho_session` | Durable session lifecycle |
+| `batho_session_status` | Session snapshot/list |
 
-### Admin Tools (4, disabled by default)
-
-| Tool | Purpose | Key Parameters |
-|------|---------|---------------|
-| [`batho_build`](/docs/mcp/tools-reference#batho_build) | Run a full index build (destructive — deletes artifact) | `repo`, `full`, `max_workers`, `max_file_size_kb`, `graph_backend` |
-| [`batho_export`](/docs/mcp/tools-reference#batho_export) | Export a JSON view or Pack artifact (destructive — writes files) | `repo`, `view`, `output`, `index_id`, `filter_pattern`, `category`, `token_budget`, `json_mode`, `include_relationships` |
-| [`batho_load`](/docs/mcp/tools-reference#batho_load) | Unpack a transport artifact ZIP (destructive — overwrites artifact) | `artifact_path`, `repo`, `force` |
-| [`batho_gc`](/docs/mcp/tools-reference#batho_gc) | Run garbage collection and maintenance (destructive — may delete runs) | `repo`, `subcommand`, `run_uuid`, `older_than` |
+Legacy `default` profile and legacy tool names have been removed. Full
+parameter reference: [Merged Tools](/docs/mcp/tools-reference#merged-tools).
 
 ## How It Works
 
 1. **Build** — Run `batho build --root /path/to/repo` to create Arrow IPC artifacts in `.batho/artifact/`
 2. **Start** — Run `batho mcp` to start the stdio-based MCP server (auto-loads `~/.batho/mcp-repos.json`)
 3. **Connect** — Your AI agent (Claude Desktop, Cursor, Windsurf) connects via MCP protocol — one-time config
-4. **Register** — The agent calls `add_repo(name, path)` to register repos in the registry
+4. **Register** — The agent calls `batho_repos(action="add", name=..., path=...)` to register repos in the registry
 5. **Query** — The agent calls tools with `repo="name"` to explore specific repos without reading raw files
 
 The server reads artifacts using zero-copy memory-mapped I/O. No database process, no network calls, no file parsing at query time. Each tool returns dual output: markdown `content` for the model and JSON `structuredContent` for programmatic consumers.
 
 ## Tool Gating
 
-Batho uses a **secure-by-default** tool registration model. Of the 20 total tools, 4 administrative tools are disabled by default to keep the agent's tool surface focused on retrieval and diagnostics:
-
-**Disabled by default** (Tier-3 admin tools):
-- `batho_build` — full rebuild (deletes artifact)
-- `batho_export` — writes export files to disk
-- `batho_load` — overwrites artifact directory
-- `batho_gc` — may delete old run artifacts
-
-### Enabling Admin Tools
+**All 22 harness tools register by default** — nothing is hidden. Administrative lifecycle actions are exposed through `batho_maintenance` with explicit action routing (`build`/`patch`/`fix`/`export`/`gc`/`load`). Two config keys in `batho.yaml` adjust the surface:
 
 **Option 1: `batho.yaml` (blocklist)**
 
 ```yaml
 mcp:
   tools:
-    disabled: []  # Enable all tools (empty blocklist)
-    # Or selectively: disabled: ["batho_gc"]  # keep gc disabled, enable others
+    # Read-only surface for shared or unattended hosts:
+    disabled: ["batho_maintenance", "batho_refine_apply", "batho_refine_trial", "batho_repos", "batho_session"]
 ```
 
 **Option 2: `batho.yaml` (allowlist)**
@@ -113,7 +106,7 @@ mcp:
 ```yaml
 mcp:
   tools:
-    enabled: ["graph_overview", "graph_query", "batho_build"]  # ONLY these register
+    enabled: ["batho_overview", "batho_query", "batho_entity", "batho_file"]  # ONLY these register
 ```
 
 When `enabled` is set, it takes precedence over `disabled` — only the allowlisted tools register.
@@ -121,12 +114,12 @@ When `enabled` is set, it takes precedence over `disabled` — only the allowlis
 **Option 3: CLI flag**
 
 ```bash
-batho mcp --enable-tool batho_build --enable-tool batho_export
+batho mcp --enable-tool batho_session
 ```
 
-### Why Secure-by-Default?
+### Why Gate Tools?
 
-Admin tools can delete artifacts, overwrite files, or trigger expensive builds. In agent-driven workflows, an AI accidentally calling `batho_build --full` could wipe a carefully maintained artifact. The default-disabled set ensures agents can only read and diagnose until you explicitly grant write/destructive permissions.
+Mutating tools can delete artifacts, overwrite files, or trigger expensive builds. In agent-driven workflows on shared or unattended hosts, an AI calling `batho_maintenance(action="build")` at the wrong time could wipe a carefully maintained artifact. Blocklisting the five mutating tools (`batho_maintenance`, `batho_refine_apply`, `batho_refine_trial`, `batho_repos`, `batho_session`) reduces the surface to read-only retrieval and diagnostics.
 
 ## File Watcher Engine
 
@@ -137,7 +130,7 @@ Batho includes an optional file watcher engine (`BathoWatcherEngine`) that monit
 Enable per-repo at registration time:
 
 ```
-add_repo(name="myapp", path="/projects/myapp", watch=true, debounce_ms=2000)
+batho_repos(action="add", name="myapp", path="/projects/myapp", watch=true, debounce_ms=2000)
 ```
 
 | Parameter | Default | Description |

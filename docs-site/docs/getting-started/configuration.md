@@ -66,7 +66,6 @@ Configures hypergraph consistency.
 Top-level parser execution controls.
 - `fail_on_warning`: Stop execution on warning.
 - `strict`: Enable strict mode.
-- `audit_log_enabled`: Write patch audit trails to `run_artifacts` in the database.
 
 ### 7. `dependency`
 Consolidated Dependency Extraction Utility (CDEU) settings.
@@ -74,7 +73,6 @@ Consolidated Dependency Extraction Utility (CDEU) settings.
 - `introspection`:
   - `enabled`: Introspect installed packages. Every manager with an install store is supported: Python (venv), npm (`node_modules`), Cargo (registry cache), Go modules (GOPATH cache), Maven (`~/.m2`) **and** Gradle (`~/.gradle/caches`), Ruby gems (`GEM_HOME`), PHP/Hack composer (`vendor/`), NuGet (`~/.nuget/packages`), Dart pub (`.dart_tool` / `PUB_CACHE`), Julia (depot), R (renv / `R_LIBS_USER`), Haskell (cabal store), Swift SPM (`.build/checkouts`), Zig (zigmod), Erlang (rebar3 `_build`), OCaml (opam), Lua (luarocks), and Perl (local::lib).
   - `mode`: `shallow` (exports only) or `deep` (recursive).
-  - `venv_auto_detect`: Find `.venv` directories automatically.
   - `timeout_seconds`: Timeout for introspecting one package.
   - `full_scan`: **The declared-deps switch.** `true` attempts every declared dependency (subject to the env-skip policy and no-ecosystem classification); `false` attempts only packages in the bundled popular-packages DB. With `false`, deps not in the popular DB are reported as `gate_dropped` in the `dependency_index_complete` build log with a hint to enable `full_scan`. This flag is the only declared-dep bypass — there is no always-introspect bypass.
   - `popular_packages_db_path`: Custom popular packages path.
@@ -83,17 +81,9 @@ Consolidated Dependency Extraction Utility (CDEU) settings.
 - `stdlib`:
   - `enabled`: Index built-in language libraries.
   - `languages`: Languages to index. Defaults to 27 languages: `python`, `javascript`, `typescript`, `go`, `rust`, `c`, `cpp`, `java`, `ruby`, `csharp`, `php`, `kotlin`, `swift`, `scala`, `dart`, `haskell`, `lua`, `r`, `perl`, `julia`, `zig`, `bash`, `objc`, `erlang`, `ocaml`, `hack`, `verilog`. See `batho.yaml.example` for the full list.
-- `cache`:
-  - `enabled`: Cache dependency lookups.
-  - `ttl_days`: Days before dependency cache entries expire.
-- `max_deps_per_manifest`: Limit on dependencies parsed per manifest file.
 
 ### 8. `artifact_blobs`
 Fine-grained control over database size. Disable unused blobs to conserve disk space.
-- `file_artifacts` (blobs written per file):
-  - `bsg_agent_view`: LLM-optimized structural nodes.
-  - `bsg_storage_view`: Full-fidelity delta blobs.
-  - `bsg_rel_view`: Relationships array.
 - `run_artifacts` (blobs written per run):
   - `context_overview`: Metadata summary.
   - `telemetry_metrics`: Timing and counts.
@@ -117,7 +107,6 @@ Configures the BSG rule plugins engine.
 - `custom_rules_dir`: Directory of `*.yaml`/`*.yml` plugin files loaded as custom rules. Unset/null (the default) means the agent layer's plugins dir, **derived dynamically from `paths.artifact_dir`** (default layout `.batho/agent/plugins` — survives rebuilds, may be committed); when absent, the engine falls back to the 2.0.x home `batho-plugins/` and then the legacy `.batho/plugins/`. Empty string disables directory scanning entirely. Each file is fingerprinted individually.
 - `custom_rules_inline`: List of inline custom rules.
 - `strict_validation`: Fail if a rule is invalid.
-- `cache_ttl`: Cache time-to-live for rule evaluations.
 - `fail_on_rule_error`: Fail build on rule execution error.
 
 ### 10. `plugins`
@@ -128,7 +117,6 @@ Plugin-host configuration plus per-rule overrides (e.g., setting a rule severity
 - `fingerprint_in_cache` (default `true`): the plugin-set fingerprint participates in the AST cache variant, so a changed plugin set invalidates stale hook-derived cache entries.
 - `reextract_on_drift` (default `true`): when the plugin fingerprint differs from the previous run, `batho patch` escalates to a full-repo re-extraction so every file's entities are re-stamped under the current plugin set. Set to `false` for warn-only legacy behavior.
 - `telemetry.hooks_metadata` (default `false`): debug flag — stamp `bsg.hooks` (the list of plugin ids that mutated each entity) onto entity metadata.
-- `host.dispatch_order` (default `priority_then_id`): canonical hook dispatch order — priority descending, then `plugin_id` ascending (the only supported value).
 - `overrides`: per-plugin, per-rule field overrides keyed by plugin stem then `rule_id`.
 
 ### 11. `bsg`
@@ -136,10 +124,8 @@ Configures the Batho Structured Graph engine.
 - `parallel`:
   - `enabled`: Enable parallel BSG rendering.
   - `max_workers`: Worker cap (1-32).
-  - `chunk_size`: Files per chunk.
 - `cache`:
   - `enabled`: Cache rendered BSGs.
-  - `max_size_mb`: Memory limit.
   - `ttl_days`: Cache expiry.
 - `symbol_resolution`:
   - `enabled`: Cross-file symbol mapping.
@@ -148,17 +134,10 @@ Configures the Batho Structured Graph engine.
   - `error_recovery`: Continue past tree-sitter parse errors.
   - `skip_comments`: Skip parsing comments.
 - `bidirectional`:
-  - `enabled`: Emit syntax glue for lossless byte-for-byte source reconstruction.
-  - `include_gaps`: Emit `SYNTAX_GLUE` entities.
-  - `verify_integrity`: Cryptographically check SHA-256 integrity on reconstruction.
-  - `storage_view`: Keep raw content in the storage view.
+  - `include_gaps`: Emit `SYNTAX_GLUE` entities (syntax glue for lossless byte-for-byte source reconstruction is always emitted).
 
 ### 12. `extraction`
-Configures the AST parser cache and opt-in entity extraction.
-- `cache`:
-  - `enabled`: Cache parsed AST structures.
-  - `ttl_days`: Expiry for AST entries.
-  - `max_entries`: Max files in the cache.
+Configures opt-in entity extraction.
 - `extract_parameters`: Extract function/method parameters as `PARAMETER` entities (default: `false`). Enabling this can significantly increase entity counts. Note: parameter *type annotations* and return types are always captured in the stored signature regardless of this flag — receiver-type resolution (`svc: GraphService = Depends(...)`, `svc = get_svc()` assignment flow) does not require `extract_parameters: true`.
 - `extract_type_parameters`: Extract generic type parameters (T, K, V) as `TYPE_PARAMETER` entities (default: `false`). Enabling this can significantly increase entity counts.
 - `rationale_markers`: Comment prefixes that promote a standalone comment into a first-class `COMMENT_BLOCK` entity with a `RATIONALE_FOR` edge to the entity it annotates (default: `["WHY:", "NOTE:"]`).
@@ -177,7 +156,7 @@ Configures deterministic seeded community detection (Leiden via `graspologic-nat
 - `ownership_coarsening`: Collapse each same-file ownership tree (the outermost class/struct plus everything it transitively contains) into one indivisible clustering atom, so methods can no longer be torn from their owning class by coupling drift (default `true` — a behavioral change to every partition). Markup/config containment trees (`SECTION`/`SETTING`/`DOCUMENT`) and module layout are never stapled. Disable only as an escape hatch or for A/B measurement.
 - `superhub_degree_percentile`: Entities above this degree percentile are dropped before detection and reattached (by maximum shared edge weight) before small-community absorption (`99`).
 - `generic_dir_blocklist`: Directory names too generic for community labels (`src, lib, app, core, utils, common, shared, helpers, test, tests`).
-- `overview_top_n`: Number of communities shown in `graph_overview` (`12`).
+- `overview_top_n`: Number of communities shown in `batho_overview` (`12`).
 - `domain_grouping`: When `true` (default `false`), entities are pre-grouped by dominant `bsg.*` metadata (`bsg.domain` → `bsg.service_tag` → `bsg.category`, untagged → `(untagged)`) and clustering runs within each domain group, producing domain → community → sub-community trees.
 - `max_card_tokens`: Cap on community-card content (default `200`; ~200 tokens ≈ ~800 chars). Cards are the evidence surface exported to the review bundle — agents adjudicate them and author refinement decisions; there is no machine-driven labeling pass.
 - `refinement_replay`: After every regeneration (build/patch/`batho plugins apply`), re-apply the append-only agent decisions journal (`.batho/agent/journal.jsonl`) onto the fresh communities by membership matching, so applied merges/splits/labels survive rebuilds. Outcomes (replayed / fuzzy / conflict / dead, per entry) surface in `.batho/review/review.md` §Community Review.
@@ -194,9 +173,9 @@ Configures memory usage limits and warnings.
 ### 15. `mcp`
 Configures the MCP server tool registration and gating.
 - `tools`:
-  - `disabled`: Blocklist of tool names NOT to register. When unset, defaults to the secure-by-default set: `["batho_build", "batho_export", "batho_load", "batho_gc"]`. Set to `[]` to enable all tools.
-  - `enabled`: Optional allowlist. If set, ONLY these tools register (overrides `disabled`). Example: `["graph_overview", "graph_query", "batho_build"]`.
-- `toolsets`: Named tool groups resolved to a disabled set, consulted only when `tools.disabled`/`tools.enabled` are both unset (`null` = secure defaults). `true` enables a group, `false` disables it. Groups: `retrieval` (`graph_overview`, `graph_query`, `get_entity`, `trace_path`, `get_file_graph`, `file_connectivity`, `search_entities`, `get_delta`), `diagnostics` (`batho_status`, `batho_list_runs`, `batho_history`), `registry` (`list_repos`, `add_repo`, `remove_repo`), `admin` (`batho_build`, `batho_patch`, `batho_export`, `batho_gc`, `batho_fix`, `batho_load`). Examples: `{admin: true}` exposes everything including Tier-3 admin tools; `{retrieval: true, diagnostics: false, registry: false, admin: false}` is a minimal retrieval-only surface.
+  - `disabled`: Blocklist of tool names NOT to register. All 22 harness tools register by default — nothing is hidden; set e.g. `["batho_maintenance", "batho_refine_apply"]` for a read-only surface.
+  - `enabled`: Optional allowlist. If set, ONLY these tools register (overrides `disabled`). Example: `["batho_overview", "batho_query", "batho_entity"]`.
+- `toolsets`: Legacy key retained for backward-compatible parsing of pre-2.1 configs — **ignored by the harness surface** (the named groups referenced removed legacy tools). Use `tools.disabled`/`tools.enabled` instead.
 
 See [MCP Tool Gating](/docs/mcp#tool-gating) for details.
 
@@ -238,7 +217,7 @@ project:
 
 ### 19. `watch`
 Tuning for the MCP watcher engine's auto-patch triggers. Per-repo overrides live in
-`~/.batho/mcp-repos.json` via `add_repo(name, path, watch=True, watch_mode=..., ...)`.
+`~/.batho/mcp-repos.json` via `batho_repos(action="add", name=..., path=..., watch=true, watch_mode=...)`.
 - `mode`: `auto` (default) adds a git-sentinel trigger layer when the repo resolves a
   git dir — writes to `index`, `HEAD`, `refs/` (stage/commit/checkout/merge) flush the
   pending queue after a short settle delay — falling back to file events in non-git

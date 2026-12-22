@@ -130,6 +130,7 @@ sequenceDiagram
 
 | Interface | Transport | Purpose |
 |-----------|-----------|---------|
-| **CLI** | Terminal | Direct control, scripting, automation, history diffs, integrity repair, gc |
+| **CLI** | Terminal | Direct control, scripting, automation, history diffs, integrity repair, gc, supervised refinement trials (`batho refine`) |
+| **MCP Server** | stdio (Model Context Protocol) | 29 legacy tools + 13 merged read-only tools (profile-gated), durable SQLite-backed sessions with auto-resume, file-watcher auto-patching |
 | **Arrow IPC Bundle** | Arrow / IPC (.batho) | High-performance serialized storage of entities, dependencies, and BSG views |
 | **JSON Export** | JSON Stream | Standard representation for LLM context injection and downstream tool integrations |

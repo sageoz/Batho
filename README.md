@@ -140,7 +140,7 @@ AI coding agents are powerful, but they burn tokens reading files and hallucinat
 |---|---|
 | [**Batho CLI**](#batho-cli) | Command-line interface for building, patching, exporting, and querying the code graph |
 | [**Batho Structured Graph (BSG)**](#batho-structured-graph-bsg) | Tree-sitter-parsed semantic graph capturing functions, classes, modules, and their relationships — calls, imports, inheritance, and overrides |
-| [**MCP Server**](#mcp-server) | Exposes 29 default-profile tools (25 enabled by default; 4 admin tools disabled; 27/23 with sessions disabled) plus 13 merged read-only tools via profiles (harness 18 / harness-apply 20 / all 42 canonical) for structural queries (`get_entity`, `trace_path`, `search_entities`, and more) with built-in file watcher for incremental patching |
+| [**MCP Server**](#mcp-server) | Exposes the 22-tool harness-only MCP surface (merged reads, path/repos/maintenance, refine trial/apply, sessions) with built-in file watcher for incremental patching |
 | [**Batho Skill Pack**](#batho-skill-pack) | 6 pre-configured skills for AI coding agents — one-command install across 22 agents, full spec→implement→review lifecycle |
 | [**Language Support**](#language-support) | 34 languages & config formats — 27 tree-sitter grammars (Python, TypeScript, Rust, Go, Java, C/C++, and more) + 7 native parsers |
 | [**51 Built-in Analysis Plugins**](#51-built-in-analysis-plugins) | 38 auto-loaded core plugins + 13 config-gated external plugins (9 security/quality/optimization interceptors) — with custom rule support |
@@ -268,17 +268,17 @@ Learn more: **[Whitepaper](https://batho.sageoz.org/docs/whitepaper)**
 
 ### MCP Server
 
-Exposes the code graph to AI agents over the Model Context Protocol — retrieval instead of grep. The server reads pre-built `.batho` Arrow IPC artifacts and serves 29 default-profile tools (25 exposed by default; 4 admin tools disabled; 27 tools / 23 exposed when `mcp.sessions.enabled=false`) and 13 merged read-only tools opt-in via profiles (harness 18, harness-apply 20, all 42 canonical), 7 workflow prompts, and 3 resources over stdio transport.
+Exposes the code graph to AI agents over the Model Context Protocol — retrieval instead of grep. The server reads pre-built `.batho` Arrow IPC artifacts and serves the 22-tool harness-only surface, 7 workflow prompts, and 3 resources over stdio transport.
 
 | Field | Detail |
 |---|---|
 | Transport | stdio (MCP standard) |
-| Tools | **29 default profile** (25 enabled by default, 4 admin disabled; 27/23 with sessions disabled) · **42 canonical** with 13 merged tools via `harness` (18) / `harness-apply` (20) / `all` (42) profiles; see `batho://schema` and `batho mcp --profile all --list-tools` |
+| Tools | **22-tool harness-only surface** (batho_overview, batho_query, batho_entity, batho_file, batho_impact, batho_context, batho_path, batho_metadata, batho_changes, batho_communities, batho_refine_plan, batho_refine_validate, batho_refine_trial, batho_refine_apply, batho_verify, batho_capabilities, batho_status, batho_repos, batho_table, batho_maintenance, batho_session, batho_session_status); see `batho://schema` and `batho mcp --profile harness --list-tools` |
 | Prompts | 7 workflow prompts with explicit tool routing |
 | Resources | 3 (`batho://schema`, `batho://repos`, `batho://session`) |
 | Sessions | Durable SQLite sessions; `batho_session` / `batho_session_status`; auto-resume on stdio; zero-argument resolution explicit > session > sticky > sole artifact > most recent > root |
 | File watcher | `--watch` auto-patches on edits (2s debounce, 60s max staleness, 300-file flush threshold) |
-| Multi-repo | `list_repos` / `add_repo` / `remove_repo` registry — one server, many repos |
+| Multi-repo | `batho_repos` registry — one server, many repos |
 | Server instructions | Injected via MCP `initialize` — guides agents to query Batho before grep/read |
 | Learn more | [MCP docs](https://batho.sageoz.org/docs/mcp) · [MCP Tools](#mcp-tools) |
 
@@ -286,7 +286,7 @@ Exposes the code graph to AI agents over the Model Context Protocol — retrieva
 
 | Tier | Count | Default | Learn more |
 |---|---|---|---|
-| **Read-only** | 17 (default profile; +13 merged read-only under `harness`/`harness-apply`/`all`) | Always enabled | [MCP Tools](#mcp-tools) |
+| **Read-only** | 15 merged read-only tools | Always enabled | [MCP Tools](#mcp-tools) |
 | **Mutating (non-admin)** | 8 | Enabled (registry, refinement loop, sessions, agent self-recovery) | [MCP Tools](#mcp-tools) |
 | **Administrative** | 4 | **Disabled** — run in terminal | [Enabling Tier 3](#enabling-tier-3-tools) |
 
@@ -296,45 +296,38 @@ Admin tools are disabled by default because a full rebuild blocks the conversati
 
 ### MCP Tools
 
-Batho exposes **29 MCP tools in the `default` profile** (27 legacy + 2 session) organized into tiers; by default **25** are exposed (the 4 administrative tools are disabled). Tool profiles add **13 merged read-only tools** (`batho_overview`, `batho_query`, `batho_entity`, `batho_file`, `batho_impact`, `batho_context`, `batho_metadata`, `batho_changes`, `batho_communities`, `batho_refine_plan`, `batho_verify`, `batho_capabilities`, `batho_refine_validate`): **`harness` = 18**, **`harness-apply` = 20**, **`all` = 42 canonical tools**. Setting `mcp.sessions.enabled=false` removes the two session tools and restores the legacy 27-tool default surface (23 exposed). The authoritative live list is served at `batho://schema` and `batho mcp --profile <p> --list-tools --json`.
+Batho exposes the **22-tool harness-only MCP surface**: `batho_overview`, `batho_query`, `batho_entity`, `batho_file`, `batho_impact`, `batho_context`, `batho_path`, `batho_metadata`, `batho_changes`, `batho_communities`, `batho_refine_plan`, `batho_refine_validate`, `batho_refine_trial`, `batho_refine_apply`, `batho_verify`, `batho_capabilities`, `batho_status`, `batho_repos`, `batho_table`, `batho_maintenance`, `batho_session`, and `batho_session_status`. Legacy profile/tool support has been removed. Setting `mcp.sessions.enabled=false` removes the two session tools. The authoritative live list is served at `batho://schema` and `batho mcp --profile harness --list-tools --json`.
 
-#### All 29 default-profile tools (13 additional merged tools exist under `harness` / `harness-apply` / `all` profiles)
+#### Harness-only MCP tool catalog
 
-| Tool | Tier | Toolset | Default | Purpose |
-|---|---|---|---|---|
-| `list_repos` | Read-only | registry | Enabled | List all registered repos with status |
-| `add_repo` | Mutating | registry | Enabled | Register a repository in the MCP registry |
-| `remove_repo` | Mutating | registry | Enabled | Remove a repository from the registry |
-| `set_default_repo` | Mutating | registry | Enabled | Pin the sticky default repository for repo-less calls |
-| `graph_overview` | Read-only | retrieval | Enabled | High-level codebase summary: entities, relationships, communities |
-| `graph_query` | Read-only | retrieval | Enabled | Filtered graph query by file, type, or name pattern |
-| `get_entity` | Read-only | retrieval | Enabled | Detailed info for a single entity + relationships |
-| `trace_path` | Read-only | retrieval | Enabled | Shortest path between two entities (BFS) |
-| `get_file_graph` | Read-only | retrieval | Enabled | All entities and relationships in a file |
-| `file_connectivity` | Read-only | retrieval | Enabled | File-level dependency picture in both directions for impact assessment |
-| `search_entities` | Read-only | retrieval | Enabled | Substring/regex search across entity names |
-| `get_delta` | Read-only | retrieval | Enabled | Incremental changes from the latest patch |
-| `get_communities` | Read-only | refinement | Enabled | Community bundle: summary, evidence cards, merge/split candidates, or members |
-| `profile_entities` | Read-only | refinement | Enabled | Grouped entity counts and metadata coverage profiling |
-| `refine_report` | Read-only | refinement | Enabled | Refinement-loop state: score, gaps, rule fitness, journal |
-| `refine_trial` | Mutating | refinement | Enabled | Evaluate a pending plugin candidate in an isolated trial |
-| `refine_apply` | Mutating | refinement | Enabled | Apply plugin metadata and community decisions (dry-run supported) |
-| `read_artifact_table` | Read-only | refinement | Enabled | Raw rows from an allowlisted artifact table (with schema discovery) |
-| `batho_status` | Read-only | diagnostics | Enabled | Artifact status, generation, and run info for a repo |
-| `batho_list_runs` | Read-only | diagnostics | Enabled | List all build/patch runs with metadata |
-| `batho_history` | Read-only | diagnostics | Enabled | Node-level changes across runs, entities, or files |
-| `batho_session` | Mutating | session | Enabled | Start, resume, set_repo, or end a durable MCP session |
-| `batho_session_status` | Read-only | session | Enabled | Current session snapshot or list of owned sessions with effective resolution |
-| `batho_patch` | Mutating | admin | Enabled | Incremental update of an existing artifact after file edits |
-| `batho_fix` | Mutating | admin | Enabled | Verify and repair artifact database integrity |
-| `batho_build` | Administrative | admin | **Disabled** | Full index build (first-time setup or forced rebuild) |
-| `batho_export` | Administrative | admin | **Disabled** | Export a JSON view or Pack artifact to disk |
-| `batho_load` | Administrative | admin | **Disabled** | Unpack a transport `.batho` ZIP into an artifact |
-| `batho_gc` | Administrative | admin | **Disabled** | Garbage collection and database maintenance |
+| Tool | Purpose |
+|---|---|
+| `batho_overview` | Repo orientation, community summary, artifact health |
+| `batho_query` | Unified ranked/filterable search |
+| `batho_entity` | Entity dossier |
+| `batho_file` | File dossier |
+| `batho_impact` | Blast-radius analysis |
+| `batho_context` | Token-budgeted evidence bundle |
+| `batho_path` | Shortest dependency path between entities |
+| `batho_metadata` | Metadata catalog plus profiler presets/filters |
+| `batho_changes` | Deltas, history, run summaries |
+| `batho_communities` | Community summary/cards/candidates/members |
+| `batho_refine_plan` | Refinement loop state/gaps/fitness/journal |
+| `batho_refine_validate` | Inline plugin/decision validation |
+| `batho_refine_trial` | Evaluate one refinement candidate |
+| `batho_refine_apply` | Publish plugin/community refinements |
+| `batho_verify` | Batch entity/file/community verification |
+| `batho_capabilities` | Server/tool/artifact manifest |
+| `batho_status` | Artifact/watcher health |
+| `batho_repos` | Registry list/add/remove/set_default |
+| `batho_table` | Raw artifact table escape hatch |
+| `batho_maintenance` | build/patch/fix/export/gc/load actions |
+| `batho_session` | Durable session lifecycle |
+| `batho_session_status` | Session snapshot/list |
 
-Optional parameters: `include_metadata`/`metadata_keys` expose persisted entity metadata (`bsg.*`); `metadata_filters` filters nodes with metadata predicates (`eq`, `neq`, `exists`, `missing`, `in`, `not_in`, `contains`, `contains_any`, `contains_all`); `fields` projects node fields (including `metadata.<key>`); `get_entity(include_source=true)` returns stored source (capped by `max_source_chars`); `profile_entities` accepts `samples`/`sample_metadata_keys`; and list-like tools include `meta.pagination` (`limit`, `offset`, `total`, `next_offset`, `truncated`). `batho_status` also reports `generation`, `active_tables`, `count_reconciliation`, `metadata_coverage`, `refinement`, and a `server` health block.
+Optional parameters: `include_metadata`/`metadata_keys` expose persisted entity metadata (`bsg.*`); `metadata_filters` filters nodes with metadata predicates (`eq`, `neq`, `exists`, `missing`, `in`, `not_in`, `contains`, `contains_any`, `contains_all`); `fields` projects node fields (including `metadata.<key>`); `get_entity(include_source=true)` returns stored source (capped by `max_source_chars`); `batho_metadata` accepts `samples`/`sample_metadata_keys`; and list-like tools include `meta.pagination` (`limit`, `offset`, `total`, `next_offset`, `truncated`). `batho_status` also reports `generation`, `active_tables`, `count_reconciliation`, `metadata_coverage`, `refinement`, and a `server` health block.
 
-**Sessions:** call `batho_session_status` first in long workflows (especially after restarts). `batho_session action="start" repo="…"` creates a session, `action="set_repo"` focuses a repo for zero-argument calls, and `action="end"` closes it; `set_default_repo` remains the persistent machine-wide default. Zero-argument repo resolution is explicit > session > sticky > sole artifact > most recent > root fallback. Read `batho://session` for a read-only current session snapshot, and see [`mcp.sessions`](#mcp) for config/env/CLI controls (`--session-store`, `--no-session-auto-resume`).
+**Sessions:** call `batho_session_status` first in long workflows (especially after restarts). `batho_session action="start" repo="…"` creates a session, `action="set_repo"` focuses a repo for zero-argument calls, and `action="end"` closes it; `batho_repos action="set_default"` remains the persistent machine-wide default. Zero-argument repo resolution is explicit > session > sticky > sole artifact > most recent > root fallback. Read `batho://session` for a read-only current session snapshot, and see [`mcp.sessions`](#mcp) for config/env/CLI controls (`--session-store`, `--no-session-auto-resume`).
 
 **Mutating (non-admin)** tools modify the registry or artifact but are useful for agent self-recovery and the refinement loop. MCP clients should prompt for confirmation where `destructiveHint=True`; `set_default_repo` is persistent but non-destructive.
 
@@ -346,12 +339,12 @@ Each prompt provides explicit tool routing and negative guidance to prevent hall
 
 | Prompt | Answers | Tool sequence |
 |---|---|---|
-| `explore_codebase` | "What does this codebase do?" | `list_repos` → `graph_overview` → `graph_query` → `get_file_graph` |
-| `understand_function` | "What does X do / how does X work?" | `search_entities` → `get_entity` → `trace_path` |
+| `explore_codebase` | "What does this codebase do?" | `batho_repos` → `batho_overview` → `batho_query` → `batho_file` |
+| `understand_function` | "What does X do / how does X work?" | `batho_query` → `batho_entity` → `batho_path` |
 | `analyze_file` | "What's in file X?" | `get_file_graph` → `get_entity` |
 | `trace_dependency` | "How does A reach B?" | `search_entities` × 2 → `trace_path` |
 | `review_changes` | "What changed in the last patch?" | `get_delta` → `get_entity` → `graph_overview` |
-| `impact_analysis` | "What breaks if I change X?" | `search_entities` → `get_entity` → `trace_path` → `get_file_graph` |
+| `impact_analysis` | "What breaks if I change X?" | `batho_query` → `batho_entity` → `batho_path` → `get_file_graph` |
 | `architecture_overview` | "Quick orientation to an unfamiliar repo" | `graph_overview` (single call, ~200–500 tokens) |
 
 #### Resources
@@ -383,7 +376,7 @@ Three ways to opt in — pick whichever fits your workflow:
 ```yaml
 mcp:
   enabled: true
-  profile: default # default (29) | harness (18) | harness-apply (20) | all (42)
+  profile: default # default (29) | harness (20)
   tools:
     disabled: [] # empty list = all 29 default-profile tools enabled (all=42 includes merged tools)
     # Or enable specific tools only:
@@ -814,9 +807,32 @@ Full configuration reference: **[docs](https://batho.sageoz.org/docs/getting-sta
 git clone https://github.com/sageoz/batho.git
 cd batho
 uv sync --all-groups --all-extras
-uv run pytest
+uv run pytest test-and-benchmark-suite/tests/unit          # fast unit tests (5s hard cap each)
+uv run pytest test-and-benchmark-suite/tests test-and-benchmark-suite/benchmarks/tests  # full suite
 uv run python batho_cli.py --help
 ```
+
+### Test & Benchmark Suite
+
+The suite is organized by type under `test-and-benchmark-suite/`:
+`test-and-benchmark-suite/tests/unit/` (fast, no I/O),
+`test-and-benchmark-suite/tests/integration/` (builds/CLI/MCP end-to-end), and
+`test-and-benchmark-suite/benchmarks/tests/` (benchmark contract tests). Provenance, classification,
+and coverage floors live in `test-and-benchmark-suite/tests/suite_manifest.json`.
+
+```bash
+# unified benchmark runner — 11-workload catalog with budgets
+uv run python -m test-and-benchmark-suite.benchmarks list
+uv run python -m test-and-benchmark-suite.benchmarks run --profile quick
+
+# suite metrics + single-file HTML report
+uv run python -m test-and-benchmark-suite.tools.suite analyze --check
+uv run python -m test-and-benchmark-suite.tools.suite report   # → reports/test-suite-report.html
+```
+
+The agent skill for operating the suite lives at `.agents/skills/batho-suite` —
+one unified skill covering the deterministic pipeline (tests, benchmarks, gaps,
+dead code, report) plus an optional non-deterministic LLM analysis phase.
 
 ---
 

@@ -5,6 +5,13 @@ sidebar_label: Subsystems/Modules
 
 # Module Tests
 
+:::warning Historical reference
+This page describes the pre-restructure test layout and filenames. For the
+current `test-and-benchmark-suite/` layout and commands, see
+[Tests Overview](./index.md).
+:::
+
+
 ### `tests/modules/compression/test_bsg_map.py`
 
 tests/modules/compression/test_bsg_map.py

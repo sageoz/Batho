@@ -1,7 +1,7 @@
 # Gap playbook — the 5 canonical gaps
 
-`build_gap_report` synthesizes at most 5 gap kinds. Each fires only when its
-threshold trips; `refine_report(section="gaps")` lists whichever exist, with counts, samples,
+The engine synthesizes at most 5 gap kinds. Each fires only when its
+threshold trips; `batho_refine_plan(section="gaps")` lists whichever exist, with counts, samples,
 breakdowns, and the suggested rule shape. This playbook maps each gap to its
 hypothesis pattern, rule recipe, and pitfalls. Generate one plugin file per
 gap: `.batho/agent/plugins/gen_<gap-slug>.yaml` (the default
@@ -55,8 +55,8 @@ The gaps in plan order (hygiene first, structure last):
   `actions.metadata` — a rule written in any other shape (flat dict form,
   `equals` instead of `operator: eq`) fails schema validation and simply
   does not exist at evaluation time. No error surfaces at build. Always run
-  `refine_apply(dry_run=True)` before applying, and after apply verify hit
-  counts via `refine_report(section="fitness")` — a zero-hit rule you expected to fire usually means
+  `batho_refine_apply(dry_run=True)` before applying, and after apply verify hit
+  counts via `batho_refine_plan(section="fitness")` — a zero-hit rule you expected to fire usually means
   it never loaded. Operators: `exists`, `eq`, `neq`, `in`, `not_in`,
   `contains_any`, `contains_all`, `length_gt`, `length_lt`, `regex_match` —
   see `vocabulary.md`.
@@ -77,6 +77,7 @@ output — they pollute search, counts, and communities; quarantine them."
 ```yaml
 - rule_id: quarantine-dist-output
   name: Quarantine dist build output
+  description: Build-output directories are never agent-relevant entities.
   severity: info
   priority: 100
   enabled: true
@@ -115,6 +116,7 @@ community weighting stop treating them as code."
 ```yaml
 - rule_id: recat-generated-protobuf
   name: Protobuf output is GENERATED not SOURCE
+  description: Machine-generated protobuf output must not count as first-party source.
   severity: info
   priority: 150
   enabled: true
@@ -152,6 +154,7 @@ trees, fixture dirs) the builtins don't know about in this repo.
 ```yaml
 - rule_id: category-fixtures
   name: Fixture trees are TEST support
+  description: Fixture and testdata trees support tests; they are not production source.
   severity: info
   priority: 200
   enabled: true
@@ -175,8 +178,17 @@ trees, fixture dirs) the builtins don't know about in this repo.
 
 **Reading the gap**: `top_targets` is the decision input — the most-common
 unresolved names, counted. `quarantined_stubs` tells you how much is already
-disposed. `samples` show the id shape (`unresolved:<target>`). Sort the
-targets into two classes:
+disposed. `samples` are STRATIFIED-proportional across target-shape classes
+(`samples_method` names the key; `sample_strata` gives the true per-class
+population counts) — read `sample_strata` FIRST: it is the honest
+distribution. First-party-shaped classes are receiver shapes (`self`,
+`this`, `super`), relative-import shapes, and classes matching the
+target repo's own package namespaces (the report derives
+`first_party_segments` from the repo's file layout — also visible in
+the `stub_disposition` preset's collision section). If the strata are
+dominated by first-party-shaped classes, the population is resolver
+workload — a NeedsEngineChange residual, never quarantinable — no matter
+what any individual sample looks like. Sort the targets into two classes:
 
 1. **Permanently unresolvable** — external library namespaces, stdlib
    ghosts, dynamic-import targets (`org.slf4j.*`, `com.google.*`, pip
@@ -193,14 +205,19 @@ calls — quarantine the class; first-party pending stubs stay pending."
 ```yaml
 - rule_id: quarantine-external-ghosts
   name: Quarantine unresolvable external namespaces
+  description: External library namespace targets can never resolve inside this repo.
   severity: info
   priority: 90
   enabled: true
   matchers:
     entity_types: [external_symbol]
+    metadata_conditions:
+      - key: stub_resolution_state
+        operator: eq
+        value: pending
     name_patterns:
-      - 'unresolved:org.slf4j.*'
-      - 'unresolved:com.google.*'
+      - 'org.slf4j.*'
+      - 'com.google.*'
   actions:
     metadata:
       bsg.generated: true
@@ -210,8 +227,13 @@ calls — quarantine the class; first-party pending stubs stay pending."
 ```
 
 **Pitfalls**:
-- `name_patterns` matches the entity NAME — unresolved stubs need
-  `entity_types: [external_symbol]` plus the `unresolved:` prefix patterns.
+- Stub entity names are the BARE TARGET (`org.slf4j.LoggerFactory`) — the
+  `unresolved:` prefix lives only in entity ids, which matchers never see.
+  A `name_patterns` entry carrying the prefix matches nothing, ever.
+- `entity_types: [external_symbol]` alone also covers dependency-graph
+  symbols (legitimate library entities — never quarantine those); the
+  `stub_resolution_state: pending` condition is what scopes the rule to
+  unresolved stubs.
 - One `name_patterns` entry per top-target namespace, not one giant regex —
   attribution stays readable in rule fitness.
 - This gap almost never closes to zero — pending first-party stubs are
@@ -235,6 +257,7 @@ if the taxonomy is large:
 ```yaml
 - rule_id: domain-billing
   name: Billing domain
+  description: Billing and payments trees form the billing responsibility domain.
   severity: info
   priority: 100
   enabled: true
@@ -259,40 +282,43 @@ if the taxonomy is large:
 - Expect the biggest community-partition reshuffle here. This is fine —
   Phase 5 refines communities AFTER this lands.
 
-**Starter kit** (the local-cymbal final design, generalized — adapt per
-repo; one rule per logical domain, exact patterns first, `**` for
-subtrees):
+**Designing the taxonomy** — derive it from THIS repo, never from a
+template. The inputs: the gap's `top_level_dirs`, the `domain_coverage`
+preset's per-dir counts, and the repo's own README/module layout (the
+target's source tree is sanctioned reading). The method:
 
-- `batho/modules/<area>/**` → `<area>`
-- `batho/cli/**` → `cli`
-- `batho/mcp/**` → `mcp_interface`
-- `sdk/batho_plugin/**` → `plugin_sdk`
-- `tests/modules/<area>/**` → `<area>_tests` (or one `test_verification`
-  rule if the selectivity cap binds)
-- `docs-site/docs/**` → `documentation`
-- `docs-site/*.md|*.ts|*.json` → `documentation_site`
-- `cicd/**` → `cicd`
-- `benchmarks/**` → `benchmarks`
-- `assets/**` → `project_assets`
-- root metadata files (`README.md`, `LICENSE`, `pyproject.toml`,
-  `AGENTS.md`) → `project_metadata`
-- `.github/**` → `automation`
+1. **One domain per responsibility, not per directory.** Read what each
+   top-level dir DOES (a quick skim of representative file names and
+   docstrings answers this); name the domain after the responsibility
+   (`billing`, `auth`, `ingestion`), not the directory literal.
+2. **Container dirs need second-level mapping.** Under `src/`, `sdk/`,
+   `packages/`, `apps/` the namespace lives one level down —
+   `packages/billing/**` → `billing`, not `packages`.
+3. **Exact patterns first, `**` for subtrees** — one rule per logical
+   domain; small files preferred over one big file when the taxonomy is
+   large.
+4. **Coarse non-code buckets.** Root metadata files (`README`, license,
+   project manifests) → one `project_metadata` domain; CI/automation
+   config → one `automation` domain; asset trees → one `project_assets`.
+   Never per-file domains for these — edge-less domains collapse to a
+   single community each, so coarse costs nothing and keeps the L0 tier
+   small.
+5. **Skip junk dirs.** `tests`/`docs` already categorize; `vendor` and
+   generated output should be quarantined, not domained. Domain only
+   first-party source mass.
+
+**Tier granularity — prefer FEWER domains.** Mirrored per-area test
+domains (`<area>_tests` for every `<area>`) DOUBLE the L0 tier and split
+code from its tests, multiplying the Level-D labelling load for no
+structural gain. Prefer merging tests into their source domain unless
+the selectivity cap forces a split; one `test_verification` domain beats
+fifteen mirrored ones. Every domain you stamp becomes a community tier —
+the cost of a fine taxonomy is paid in Phase 5.
 
 Check per-rule selectivity BEFORE validating — the `domain_coverage`
 preset returns per-dir counts sized for this. External symbols without
 file paths cannot be domain-stamped by file rules — they count against
 coverage; say so in the residual note rather than stretching patterns.
-
-**Tier granularity (the run-3 lesson — prefer FEWER domains):** mirrored
-per-area test domains (`mcp_tests`, `graph_tests`, …) DOUBLE the L0 tier
-and split code from its tests — the 3rd run's 38-domain tier doubled the
-Level-D label load. Prefer merging tests into their source domain
-(`tests/modules/mcp/**` → `mcp_interface`) unless the selectivity cap
-forces a split; one `test_verification` domain beats fifteen mirrored
-ones. Also: edge-less domains (metadata files, CI YAML — no CALLS or
-IMPORTS between members) now collapse to ONE community each by the
-detector, so stamping them is cheap — but keep them COARSE (one
-`project_metadata`, one `cicd`) rather than per-file.
 
 ---
 
@@ -300,7 +326,7 @@ detector, so stamping them is cheap — but keep them COARSE (one
 
 | gap | closed when |
 |---|---|
-| A1 | noise-path entities all carry quarantine flags (gap absent from `refine_report(section="gaps")`) |
+| A1 | noise-path entities all carry quarantine flags (gap absent from `batho_refine_plan(section="gaps")`) |
 | A2 | samples recategorized (gap absent) |
 | A3 | category coverage >50% (gap absent) |
 | A4 | density reduced; residual is resolvable-class stubs — record it |
