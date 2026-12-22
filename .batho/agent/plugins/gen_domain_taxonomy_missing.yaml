@@ -1,3 +1,5 @@
+state: retired
+state_reason: "split migration: 17 live src rules copied verbatim to gen_domain_taxonomy_src.yaml; 15 dead legacy tests/** rules superseded by gen_domain_taxonomy_testsuite.yaml remain in this tombstone"
 schema_version: bsg-plugin.v2
 plugin_id: gen_domain_taxonomy_missing
 name: Domain Taxonomy — L0 domain-tier community feed

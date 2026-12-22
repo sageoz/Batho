@@ -1,0 +1,249 @@
+schema_version: bsg-plugin.v2
+plugin_id: gen_domain_taxonomy_src
+name: Domain Taxonomy — engine source domains (migration of gen_domain_taxonomy_missing)
+version: 1.0.0
+enabled: true
+description: >
+  Migration split of gen_domain_taxonomy_missing: the LIVE src-tree rules
+  copied verbatim (same rule_ids — stamp continuity under the subtractive
+  re-derive). The dead legacy tests/** rules were superseded by
+  gen_domain_taxonomy_testsuite and remain in the retired tombstone.
+  Feeds the L0 domain tier (community_detection.domain_grouping ON).
+rules:
+  - rule_id: domain-extraction-src
+    name: Extraction domain (engine source)
+    description: batho/modules/extraction — parser/extractor subsystem stamps bsg.domain=extraction.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns: ['batho/modules/extraction/**']
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: L0 domain-tier community feed"
+        bsg.domain: extraction
+
+  - rule_id: domain-graph-src
+    name: Graph domain (engine source)
+    description: batho/modules/graph — code graph builder/communities stamps bsg.domain=graph.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns: ['batho/modules/graph/**']
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: L0 domain-tier community feed"
+        bsg.domain: graph
+
+  - rule_id: domain-dependency-src
+    name: Dependency domain (engine source)
+    description: batho/modules/dependency — dependency resolution stamps bsg.domain=dependency.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns: ['batho/modules/dependency/**']
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: L0 domain-tier community feed"
+        bsg.domain: dependency
+
+  - rule_id: domain-storage-src
+    name: Storage domain (engine source)
+    description: batho/modules/storage — persistence/arrow bundles stamps bsg.domain=storage.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns: ['batho/modules/storage/**']
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: L0 domain-tier community feed"
+        bsg.domain: storage
+
+  - rule_id: domain-enrich-src
+    name: Enrich domain (engine source)
+    description: batho/modules/enrich — scoring/enrichment stamps bsg.domain=enrich.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns: ['batho/modules/enrich/**']
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: L0 domain-tier community feed"
+        bsg.domain: enrich
+
+  - rule_id: domain-compression-src
+    name: Compression domain (engine source)
+    description: batho/modules/compression — payload compression/tokenization stamps bsg.domain=compression.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns: ['batho/modules/compression/**']
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: L0 domain-tier community feed"
+        bsg.domain: compression
+
+  - rule_id: domain-integrity-src
+    name: Integrity domain (engine source)
+    description: batho/modules/integrity — integrity checks stamps bsg.domain=integrity.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns: ['batho/modules/integrity/**']
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: L0 domain-tier community feed"
+        bsg.domain: integrity
+
+  - rule_id: domain-agent-layer-src
+    name: Agent layer domain (engine source)
+    description: batho/modules/agent_layer — journal/decisions layer stamps bsg.domain=agent_layer.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns: ['batho/modules/agent_layer/**']
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: L0 domain-tier community feed"
+        bsg.domain: agent_layer
+
+  - rule_id: domain-mcp-src
+    name: MCP interface domain (engine source)
+    description: batho/mcp — MCP server/tools interface stamps bsg.domain=mcp_interface.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns: ['batho/mcp/**']
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: L0 domain-tier community feed"
+        bsg.domain: mcp_interface
+
+  - rule_id: domain-orchestrator-src
+    name: Orchestrator domain (engine source)
+    description: batho/orchestrator — build/patch/refine orchestration stamps bsg.domain=orchestrator.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns: ['batho/orchestrator/**']
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: L0 domain-tier community feed"
+        bsg.domain: orchestrator
+
+  - rule_id: domain-cli-src
+    name: CLI domain (engine source)
+    description: batho/cli + batho_cli.py — command-line interface stamps bsg.domain=cli.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns: ['batho/cli/**', 'batho_cli.py']
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: L0 domain-tier community feed"
+        bsg.domain: cli
+
+  - rule_id: domain-core-src
+    name: Core domain (engine source)
+    description: batho/core + batho/utils + batho package root — shared foundation stamps bsg.domain=core.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns: ['batho/core/**', 'batho/utils/**', 'batho/__init__.py']
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: L0 domain-tier community feed"
+        bsg.domain: core
+
+  - rule_id: domain-install-src
+    name: Install domain (engine source)
+    description: batho/install — installer subsystem stamps bsg.domain=install.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns: ['batho/install/**']
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: L0 domain-tier community feed"
+        bsg.domain: install
+
+  - rule_id: domain-documentation
+    name: Documentation domain (docs site)
+    description: docs-site — Docusaurus documentation site stamps bsg.domain=documentation.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns: ['docs-site/**']
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: L0 domain-tier community feed"
+        bsg.domain: documentation
+
+  - rule_id: domain-plugin-sdk
+    name: Plugin SDK domain
+    description: sdk/batho_plugin — plugin SDK (core/external packs) stamps bsg.domain=plugin_sdk.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns: ['sdk/**']
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: L0 domain-tier community feed"
+        bsg.domain: plugin_sdk
+
+  - rule_id: domain-cicd
+    name: CI/CD domain
+    description: cicd + .github/workflows — CI/CD pipelines and workflows stamps bsg.domain=cicd.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns: ['cicd/**', '.github/**']
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: L0 domain-tier community feed"
+        bsg.domain: cicd
+
+  - rule_id: domain-project-metadata
+    name: Project metadata domain (root files)
+    description: Root metadata files (README, LICENSE, pyproject, lockfile, batho.yaml, ...) stamps bsg.domain=project_metadata. Exact filenames — fnmatch globs cross directories.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns: ['README.md', 'AGENTS.md', 'LICENSE', 'CITATION.cff', 'codemeta.json', 'pyproject.toml', 'uv.lock', 'batho.yaml', 'batho.yaml.example']
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: L0 domain-tier community feed"
+        bsg.domain: project_metadata
