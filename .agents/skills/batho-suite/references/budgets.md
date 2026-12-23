@@ -59,3 +59,48 @@ Consequences for authors:
   class. If CI evidence shows fast-band factors drifting systematically
   from ~1.0, recalibrate the reference — one yaml line — rather than
   touching individual budgets.
+- Probing is PER-WORKLOAD, not once per run: machine contention on shared
+  CI drifts over minutes, so a start-of-run probe decorrelates from later
+  measurements. Each result row carries its own `machine_factor` and probe
+  times — this per-run evidence accumulates in `benchmarks-history.jsonl`
+  and is the basis for any future recalibration.
+
+## Enforcement tiers — what wall-clock can and cannot do on shared CI
+
+Measured reality (x64 CI, identical code): cold_build ranged 107–163 s —
+a spread wider than the regression signal it exists to catch (~+50 s for
+the documented redundant-rescan incident class). Machine scaling removes
+the systematic machine-class component, but time-varying contention
+WITHIN a measurement window is physically unremovable from single-shot
+wall-clock. Therefore:
+
+- `enforce: true` is reserved for two kinds of budgets:
+  1. machine-independent invariants (rates, percentages, deterministic
+     work counts) — e.g. stdlib_resolution
+  2. CATASTROPHE-tier time budgets — set so that only a gross algorithmic
+     regression can trip them on any machine class. cold_build at 200 s
+     (nominal, scaled) is the canonical example: healthy measurements span
+     107–163 s across all observed machine classes — including a 155 s
+     reading on a machine whose CPU probed FAST, proof that single-core
+     probe correlation is imperfect for parallel+IO-heavy workloads. The
+     honest sensitivity math: a +50% regression lands at ~160 s on a fast
+     machine (escapes the ~194 s scaled budget) but at ~245 s on a slow
+     one (caught). Only truly gross regressions (+80% and up) trip on all
+     machine classes. Moderate regressions escape CI enforcement —
+     accepted and documented, they were never catchable there; tightening
+     the nominal towards 165 would reintroduce flake failures exactly
+     because probe correlation is imperfect. Fine-grained regression
+     hunting belongs to local development on stable hardware, where the
+     same budgets scale correctly — and CI-level protection for the
+     moderate band comes from statistically-aggregated workloads like
+     patch_fixed_cost, not from single-shot wall-clock.
+- Statistically-aggregated workloads (median across repeats within the
+  measurement, e.g. patch_fixed_cost) may enforce tighter budgets —
+  within-run repetition genuinely reduces noise, unlike re-measuring
+  across workloads.
+- Everything else stays advisory (`enforce: false`): visible in the
+  report and benchmark history, never blocking merges on noise.
+- The long-term fix for tight CI regression enforcement is DETERMINISTIC
+  WORK METRICS (scan counts, parse operations, bytes read) — invariant
+  across machines by construction. When the engine exposes them, prefer
+  them over wall-clock for new enforced budgets.

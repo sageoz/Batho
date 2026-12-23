@@ -215,33 +215,42 @@ def select_benchmarks(budgets: dict, profile: str, ids: str | None) -> list[str]
     return list(budgets.get("profiles", {}).get(profile, catalog.keys()))
 
 
-def _machine_scaling(budgets: dict) -> dict:
-    """Probe the machine and resolve the speed factor for budget scaling.
-
-    The probe measures fixed work that never touches batho code, so an
-    engine regression cannot inflate the factor and normalize itself away.
-    """
+def _scaling_config(budgets: dict) -> dict:
+    """Resolve machine-scaling configuration from budgets.yaml."""
     config = budgets.get("machine_scaling", {}) or {}
     reference = float(config.get("reference_cpu_ms", 0.0) or 0.0)
-    if not config.get("enabled", False) or reference <= 0:
-        return {"scaling_active": False, "factor": 1.0}
+    active = bool(config.get("enabled", False)) and reference > 0
+    return {
+        "active": active,
+        "reference_cpu_ms": reference,
+        "clamp_min": float(config.get("clamp_min", DEFAULT_CLAMP_MIN)),
+        "clamp_max": float(config.get("clamp_max", DEFAULT_CLAMP_MAX)),
+    }
+
+
+def _probe_factor(config: dict) -> dict:
+    """Probe machine speed immediately before a workload measurement.
+
+    Probing per workload rather than once per run keeps the factor local
+    to the measurement window: machine contention on shared CI drifts over
+    minutes, and a start-of-run probe decorrelates from workloads measured
+    later. The probe never imports batho code, so an engine regression
+    cannot inflate the factor and normalize itself away.
+    """
     cpu_ms = probe_cpu_ms()
     io_ms = probe_io_ms()
-    clamp_min = float(config.get("clamp_min", DEFAULT_CLAMP_MIN))
-    clamp_max = float(config.get("clamp_max", DEFAULT_CLAMP_MAX))
     factor = machine_factor(
         cpu_ms,
-        reference,
-        clamp_min=clamp_min,
-        clamp_max=clamp_max,
+        config["reference_cpu_ms"],
+        clamp_min=config["clamp_min"],
+        clamp_max=config["clamp_max"],
     )
+    reference = config["reference_cpu_ms"]
     raw = cpu_ms / reference if reference > 0 and cpu_ms > 0 else 1.0
     return {
-        "scaling_active": True,
         "factor": round(factor, 4),
         "probe_cpu_ms": round(cpu_ms, 2),
         "probe_io_ms": round(io_ms, 2),
-        "reference_cpu_ms": reference,
         "factor_raw": round(raw, 4),
         "clamped": abs(raw - factor) > 1e-9,
     }
@@ -250,15 +259,8 @@ def _machine_scaling(budgets: dict) -> dict:
 def execute(
     budgets: dict, bench_ids: list[str], *, root: Path, generated_at: str, profile: str
 ) -> dict:
-    machine = _machine_scaling(budgets)
-    factor = machine["factor"]
-    if machine["scaling_active"]:
-        print(
-            f"[bench] machine factor {factor:.3f} "
-            f"(probe {machine['probe_cpu_ms']:.1f}ms / reference {machine['reference_cpu_ms']:.1f}ms)",
-            flush=True,
-        )
-    else:
+    scaling = _scaling_config(budgets)
+    if not scaling["active"]:
         print("[bench] machine scaling inactive — nominal budgets", flush=True)
     results = []
     for bench_id in bench_ids:
@@ -266,7 +268,20 @@ def execute(
         if spec is None:
             continue
         print(f"[bench] {bench_id} …", flush=True)
-        results.append(run_benchmark(bench_id, spec, root=root, machine_speed_factor=factor))
+        probe = _probe_factor(scaling) if scaling["active"] else None
+        factor = probe["factor"] if probe else 1.0
+        if probe:
+            print(
+                f"[bench] {bench_id} machine factor {factor:.3f} "
+                f"(cpu probe {probe['probe_cpu_ms']:.1f}ms / io probe {probe['probe_io_ms']:.1f}ms)",
+                flush=True,
+            )
+        row = run_benchmark(bench_id, spec, root=root, machine_speed_factor=factor)
+        if probe:
+            row["machine_factor"] = probe["factor"]
+            row["probe_cpu_ms"] = probe["probe_cpu_ms"]
+            row["probe_io_ms"] = probe["probe_io_ms"]
+        results.append(row)
         print(
             f"[bench] {bench_id} -> {results[-1]['status']} ({results[-1].get('value')})",
             flush=True,
@@ -276,6 +291,13 @@ def execute(
         spec = budgets.get("benchmarks", {}).get(bench_id, {})
         if entry["status"] in ("fail", "timeout") and spec.get("enforce", False):
             enforce_failed += 1
+    machine = {
+        "scaling_active": scaling["active"],
+        "reference_cpu_ms": scaling["reference_cpu_ms"],
+        "clamp_min": scaling["clamp_min"],
+        "clamp_max": scaling["clamp_max"],
+        "probe_scope": "per_workload",
+    }
     bundle = {
         "schema": SCHEMA,
         "run_id": generated_at,

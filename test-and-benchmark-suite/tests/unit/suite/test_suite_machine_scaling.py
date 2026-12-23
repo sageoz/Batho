@@ -100,28 +100,28 @@ class TestHarnessIntegration:
         assert "budget_effective" in row
         assert "scaling_mode" in row
 
-    def test_machine_scaling_disabled_without_reference(self) -> None:
-        from benchmarks.cli import _machine_scaling
+    def test_scaling_config_disabled_without_reference(self) -> None:
+        from benchmarks.cli import _scaling_config
 
-        assert _machine_scaling({})["scaling_active"] is False
-        assert _machine_scaling({"machine_scaling": {"enabled": True}})["scaling_active"] is False
-        assert _machine_scaling(
+        assert _scaling_config({})["active"] is False
+        assert _scaling_config({"machine_scaling": {"enabled": True}})["active"] is False
+        assert _scaling_config(
             {"machine_scaling": {"enabled": False, "reference_cpu_ms": 280.0}}
-        )["scaling_active"] is False
+        )["active"] is False
 
-    def test_machine_scaling_active_probe_shape(self) -> None:
-        from benchmarks.cli import _machine_scaling
+    def test_probe_factor_shape(self) -> None:
+        from benchmarks.cli import _probe_factor, _scaling_config
 
-        machine = _machine_scaling(
+        config = _scaling_config(
             {"machine_scaling": {"enabled": True, "reference_cpu_ms": 280.0}}
         )
-        assert machine["scaling_active"] is True
-        assert machine["factor"] > 0
-        assert machine["probe_cpu_ms"] > 0
-        assert machine["probe_io_ms"] > 0
-        assert machine["reference_cpu_ms"] == 280.0
-        assert "factor_raw" in machine
-        assert "clamped" in machine
+        assert config["active"] is True
+        probe = _probe_factor(config)
+        assert probe["factor"] > 0
+        assert probe["probe_cpu_ms"] > 0
+        assert probe["probe_io_ms"] > 0
+        assert "factor_raw" in probe
+        assert "clamped" in probe
 
     def test_engine_regression_cannot_inflate_factor(self) -> None:
         # the probe source must not import anything from batho — its fixed

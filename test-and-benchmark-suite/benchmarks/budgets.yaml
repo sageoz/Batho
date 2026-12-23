@@ -29,8 +29,8 @@ benchmarks:
   cold_build:
     budget:
       op: <=
-      value: 150.0
-    calibrated_at: '2026-12-22'
+      value: 200.0
+    calibrated_at: '2026-12-23'
     enforce: true
     environment:
       cpu_count: 4
