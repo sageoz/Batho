@@ -28,7 +28,8 @@ batho <command> --help
 | [`mcp`](/docs/cli-reference/mcp-cmd) | Start the Batho MCP server for AI agent integration. |
 | [`install`](/docs/cli-reference/install-cmd) | One-command agent setup — install the skill pack and register the MCP server with every detected coding-agent client. |
 | [`plugins`](/docs/cli-reference/plugins-cmd) | Validate, list, fingerprint, and retro-apply `bsg-plugin.v2` custom rule plugins. |
-| [`communities`](/docs/cli-reference/communities-cmd) | Post-build community operations — list the hierarchy and optionally LLM-label communities. |
+| [`communities`](/docs/cli-reference/communities-cmd) | Post-build community operations — list the hierarchy and apply agent-authored refinement decisions. |
+| [`refine`](/docs/cli-reference/refine-cmd) | Run one supervised refinement trial — evaluate a candidate plugin against the frozen val_bpb evaluator (shadow by default). |
 | `doctor` | Report plugin-host status, worker preload health, and plugin-set drift vs the built artifact. |
 
 ## Global CLI Flags

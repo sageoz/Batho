@@ -61,7 +61,7 @@ Use this if you have a single repo and prefer not to use the registry.
 
 The MCP server resolves which repo to query in this order:
 
-1. **`repo` tool parameter** — `graph_overview(repo="myapp")` (highest priority)
+1. **`repo` tool parameter** — `batho_overview(repo="myapp")` (highest priority)
 2. **Registry default** — First entry in `~/.batho/mcp-repos.json`
 3. **`--root` flag** — `batho mcp --root /path/to/repo` (backward compat)
 4. **Current working directory** — `cd /path/to/repo && batho mcp` (auto-detection)
@@ -148,11 +148,11 @@ After configuring your client, register repos from agent chat:
 
 ```
 User: Add my project at /projects/myapp
-Agent: [calls add_repo(name="myapp", path="/projects/myapp")]
+Agent: [calls batho_repos(action="add", name="myapp", path="/projects/myapp")]
        Registered "myapp" — 892 entities, 312 files. Artifact: ready.
 
 User: What repos are available?
-Agent: [calls list_repos()]
+Agent: [calls batho_repos(action="list")]
        - myapp: /projects/myapp (892 entities, ready)
 ```
 
@@ -162,27 +162,27 @@ The registry is stored at `~/.batho/mcp-repos.json` and persists across server r
 
 After configuring your client, verify the MCP server is working:
 
-1. **Check tool list** — Your AI agent should show 16 Batho tools by default: `list_repos`, `add_repo`, `remove_repo`, `graph_overview`, `graph_query`, `get_entity`, `trace_path`, `get_file_graph`, `file_connectivity`, `search_entities`, `get_delta`, `batho_status`, `batho_list_runs`, `batho_history`, `batho_patch`, `batho_fix`. Four admin tools (`batho_build`, `batho_export`, `batho_load`, `batho_gc`) are disabled by default — see [Tool Gating](/docs/mcp#tool-gating).
+1. **Check tool list** — Your AI agent should show the 22-tool harness-only surface, including `batho_overview`, `batho_query`, `batho_path`, `batho_metadata`, `batho_repos`, `batho_table`, `batho_maintenance`, and `batho_refine_*` tools. Legacy profile/tool support has been removed.
 
-2. **Register a repo** — Ask your agent: "Add repo myapp at /path/to/repo." It should call `add_repo` and confirm registration.
+2. **Register a repo** — Ask your agent: "Add repo myapp at /path/to/repo." It should call `batho_repos(action="add")` and confirm registration.
 
-3. **List repos** — Ask: "What repos are available?" The agent should call `list_repos` and show registered repos with status.
+3. **List repos** — Ask: "What repos are available?" The agent should call `batho_repos(action="list")` and show registered repos with status.
 
-4. **Call `graph_overview`** — Ask: "Give me an overview of myapp." It should call `graph_overview(repo="myapp")` and return entity counts, file list, and community summaries.
+4. **Call `batho_overview`** — Ask: "Give me an overview of myapp." It should call `batho_overview(repo="myapp")` and return entity counts, file list, and community summaries.
 
-5. **Search for a function** — Ask: "Find functions named `main` in myapp." The agent should use `search_entities` with `query="main"` and `repo="myapp"`.
+5. **Search for a function** — Ask: "Find functions named `main` in myapp." The agent should use `batho_query` with `query="main"` and `repo="myapp"`.
 
-6. **Check incremental updates** — After running `batho patch`, call `get_delta` to see what changed. The server serves the latest generation automatically — no restart needed.
+6. **Check incremental updates** — After running `batho patch`, call `batho_changes` to see what changed. The server serves the latest generation automatically — no restart needed.
 
-7. **Test relationship filters** — Ask: "Show me all write-access references in myapp" or "Find all callers of `AuthManager.validate_token`." The agent should use `graph_query` with `symbol_roles=["WriteAccess"]` or `relation_direction="incoming"` respectively. See [Relationship Filtering](/docs/mcp/tools-reference#relationship-filtering) for the full set of filter options.
+7. **Test relationship filters** — Ask: "Show me all write-access references in myapp" or "Find all callers of `AuthManager.validate_token`." The agent should use `batho_query` with `symbol_roles=["WriteAccess"]` or `relation_direction="incoming"` respectively. See the [Tools Reference](/docs/mcp/tools-reference) for the full set of filter options.
 
 ## Troubleshooting
 
 | Issue | Solution |
 |-------|---------|
 | "No Batho artifact found" | Run `batho build --root /path/to/repo` first |
-| "No repos registered" | Call `add_repo(name, path)` from agent chat to register a repo |
-| "Repo not found in registry" | Call `list_repos` to see available repos, then use the correct `repo` name |
+| "No repos registered" | Call `batho_repos(action="add", name=..., path=...)` from agent chat to register a repo |
+| "Repo not found in registry" | Call `batho_repos(action="list")` to see available repos, then use the correct `repo` name |
 | Tools not appearing in client | Restart the client application after editing config |
 | Server crashes on startup | Check that `batho` is on PATH: `which batho` |
 | Stale data after patch | The server auto-invalidates on new generations. If issues persist, restart the server. |
@@ -192,4 +192,4 @@ After configuring your client, verify the MCP server is working:
 
 - [Single-Repo Guide](/docs/mcp/single-repo) — Complete walkthrough with examples
 - [Multi-Repo Guide](/docs/mcp/multi-repo) — Configure multiple repositories
-- [Tools Reference](/docs/mcp/tools-reference) — All 20 tools documented (16 enabled by default)
+- [Tools Reference](/docs/mcp/tools-reference) — All 22 harness-only tools documented

@@ -1,0 +1,5 @@
+Package: polyglotroot
+Version: 1.0.0
+Depends: R (>= 4.0), jsonlite (>= 1.8)
+Imports: methods
+Suggests: testthat

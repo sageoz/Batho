@@ -21,18 +21,24 @@ from pathlib import Path
 from typing import Any
 
 # Root-level files whose writes mark a logical git boundary.
-BOUNDARY_FILES = frozenset({
-    "index",            # staging (git add/rm/commit/reset all write the index)
-    "HEAD",             # commit / branch switch
-    # NOTE: packed-refs is deliberately excluded — gc/repack rewrites it on a
-    # schedule, not a boundary. Ref updates always land as loose refs/** first.
-    # NOTE: FETCH_HEAD is excluded too — `git fetch` (incl. IDE auto-fetch)
-    # writes it without touching the worktree; `git pull` still flushes via
-    # the merge/rebase/index sentinels that follow the fetch.
-    "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "AUTO_MERGE",
-    "ORIG_HEAD",
-    "COMMIT_EDITMSG", "MERGE_MSG",
-})
+BOUNDARY_FILES = frozenset(
+    {
+        "index",  # staging (git add/rm/commit/reset all write the index)
+        "HEAD",  # commit / branch switch
+        # NOTE: packed-refs is deliberately excluded — gc/repack rewrites it on a
+        # schedule, not a boundary. Ref updates always land as loose refs/** first.
+        # NOTE: FETCH_HEAD is excluded too — `git fetch` (incl. IDE auto-fetch)
+        # writes it without touching the worktree; `git pull` still flushes via
+        # the merge/rebase/index sentinels that follow the fetch.
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "AUTO_MERGE",
+        "ORIG_HEAD",
+        "COMMIT_EDITMSG",
+        "MERGE_MSG",
+    }
+)
 
 # Directories whose presence means a composite operation is in progress.
 IN_PROGRESS_DIRS = frozenset({"rebase-merge", "rebase-apply", "sequencer"})
@@ -40,16 +46,29 @@ IN_PROGRESS_DIRS = frozenset({"rebase-merge", "rebase-apply", "sequencer"})
 # Presence of any of these under a git dir means a git mutation is mid-flight.
 HOLD_SENTINELS = (
     "index.lock",
-    "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
-    "rebase-merge", "rebase-apply", "sequencer",
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "rebase-merge",
+    "rebase-apply",
+    "sequencer",
 )
 
 # Watcher-tooling noise and heavy internals — never a signal.
 _DENY_SUBSTRINGS = (".watchman-cookie-",)
-_DENY_PARTS = frozenset({
-    "fsmonitor--daemon", "batho", "objects", "logs", "hooks", "info",
-    "lfs", "worktrees", "modules",
-})
+_DENY_PARTS = frozenset(
+    {
+        "fsmonitor--daemon",
+        "batho",
+        "objects",
+        "logs",
+        "hooks",
+        "info",
+        "lfs",
+        "worktrees",
+        "modules",
+    }
+)
 
 
 def classify(rel_path: str, is_dir: bool = False, event_type: str = "") -> str:

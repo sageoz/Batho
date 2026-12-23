@@ -1,0 +1,358 @@
+schema_version: bsg-plugin.v2
+plugin_id: gen_domain_taxonomy_testsuite
+name: Domain Taxonomy — test-and-benchmark-suite + design-system (post-restructure)
+version: 1.0.0
+enabled: true
+description: >
+  Gap B1 domain_taxonomy_missing — the repo restructure moved tests/ to
+  test-and-benchmark-suite/tests/ and benchmarks/ to
+  test-and-benchmark-suite/benchmarks/, so the sibling
+  gen_domain_taxonomy_missing.yaml test rules (keyed on legacy tests/**
+  paths) cannot hit: 25,029 non-quarantined entities under
+  test-and-benchmark-suite + 25 under design-system lack bsg.domain
+  (artifact gen-141 evidence, domain_coverage preset). Tests merge into
+  their SOURCE domains (run-3 lesson — zero new L0 tiers): every domain
+  stamped here already exists from the sibling plugin. Unit and
+  integration trees mirror the source layout (unit/modules/<area>,
+  integration/modules/<area>, plus mcp/orchestrator/cli/core/install/
+  sdk/utils siblings). Cross-cutting suite infrastructure (architecture,
+  packaging, scripts, suite, determinism, golden, fixtures, support,
+  tools, root files, the 5,159-entity suite_manifest.json document mass)
+  stamps the coarse test_verification domain. design-system/** is
+  markdown documentation — folds into documentation. Frozen-file rule:
+  the sibling file keeps its live stamps; this is a NEW file, not an
+  edit. community_detection.domain_grouping is ON — tags feed the L0 tier.
+rules:
+  # ---- mirrored module areas (unit + integration) → source domains ----
+  - rule_id: domain-testsuite-extraction
+    name: Extraction domain (test suite)
+    description: tests/{unit,integration}/modules/extraction → extraction (merged into source domain).
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'test-and-benchmark-suite/tests/unit/modules/extraction/**'
+        - 'test-and-benchmark-suite/tests/integration/modules/extraction/**'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: test-suite mirror of extraction source domain"
+        bsg.domain: extraction
+
+  - rule_id: domain-testsuite-graph
+    name: Graph domain (test suite)
+    description: tests/{unit,integration}/modules/graph → graph (merged into source domain).
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'test-and-benchmark-suite/tests/unit/modules/graph/**'
+        - 'test-and-benchmark-suite/tests/integration/modules/graph/**'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: test-suite mirror of graph source domain"
+        bsg.domain: graph
+
+  - rule_id: domain-testsuite-dependency
+    name: Dependency domain (test suite)
+    description: tests/{unit,integration}/modules/dependency → dependency (merged into source domain).
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'test-and-benchmark-suite/tests/unit/modules/dependency/**'
+        - 'test-and-benchmark-suite/tests/integration/modules/dependency/**'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: test-suite mirror of dependency source domain"
+        bsg.domain: dependency
+
+  - rule_id: domain-testsuite-storage
+    name: Storage domain (test suite)
+    description: tests/{unit,integration}/modules/storage → storage (merged into source domain).
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'test-and-benchmark-suite/tests/unit/modules/storage/**'
+        - 'test-and-benchmark-suite/tests/integration/modules/storage/**'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: test-suite mirror of storage source domain"
+        bsg.domain: storage
+
+  - rule_id: domain-testsuite-enrich
+    name: Enrich domain (test suite)
+    description: tests/{unit,integration}/modules/enrich → enrich (merged into source domain).
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'test-and-benchmark-suite/tests/unit/modules/enrich/**'
+        - 'test-and-benchmark-suite/tests/integration/modules/enrich/**'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: test-suite mirror of enrich source domain"
+        bsg.domain: enrich
+
+  - rule_id: domain-testsuite-compression
+    name: Compression domain (test suite)
+    description: tests/{unit,integration}/modules/compression → compression (merged into source domain).
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'test-and-benchmark-suite/tests/unit/modules/compression/**'
+        - 'test-and-benchmark-suite/tests/integration/modules/compression/**'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: test-suite mirror of compression source domain"
+        bsg.domain: compression
+
+  - rule_id: domain-testsuite-integrity
+    name: Integrity domain (test suite)
+    description: tests/{unit,integration}/modules/integrity → integrity (merged into source domain).
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'test-and-benchmark-suite/tests/unit/modules/integrity/**'
+        - 'test-and-benchmark-suite/tests/integration/modules/integrity/**'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: test-suite mirror of integrity source domain"
+        bsg.domain: integrity
+
+  - rule_id: domain-testsuite-agent-layer
+    name: Agent layer domain (test suite)
+    description: tests/{unit,integration}/modules/agent_layer → agent_layer (merged into source domain).
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'test-and-benchmark-suite/tests/unit/modules/agent_layer/**'
+        - 'test-and-benchmark-suite/tests/integration/modules/agent_layer/**'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: test-suite mirror of agent_layer source domain"
+        bsg.domain: agent_layer
+
+  # ---- mirrored sibling areas ----
+  - rule_id: domain-testsuite-mcp
+    name: MCP interface domain (test suite)
+    description: tests/{unit,integration}/mcp → mcp_interface (merged into source domain).
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'test-and-benchmark-suite/tests/unit/mcp/**'
+        - 'test-and-benchmark-suite/tests/integration/mcp/**'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: test-suite mirror of mcp_interface source domain"
+        bsg.domain: mcp_interface
+
+  - rule_id: domain-testsuite-orchestrator
+    name: Orchestrator domain (test suite)
+    description: tests/{unit,integration}/orchestrator → orchestrator (merged into source domain).
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'test-and-benchmark-suite/tests/unit/orchestrator/**'
+        - 'test-and-benchmark-suite/tests/integration/orchestrator/**'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: test-suite mirror of orchestrator source domain"
+        bsg.domain: orchestrator
+
+  - rule_id: domain-testsuite-cli
+    name: CLI domain (test suite)
+    description: tests/{unit,integration}/cli → cli (merged into source domain).
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'test-and-benchmark-suite/tests/unit/cli/**'
+        - 'test-and-benchmark-suite/tests/integration/cli/**'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: test-suite mirror of cli source domain"
+        bsg.domain: cli
+
+  - rule_id: domain-testsuite-core
+    name: Core domain (test suite — core + utils)
+    description: tests/{unit,integration}/core and /utils → core (utils merges into core per the source rule).
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'test-and-benchmark-suite/tests/unit/core/**'
+        - 'test-and-benchmark-suite/tests/integration/core/**'
+        - 'test-and-benchmark-suite/tests/unit/utils/**'
+        - 'test-and-benchmark-suite/tests/integration/utils/**'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: test-suite mirror of core source domain"
+        bsg.domain: core
+
+  - rule_id: domain-testsuite-install
+    name: Install domain (test suite)
+    description: tests/{unit,integration}/install → install (merged into source domain).
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'test-and-benchmark-suite/tests/unit/install/**'
+        - 'test-and-benchmark-suite/tests/integration/install/**'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: test-suite mirror of install source domain"
+        bsg.domain: install
+
+  - rule_id: domain-testsuite-sdk
+    name: Plugin SDK domain (test suite)
+    description: tests/{unit,integration}/sdk → plugin_sdk (merged into source domain).
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'test-and-benchmark-suite/tests/unit/sdk/**'
+        - 'test-and-benchmark-suite/tests/integration/sdk/**'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: test-suite mirror of plugin_sdk source domain"
+        bsg.domain: plugin_sdk
+
+  # ---- cross-cutting suite infrastructure → test_verification ----
+  - rule_id: domain-testsuite-verification-areas
+    name: Test verification domain (architecture/packaging/scripts/suite/determinism/golden)
+    description: Cross-cutting verification areas in both trees — architecture finding-registry tests, packaging, scripts, suite harness self-tests, determinism + golden integration lanes.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'test-and-benchmark-suite/tests/unit/architecture/**'
+        - 'test-and-benchmark-suite/tests/integration/architecture/**'
+        - 'test-and-benchmark-suite/tests/unit/packaging/**'
+        - 'test-and-benchmark-suite/tests/integration/packaging/**'
+        - 'test-and-benchmark-suite/tests/unit/scripts/**'
+        - 'test-and-benchmark-suite/tests/integration/scripts/**'
+        - 'test-and-benchmark-suite/tests/unit/suite/**'
+        - 'test-and-benchmark-suite/tests/integration/suite/**'
+        - 'test-and-benchmark-suite/tests/integration/determinism/**'
+        - 'test-and-benchmark-suite/tests/integration/golden/**'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: cross-cutting test verification infrastructure"
+        bsg.domain: test_verification
+
+  - rule_id: domain-testsuite-fixtures-support
+    name: Test verification domain (fixtures + support)
+    description: tests/fixtures + tests/support — fixture trees and shared test helpers.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'test-and-benchmark-suite/tests/fixtures/**'
+        - 'test-and-benchmark-suite/tests/support/**'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: cross-cutting test verification infrastructure"
+        bsg.domain: test_verification
+
+  - rule_id: domain-testsuite-tools
+    name: Test verification domain (suite tooling)
+    description: test-and-benchmark-suite/tools — the suite analyze/report harness.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'test-and-benchmark-suite/tools/**'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: cross-cutting test verification infrastructure"
+        bsg.domain: test_verification
+
+  - rule_id: domain-testsuite-root-files
+    name: Test verification domain (suite root files + manifest)
+    description: Suite-level conftest/init files and suite_manifest.json — the manifest document alone carries ~5.1k structural entities (gen-141 evidence).
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'test-and-benchmark-suite/tests/suite_manifest.json'
+        - 'test-and-benchmark-suite/tests/conftest.py'
+        - 'test-and-benchmark-suite/tests/__init__.py'
+        - 'test-and-benchmark-suite/conftest.py'
+        - 'test-and-benchmark-suite/__init__.py'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: cross-cutting test verification infrastructure"
+        bsg.domain: test_verification
+
+  # ---- benchmarks + design-system ----
+  - rule_id: domain-testsuite-benchmarks
+    name: Benchmarks domain (test-and-benchmark-suite/benchmarks)
+    description: The benchmark harness moved under test-and-benchmark-suite/benchmarks — workloads, lib, gate harness, budget documents.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'test-and-benchmark-suite/benchmarks/**'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: benchmark harness domain"
+        bsg.domain: benchmarks
+
+  - rule_id: domain-design-system-docs
+    name: Documentation domain (design-system)
+    description: design-system/** — 25 markdown DOC entities (design spec for the suite report UI); folds into documentation, no new L0 tier.
+    severity: info
+    priority: 100
+    enabled: true
+    matchers:
+      file_patterns:
+        - 'design-system/**'
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "B1: design-system markdown is documentation"
+        bsg.domain: documentation

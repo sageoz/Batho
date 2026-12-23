@@ -12,7 +12,7 @@ Contracts per stage:
 - ON_POST_PARSE        ctx: + tree_root (AST ALIVE)
 - ON_COMMENT_CLASSIFY  ctx: + comment nodes (AST ALIVE)
 - ON_PROPERTY_CLASSIFY ctx: + property nodes (AST ALIVE)
-- ON_PRE_STUB_CREATE   ctx: + ref text, imported_names → keep/prune verdict
+- ON_PRE_STUB_CREATE   per-reference hook call (should_prune/decide), not ctx dispatch
 - ON_POST_ENTITIES     ctx: + entity buffer (batch, per file) (AST ALIVE)
 - ON_POST_RESOLVE      ctx: graph (no AST)
 - ON_POST_BUILD        ctx: graph (no AST); semantic overlay
@@ -54,10 +54,12 @@ class Stage(Enum):
 # Stages that run inside the extraction worker while tree.root_node is alive.
 # tree-sitter Nodes are process-local C pointers: contexts carrying tree_root
 # or source_bytes must never be pickled or serialized across processes.
-_AST_ALIVE_STAGES = frozenset({
-    Stage.ON_POST_PARSE,
-    Stage.ON_COMMENT_CLASSIFY,
-    Stage.ON_PROPERTY_CLASSIFY,
-    Stage.ON_PRE_STUB_CREATE,
-    Stage.ON_POST_ENTITIES,
-})
+_AST_ALIVE_STAGES = frozenset(
+    {
+        Stage.ON_POST_PARSE,
+        Stage.ON_COMMENT_CLASSIFY,
+        Stage.ON_PROPERTY_CLASSIFY,
+        Stage.ON_PRE_STUB_CREATE,
+        Stage.ON_POST_ENTITIES,
+    }
+)

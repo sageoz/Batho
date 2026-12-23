@@ -1,0 +1,68 @@
+schema_version: bsg-plugin.v2
+plugin_id: gen_unresolved_stub_density
+name: Stub Disposition — quarantine permanently-unresolvable external stubs
+version: 1.0.0
+enabled: true
+description: >
+  Gap A4 unresolved_stub_density (9,261 pending stubs, 12.04% density).
+  Quarantines the permanently-unresolvable external class — stdlib builtins,
+  dynamic attribute calls on runtime objects (loggers, test fixtures, regex
+  matches), and third-party namespaces — while sparing the 1,190
+  first-party-shaped pending stubs (batho.*/self.*/db.*/..models.*) via the
+  canonical lookahead guard. Diagnostic axis (stub): published via
+  refine_apply, never a trial candidate.
+rules:
+  - rule_id: quarantine-stub-bare-unresolvable
+    name: Quarantine bare unresolvable call targets
+    description: >
+      Pending external stubs whose target is a bare name (sorted, write_text,
+      resolve, exists, ...) — stdlib builtins or dynamic locals, can never
+      resolve. First-party prefixes excluded by lookahead guard.
+    severity: info
+    priority: 90
+    enabled: true
+    matchers:
+      entity_types:
+        - external_symbol
+      metadata_conditions:
+        - key: stub_resolution_state
+          operator: eq
+          value: pending
+      regex_patterns:
+        - pattern: '^(?!self\.|batho\.|db\.|\.\.models\.)[A-Za-z_]\w*$'
+          target: name
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "A4: bare unresolved call targets are stdlib/dynamic — unresolvable"
+        bsg.quarantined: true
+      add_usn_tags:
+        - ExternalGhost
+
+  - rule_id: quarantine-stub-dotted-unresolvable
+    name: Quarantine dotted unresolvable attribute-call targets
+    description: >
+      Pending external stubs whose target is a dotted attribute path on a
+      runtime object or third-party namespace (app.call_tool, LOGGER.warning,
+      fastmcp.*, monkeypatch.setattr, ...) — can never resolve. First-party
+      prefixes excluded by lookahead guard.
+    severity: info
+    priority: 90
+    enabled: true
+    matchers:
+      entity_types:
+        - external_symbol
+      metadata_conditions:
+        - key: stub_resolution_state
+          operator: eq
+          value: pending
+      regex_patterns:
+        - pattern: '^(?!self\.|batho\.|db\.|\.\.models\.)[A-Za-z_]\w*\.'
+          target: name
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "A4: dotted unresolved attribute calls on runtime/third-party objects — unresolvable"
+        bsg.quarantined: true
+      add_usn_tags:
+        - ExternalGhost

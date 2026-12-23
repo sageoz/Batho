@@ -12,7 +12,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from batho.cli._utils import create_base_parser
+from batho.cli._utils import add_json_flag, create_base_parser
 
 
 def register_history_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -53,12 +53,7 @@ def register_history_parser(subparsers: argparse._SubParsersAction) -> None:
         type=str,
         help="Bounded history start run ID (only applicable with --entity)",
     )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        default=False,
-        help="Output in machine-readable JSON format",
-    )
+    add_json_flag(parser, help="Output in machine-readable JSON format")
 
     parser.set_defaults(func=cmd_history)
 
@@ -75,7 +70,10 @@ def cmd_history(args: argparse.Namespace) -> int:
     bundle_dir = resolve_bundle_dir(root)
 
     if not (bundle_dir / "meta.json").exists():
-        print(f"No artifact bundle found at {root}. Run: batho build --root {root}", file=sys.stderr)
+        print(
+            f"No artifact bundle found at {root}. Run: batho build --root {root}",
+            file=sys.stderr,
+        )
         return 1
 
     try:
@@ -103,31 +101,36 @@ def _run_type(run_uuid: str) -> str:
 
 def _handle_run_list(db: Any, last: int, output_json: bool) -> int:
     """List the most recent runs, newest first."""
-    runs = db._reader.get_all_runs()
+    runs = db.list_runs()
     runs = sorted(runs, key=lambda r: r.get("started_at") or "", reverse=True)
     shown = runs[: max(last, 0)]
 
     if output_json:
-        print(json.dumps({
-            "runs": [
+        print(
+            json.dumps(
                 {
-                    "run_uuid": r.get("run_uuid", ""),
-                    "run_type": _run_type(r.get("run_uuid", "")),
-                    "started_at": r.get("started_at"),
-                    "completed_at": r.get("completed_at"),
-                    "status": r.get("status"),
-                    "git_commit": r.get("git_commit"),
-                    "git_branch": r.get("git_branch"),
-                    "file_count": r.get("file_count"),
-                    "entity_count": r.get("entity_count"),
-                    "rel_count": r.get("rel_count"),
-                    "duration_ms": r.get("duration_ms"),
-                }
-                for r in shown
-            ],
-            "total": len(runs),
-            "limit": last,
-        }, indent=2))
+                    "runs": [
+                        {
+                            "run_uuid": r.get("run_uuid", ""),
+                            "run_type": _run_type(r.get("run_uuid", "")),
+                            "started_at": r.get("started_at"),
+                            "completed_at": r.get("completed_at"),
+                            "status": r.get("status"),
+                            "git_commit": r.get("git_commit"),
+                            "git_branch": r.get("git_branch"),
+                            "file_count": r.get("file_count"),
+                            "entity_count": r.get("entity_count"),
+                            "rel_count": r.get("rel_count"),
+                            "duration_ms": r.get("duration_ms"),
+                        }
+                        for r in shown
+                    ],
+                    "total": len(runs),
+                    "limit": last,
+                },
+                indent=2,
+            )
+        )
         return 0
 
     if not runs:
@@ -168,13 +171,15 @@ def _handle_run_history(db: Any, run_uuid: str, output_json: bool) -> int:
     for c in changes:
         by_kind[c["change_kind"]].append(c)
 
-    print(f"Run: {run_uuid} (base: {changes[0]['base_run_uuid'] if changes else 'None'})\n")
+    print(
+        f"Run: {run_uuid} (base: {changes[0]['base_run_uuid'] if changes else 'None'})\n"
+    )
 
     kinds_to_show = [
         ("added", "Added nodes:"),
         ("removed", "Removed nodes:"),
         ("modified", "Modified nodes:"),
-        ("renamed", "Renamed nodes:")
+        ("renamed", "Renamed nodes:"),
     ]
 
     has_output = False
@@ -183,7 +188,9 @@ def _handle_run_history(db: Any, run_uuid: str, output_json: bool) -> int:
         if items:
             has_output = True
             print(title)
-            for item in sorted(items, key=lambda x: (x.get("file_path", ""), x["entity_name"])):
+            for item in sorted(
+                items, key=lambda x: (x.get("file_path", ""), x["entity_name"])
+            ):
                 name = item["entity_name"]
                 type_str = item["entity_type"]
                 file_path = item.get("file_path") or f"file_id:{item.get('file_id')}"
@@ -196,7 +203,9 @@ def _handle_run_history(db: Any, run_uuid: str, output_json: bool) -> int:
                     if kind in ("modified", "renamed") and changed
                     else ""
                 )
-                print(f"  - [{type_str}] {name} in {file_path} (ID: {entity_id}{suffix})")
+                print(
+                    f"  - [{type_str}] {name} in {file_path} (ID: {entity_id}{suffix})"
+                )
             print()
 
     if not has_output:
@@ -204,7 +213,9 @@ def _handle_run_history(db: Any, run_uuid: str, output_json: bool) -> int:
     return 0
 
 
-def _handle_entity_history(db: Any, entity_id: str, since_run_uuid: str | None, last: int, output_json: bool) -> int:
+def _handle_entity_history(
+    db: Any, entity_id: str, since_run_uuid: str | None, last: int, output_json: bool
+) -> int:
     """Fetch and display history of a single entity."""
     since_completed_at = None
     if since_run_uuid:
@@ -290,5 +301,7 @@ def _handle_file_history(db: Any, rel_path: str, last: int, output_json: bool) -
         print()
 
     if len(transition_order) > max(last, 0):
-        print(f"showing {max(last, 0)} of {len(transition_order)} transitions (--last N to adjust)")
+        print(
+            f"showing {max(last, 0)} of {len(transition_order)} transitions (--last N to adjust)"
+        )
     return 0

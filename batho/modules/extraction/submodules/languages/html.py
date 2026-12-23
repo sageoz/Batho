@@ -20,8 +20,18 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from batho.modules.extraction.extractor import MarkupConfigExtractor
-from batho.core.schemas import Entity, EntityType, Relationship, RelationshipType, SymbolRole
+from batho.core.schemas import (
+    Entity,
+    EntityType,
+    Relationship,
+    RelationshipType,
+    SymbolRole,
+)
+from batho.modules.extraction.extractor import (
+    MarkupConfigExtractor,
+    build_char_to_byte_offsets,
+    make_line_resolver,
+)
 
 # Precompiled regex patterns for performance
 _TAG_PATTERN = re.compile(
@@ -32,7 +42,7 @@ _TAG_PATTERN = re.compile(
 )
 _ATTR_PATTERN = re.compile(
     r"([a-zA-Z][a-zA-Z0-9\-:]*)"  # Attribute name
-    r'=(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))',  # Value
+    r'(?:=(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+)))?',  # Optional value (boolean attrs)
 )
 _TITLE_PATTERN = re.compile(r"<title>([^<]*)</title>", re.IGNORECASE)
 _LINK_PATTERN = re.compile(
@@ -61,51 +71,28 @@ class HTMLExtractor(MarkupConfigExtractor):
 
         try:
             content = source.decode("utf-8")
+            byte_offsets = build_char_to_byte_offsets(content)
+            get_line_from_offset = make_line_resolver(content)
 
-            def _byte_offset(idx: int) -> int:
-                return len(content[:idx].encode("utf-8"))
-
-            # Parse HTML tags using regex (lightweight approach)
-            # Matches: <tag attr="value" ...>
-            tag_pattern = re.compile(
-                r"<([a-zA-Z][a-zA-Z0-9]*)"  # Tag name
-                r"([^>]*)"  # Attributes
-                r"(/?)>",  # Self-closing
-                re.IGNORECASE,
-            )
-
-            # Track line positions
             lines = content.split("\n")
-            line_offsets = [0]
-            for line in lines:
-                line_offsets.append(line_offsets[-1] + len(line) + 1)
-
-            def get_line_from_offset(offset: int) -> int:
-                """Find line number from byte offset."""
-                for i, o in enumerate(line_offsets):
-                    if o > offset:
-                        return i
-                return len(lines)
-
-            # Track entity IDs for relationship building
-            self._entity_ids: dict[str, Entity] = {}
 
             for match in _TAG_PATTERN.finditer(content):
                 tag_name = match.group(1).lower()
                 attrs_str = match.group(2)
                 is_self_closing = match.group(3) == "/"
 
-                start_byte = match.start()
-                end_byte = match.end()
-                start_line = get_line_from_offset(start_byte)
-                end_line = get_line_from_offset(end_byte)
+                start_char = match.start()
+                end_char = match.end()
+                start_byte = byte_offsets[start_char]
+                end_byte = byte_offsets[end_char]
+                start_line = get_line_from_offset(start_char)
+                end_line = get_line_from_offset(end_char)
 
                 # Parse attributes into dict
                 element_attributes = {}
                 if attrs_str:
                     for attr_match in _ATTR_PATTERN.finditer(attrs_str):
                         attr_name = attr_match.group(1).lower()
-                        # Get the value (can be in quotes or unquoted)
                         attr_value = (
                             attr_match.group(2)
                             or attr_match.group(3)
@@ -131,7 +118,6 @@ class HTMLExtractor(MarkupConfigExtractor):
                     },
                 )
                 entities.append(element)
-                self._entity_ids[f"{tag_name}:{start_byte}"] = element
 
                 # DO NOT create separate ATTRIBUTE entities - stored in metadata
 
@@ -178,9 +164,8 @@ class HTMLExtractor(MarkupConfigExtractor):
 
         try:
             content = source.decode("utf-8")
-
-            def _byte_offset(idx: int) -> int:
-                return len(content[:idx].encode("utf-8"))
+            byte_offsets = build_char_to_byte_offsets(content)
+            get_line_from_offset = make_line_resolver(content)
 
             # Build entity lookup
             elements = {e.name: e for e in entities if e.type == EntityType.ELEMENT}
@@ -208,9 +193,9 @@ class HTMLExtractor(MarkupConfigExtractor):
                 href = match.group(1)
                 if href.startswith(("http://", "https://", "//")):
                     # External link
-                    line_no = content[: match.start()].count("\n") + 1
-                    ref_start = _byte_offset(match.start())
-                    ref_end = _byte_offset(match.end())
+                    line_no = get_line_from_offset(match.start())
+                    ref_start = byte_offsets[match.start()]
+                    ref_end = byte_offsets[match.end()]
                     if doc:
                         relationships.append(
                             self._create_relationship(
@@ -227,9 +212,9 @@ class HTMLExtractor(MarkupConfigExtractor):
             # Extract IMPORTS_STYLE relationships (stylesheet links)
             for match in _STYLE_PATTERN.finditer(content):
                 stylesheet = match.group(1)
-                line_no = content[: match.start()].count("\n") + 1
-                ref_start = _byte_offset(match.start())
-                ref_end = _byte_offset(match.end())
+                line_no = get_line_from_offset(match.start())
+                ref_start = byte_offsets[match.start()]
+                ref_end = byte_offsets[match.end()]
                 if doc:
                     relationships.append(
                         self._create_relationship(
@@ -243,7 +228,11 @@ class HTMLExtractor(MarkupConfigExtractor):
                         )
                     )
 
-        except UnicodeDecodeError:
-            pass
+        except UnicodeDecodeError as e:
+            self.logger.debug(
+                "html_references_decode_error",
+                filepath=filepath,
+                error=str(e),
+            )
 
         return relationships

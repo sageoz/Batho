@@ -1,0 +1,248 @@
+benchmarks:
+  artifact_size:
+    budget:
+      op: <=
+      value: 2097830.0
+    calibrated_at: '2026-12-22'
+    enforce: false
+    environment:
+      cpu_count: 10
+      machine: arm64
+      platform: Darwin
+      python: 3.12.12
+    implemented: true
+    metric: artifact_bytes
+    module: compression
+    repeats: 1
+    timeout_s: 180
+    unit: bytes
+  cli_startup:
+    budget:
+      op: <=
+      value: 1000.0
+    enforce: false
+    metric: p95_ms
+    module: cli
+    repeats: 5
+    timeout_s: 60
+    unit: ms
+  cold_build:
+    budget:
+      op: <=
+      value: 150.0
+    calibrated_at: '2026-12-22'
+    enforce: true
+    environment:
+      cpu_count: 4
+      machine: x86_64
+      platform: Darwin
+      python: 3.12.12
+    implemented: true
+    metric: engine_seconds
+    module: orchestrator
+    phases:
+    - deps
+    - extract
+    - graph
+    - bsg
+    - persist
+    repeats: 1
+    timeout_s: 1200
+    unit: s
+  cold_build_memory:
+    budget:
+      op: <=
+      value: 249.8
+    calibrated_at: '2026-12-22'
+    enforce: false
+    environment:
+      cpu_count: 10
+      machine: arm64
+      platform: Darwin
+      python: 3.12.12
+    implemented: true
+    metric: peak_rss_mb
+    module: orchestrator
+    repeats: 1
+    timeout_s: 1200
+    unit: mb
+  community_detection:
+    budget:
+      op: <=
+      value: 5000.0
+    enforce: false
+    metric: duration_ms
+    module: graph
+    repeats: 3
+    timeout_s: 300
+    unit: ms
+  community_refine_replay:
+    budget:
+      op: <=
+      value: 50.0
+    calibrated_at: '2026-12-22'
+    enforce: false
+    environment:
+      cpu_count: 10
+      machine: arm64
+      platform: Darwin
+      python: 3.12.12
+    implemented: true
+    metric: p95_ms
+    module: graph
+    repeats: 3
+    timeout_s: 180
+    unit: ms
+  extraction_throughput:
+    budget:
+      op: '>='
+      value: 19908.0
+    calibrated_at: '2026-12-22'
+    enforce: false
+    environment:
+      cpu_count: 10
+      machine: arm64
+      platform: Darwin
+      python: 3.12.12
+    implemented: true
+    metric: entities_per_s
+    module: extraction
+    repeats: 3
+    timeout_s: 300
+    unit: eps
+  graph_resolution:
+    budget:
+      op: '>='
+      value: 95.0
+    enforce: false
+    implemented: true
+    metric: resolution_rate
+    module: graph
+    repeats: 3
+    timeout_s: 300
+    unit: percent
+  mcp_query_latency:
+    budget:
+      op: <=
+      value: 21.0
+    calibrated_at: '2026-12-22'
+    enforce: false
+    environment:
+      cpu_count: 4
+      machine: x86_64
+      platform: Darwin
+      python: 3.12.12
+    implemented: true
+    metric: p95_ms
+    module: mcp
+    repeats: 5
+    timeout_s: 180
+    unit: ms
+  mcp_write_lock_latency:
+    budget:
+      op: <=
+      value: 250.0
+    calibrated_at: '2026-12-22'
+    enforce: false
+    environment:
+      cpu_count: 10
+      machine: arm64
+      platform: Darwin
+      python: 3.12.12
+    implemented: true
+    metric: contended_p95_ms
+    module: mcp
+    repeats: 5
+    timeout_s: 180
+    unit: ms
+  patch_fixed_cost:
+    budget:
+      op: <=
+      value: 5600.0
+    calibrated_at: '2026-12-22'
+    enforce: true
+    environment:
+      cpu_count: 4
+      machine: x86_64
+      platform: Darwin
+      python: 3.12.12
+    implemented: true
+    metric: fixed_cost_ms
+    module: orchestrator
+    repeats: 2
+    timeout_s: 1800
+    unit: ms
+  refine_plugins_apply:
+    budget:
+      op: <=
+      value: 1500.0
+    calibrated_at: '2026-12-22'
+    enforce: false
+    environment:
+      cpu_count: 10
+      machine: arm64
+      platform: Darwin
+      python: 3.12.12
+    implemented: true
+    metric: p95_ms
+    module: orchestrator
+    repeats: 3
+    timeout_s: 300
+    unit: ms
+  stdlib_resolution:
+    budget:
+      op: '>='
+      value: 95.0
+    enforce: false
+    metric: i1_resolution_rate
+    module: dependency
+    repeats: 1
+    timeout_s: 300
+    unit: percent
+  storage_roundtrip:
+    budget:
+      op: '>='
+      value: 103.5
+    calibrated_at: '2026-12-22'
+    enforce: false
+    environment:
+      cpu_count: 10
+      machine: arm64
+      platform: Darwin
+      python: 3.12.12
+    implemented: true
+    metric: write_mb_s
+    module: storage
+    repeats: 3
+    timeout_s: 300
+    unit: mbps
+profiles:
+  ci:
+  - cold_build
+  - patch_fixed_cost
+  - stdlib_resolution
+  - cli_startup
+  - mcp_query_latency
+  - refine_plugins_apply
+  - community_refine_replay
+  - mcp_write_lock_latency
+  full:
+  - cold_build
+  - patch_fixed_cost
+  - stdlib_resolution
+  - extraction_throughput
+  - graph_resolution
+  - community_detection
+  - storage_roundtrip
+  - mcp_query_latency
+  - cli_startup
+  - cold_build_memory
+  - artifact_size
+  - refine_plugins_apply
+  - community_refine_replay
+  - mcp_write_lock_latency
+  quick:
+  - stdlib_resolution
+  - cli_startup
+  - community_detection
+schema: batho.benchmark.budgets.v1

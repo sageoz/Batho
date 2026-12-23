@@ -14,7 +14,23 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from batho.core.config import set_active_root
+from batho.core.config import get_config_for_root
+from batho.modules.storage.arrow_bundle.writer import (
+    AGENT_METADATA_EXTRA_KEYS,
+    STUB_POSTPASS_META_KEYS,
+)
+from batho.orchestrator.lifecycle import (
+    LockContendedError,
+    create_run_handle,
+    finalize_run_enrich,
+    mark_run_failed,
+    refresh_communities,
+    repo_mutation_lock,
+)
+from batho.orchestrator.shared import (
+    clear_communities_ipc,
+    load_graph_from_artifact,
+)
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="orchestrator.plugins_apply")
@@ -44,95 +60,67 @@ class PluginsApplyResult:
     warnings: list[str] = field(default_factory=list)
 
 
-def _load_graph_from_artifact(
-    db: Any,
-    run_internal_id: int,
-    root: Path,
-    include_storage: bool = True,
-) -> tuple[Any, dict[str, dict[str, Any]], dict[str, Any], dict[str, str]]:
-    """Rebuild the in-memory graph + per-file bookkeeping from run artifacts.
+_PERSISTED_MATCHER_META_KEYS = AGENT_METADATA_EXTRA_KEYS
 
-    Returns (graph, file_views, tracking, eid_to_relfile) where file_views maps
-    repo-relative path -> {"entities": [Entity], "rels": [dict]} and
-    eid_to_relfile maps entity_id -> repo-relative file path.
+_RULE_OWNED_META_KEEP = frozenset({"bsg.index_id", "bsg.language", "bsg.hooks"})
 
-    ``include_storage=False`` skips raw_content/raw_bytes — use it for
-    read-only consumers (gap profile, score, fixture gate) to avoid
-    materializing every file's contents.
+
+def _community_structure_signature(graph: Any, include_domain_keys: bool) -> str:
+    """Stable digest of the graph inputs that can change community structure.
+
+    Rule-only metadata is otherwise excluded: it may affect future label
+    cards, but it does not require discarding the refined community partition.
     """
-    from batho.core.schemas import Entity, Relationship
-    from batho.modules.graph.builder.codegraph import InMemoryGraph
+    import hashlib
+    import json
 
-    artifacts = db.get_file_artifacts(run_internal_id, include_storage=include_storage)
-    tracking = db.get_all_file_tracking()
+    from batho.core.schemas import entity_is_quarantined
 
-    entities_by_id: dict[str, Entity] = {}
-    file_views: dict[str, dict[str, Any]] = {}
-    eid_to_relfile: dict[str, str] = {}
-    all_rels: list[Relationship] = []
+    def _scalar(value: Any) -> Any:
+        if isinstance(value, (str, int, float, bool)) or value is None:
+            return value
+        if isinstance(value, (list, tuple)):
+            return [_scalar(v) for v in value]
+        if isinstance(value, dict):
+            return {str(k): _scalar(v) for k, v in sorted(value.items())}
+        return repr(value)
 
-    for artifact in artifacts:
-        file_path = artifact["file_path"]
-        abs_fp = str((root / file_path).resolve())
-        g = artifact.get("graph") or {}
-        ents: list[Entity] = []
-        for e in g.get("entities") or []:
-            e["file"] = abs_fp
-            if e.get("leading_whitespace") is None:
-                e["leading_whitespace"] = ""
-            if e.get("trailing_whitespace") is None:
-                e["trailing_whitespace"] = ""
-            try:
-                ent = Entity.from_dict(e)
-            except Exception as exc:
-                LOGGER.debug(
-                    "plugins_apply_entity_restore_skipped",
-                    file=abs_fp,
-                    error=str(exc),
-                )
-                continue
-            entities_by_id[ent.id] = ent
-            eid_to_relfile[ent.id] = file_path
-            ents.append(ent)
-
-        file_rels: list[dict] = []
-        for r in g.get("relationships") or []:
-            file_rels.append(r)
-            try:
-                all_rels.append(Relationship.from_dict(r))
-            except Exception as exc:
-                LOGGER.debug(
-                    "plugins_apply_relationship_restore_skipped",
-                    file=abs_fp,
-                    error=str(exc),
-                )
-                continue
-
-        file_views[file_path] = {"entities": ents, "rels": file_rels}
-
-    graph = InMemoryGraph(entities=entities_by_id, relationships=all_rels)
-    return graph, file_views, tracking, eid_to_relfile
-
-
-# Extraction-metadata keys persisted in agent_views alongside bsg.* —
-# mirrors writer._AGENT_METADATA_EXTRA_KEYS. Rule matchers/when-clauses
-# referencing any other non-bsg key silently miss post-roundtrip.
-_PERSISTED_MATCHER_META_KEYS = frozenset(
-    {"decorators", "docstring", "invocation_snippet"}
-)
-
-# Rule-owned metadata is re-derived wholesale on every apply; stripping it
-# first keeps `plugins apply` subtractive — removing/renaming a rule removes
-# its stamps. `bsg.index_id` is the extraction run nonce, not rule-owned.
-# T21: `bsg.language` is hook-stamped at the AST stage (E2, spec §6.2) —
-# `plugins apply` cannot re-derive it without an AST, so it is preserved
-# alongside the nonce. `bsg.hooks` is hook-owned provenance for the same
-# reason: apply never re-runs hooks, so stripping it would lose the record
-# while the hook-derived bare keys it describes (access_type, rationale_kind,
-# marker_comment, line_scan_fallback) survive untouched by this strip.
-_RULE_OWNED_META_KEEP = frozenset(
-    {"bsg.index_id", "bsg.language", "bsg.hooks"}
-)
+    entities = []
+    domain_keys = ("bsg.domain", "bsg.service_tag", "bsg.category")
+    for eid, ent in sorted(graph.entities.items()):
+        metadata = getattr(ent, "metadata", None) or {}
+        entity_type = getattr(ent, "type", "")
+        if hasattr(entity_type, "value"):
+            entity_type = entity_type.value
+        row = [
+            eid,
+            str(entity_type),
+            getattr(ent, "name", ""),
+            getattr(ent, "file", ""),
+            bool(entity_is_quarantined(eid, metadata)),
+        ]
+        if include_domain_keys:
+            row.extend(_scalar(metadata.get(k)) for k in domain_keys)
+        entities.append(row)
+    relationships = []
+    for rel in graph.relationships:
+        rel_type = getattr(rel, "type", "")
+        if hasattr(rel_type, "value"):
+            rel_type = rel_type.value
+        relationships.append(
+            (
+                getattr(rel, "source_id", ""),
+                getattr(rel, "target_id", ""),
+                str(rel_type),
+                repr(getattr(rel, "confidence", None)),
+            )
+        )
+    payload = {
+        "entities": entities,
+        "relationships": sorted(relationships),
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=repr)
+    return hashlib.sha256(encoded.encode()).hexdigest()
 
 
 def _strip_rule_owned_state(graph: Any) -> None:
@@ -142,7 +130,8 @@ def _strip_rule_owned_state(graph: Any) -> None:
     for eid, ent in graph.entities.items():
         meta = ent.metadata or {}
         stale = {
-            k for k in meta
+            k
+            for k in meta
             if str(k).startswith("bsg.") and k not in _RULE_OWNED_META_KEEP
         }
         if stale:
@@ -173,38 +162,28 @@ def _unpersisted_metadata_keys(rules: list[Any]) -> dict[str, list[str]]:
     """Metadata keys the loaded rules read that agent_views does not
     persist — matching against the artifact projection silently diverges
     from a fresh build for these rules (ENR-05)."""
+    from batho_plugin.rule_engine import rule_referenced_metadata_keys
+
     out: dict[str, list[str]] = {}
     for rule in rules:
-        keys: set[str] = set()
-        match = getattr(rule, "match", None)
-        if match is not None:
-            for rm in getattr(match, "regex_patterns", ()) or ():
-                if (
-                    getattr(rm, "target", "") == "metadata"
-                    and getattr(rm, "metadata_key", None)
-                ):
-                    keys.add(rm.metadata_key)
-            for k, _v in getattr(match, "target_metadata_equals", ()) or ():
-                keys.add(k)
-            for cond in getattr(match, "metadata_conditions", ()) or ():
-                keys.add(cond.key)
-        when = getattr(getattr(rule, "actions", None), "when", None)
-        if when is not None:
-            for cond in (*getattr(when, "all_", ()), *getattr(when, "any_", ())):
-                keys.add(cond.key)
         keys = {
-            k for k in keys
+            k
+            for k in rule_referenced_metadata_keys(rule)
             if not str(k).startswith("bsg.")
             and k not in _PERSISTED_MATCHER_META_KEYS
+            and k not in STUB_POSTPASS_META_KEYS
         }
         if keys:
             out[getattr(rule, "name", "?")] = sorted(keys)
     return out
 
 
-def _rules_config_for_apply(cfg: dict[str, Any], options: PluginsApplyOptions) -> dict[str, Any]:
+def _rules_config_for_apply(
+    cfg: dict[str, Any], options: PluginsApplyOptions
+) -> dict[str, Any]:
     """Effective rules config for apply — possibly narrowed to custom sources."""
     from batho_plugin.rule_engine import effective_rules_config
+
     rules_cfg = dict(effective_rules_config(cfg))
     if options.plugins_only or options.plugin is not None:
         rules_cfg["auto_load_all_plugins"] = False
@@ -219,6 +198,35 @@ def _rules_config_for_apply(cfg: dict[str, Any], options: PluginsApplyOptions) -
     return rules_cfg
 
 
+def _plugin_file_records(rule_stats_payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Per-plugin file records for the ``plugin_apply`` journal entry
+    (val_bpb spec PL-3): path + sha256[:16] + declared ``state`` (the
+    bsg-plugin.v2 optional lifecycle key)."""
+    import hashlib
+
+    records: list[dict[str, Any]] = []
+    plugin_files = rule_stats_payload.get("plugin_files") or {}
+    for name in sorted(plugin_files):
+        path = Path(plugin_files[name])
+        digest = ""
+        state = "active"
+        try:
+            if path.exists():
+                content = path.read_text(encoding="utf-8")
+                digest = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
+                import yaml
+
+                loaded = yaml.safe_load(content)
+                if isinstance(loaded, dict) and loaded.get("state"):
+                    state = str(loaded["state"])
+        except Exception as exc:
+            LOGGER.debug("plugin_file_record_read_failed", plugin=name, error=str(exc))
+        records.append(
+            {"file": name, "path": str(path), "sha256": digest, "state": state}
+        )
+    return records
+
+
 def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
     """Apply effective rules to the artifact graph and rewrite touched blobs."""
     root = options.root.resolve()
@@ -226,14 +234,13 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
         return PluginsApplyResult(
             success=False, message=f"Repository root does not exist: {root}"
         )
-    set_active_root(root)
 
-    from batho.core.config.loader import get_config_cached
     from batho_plugin.rule_engine import (
         apply_rule_plugins,
         build_rule_telemetry,
         load_effective_rules,
     )
+
     from batho.modules.graph.incremental import (
         get_current_branch,
         get_head_commit,
@@ -242,7 +249,7 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
     from batho.modules.storage.arrow_bundle import resolve_bundle_dir
     from batho.modules.storage.arrow_bundle.bundle import BathoBundle
 
-    cfg = get_config_cached()
+    cfg = get_config_for_root(root)
     # ENR-09: guard before BathoBundle construction — it eagerly mkdirs
     # .batho/artifact/; `plugins apply` on a bare checkout shouldn't create it.
     if not resolve_bundle_dir(root).exists():
@@ -264,7 +271,7 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
         )
 
     base_run_internal_id = run_internal_id
-    graph, file_views, tracking, eid_to_relfile = _load_graph_from_artifact(
+    graph, file_views, tracking, eid_to_relfile = load_graph_from_artifact(
         db, run_internal_id, root
     )
     if not graph.entities:
@@ -289,6 +296,13 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
     }
     before_rel_ids = {r.id for r in graph.relationships}
     before_rels_by_id = {r.id: r for r in graph.relationships}
+    community_cfg = cfg.get("community_detection") or {}
+    if hasattr(community_cfg, "model_dump"):
+        community_cfg = community_cfg.model_dump()
+    include_domain_keys = bool(community_cfg.get("domain_grouping", False))
+    before_community_signature = _community_structure_signature(
+        graph, include_domain_keys
+    )
 
     # Subtractive re-apply: strip rule-owned `bsg.*` writes and apply-layer
     # derived edges before re-matching so removed/renamed rules stop leaving
@@ -299,15 +313,19 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
     rules, load_stats = load_effective_rules(rules_cfg, root)
 
     # ENR-05: agent_views persists bsg.* plus the fixed extraction keys —
-    # rules matching other metadata keys silently diverge from a fresh
-    # build. Surface it instead of silently missing.
+    # rules matching other metadata keys cannot re-match against the
+    # artifact projection, so the subtractive strip removes their stamps
+    # without re-deriving them. Surface it instead of silently missing.
     unpersisted = _unpersisted_metadata_keys(rules)
     apply_warnings: list[str] = []
     if unpersisted:
         msg = (
             "rules read metadata keys not persisted in agent_views "
-            f"({unpersisted}); matches may differ from `batho build` — "
-            "re-extract to apply them reliably"
+            f"({unpersisted}); these rules match at build but cannot "
+            "re-match here — their enrichment will be dropped by this "
+            "apply. Rewrite matchers to use bsg.* / persisted keys, or "
+            "extend the writer projection contract for engine-distributed "
+            "plugins."
         )
         LOGGER.warning("plugins_apply_metadata_projection", rules=unpersisted)
         apply_warnings.append(msg)
@@ -316,6 +334,10 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
         root_path=root,
         rules_config=rules_cfg,
         profile=True,
+    )
+    community_structure_changed = (
+        _community_structure_signature(graph, include_domain_keys)
+        != before_community_signature
     )
     if not stats.get("enabled", False):
         return PluginsApplyResult(
@@ -358,6 +380,16 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
     )
 
     if options.dry_run:
+        if (
+            community_structure_changed
+            and db.active_table_path("communities") is not None
+        ):
+            result.warnings.append(
+                "community detection inputs would change; communities.ipc would "
+                "be rebuilt and the refinement journal replayed automatically — "
+                "manual re-application is only needed for fuzzy/conflict/dead "
+                "replay outcomes (.batho/review/review.md §Community Review)"
+            )
         result.message = "dry-run — no blobs written"
         return result
 
@@ -369,7 +401,10 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
         "run_kind": "plugins_apply",
         "rules_fingerprint": stats.get("rules_fingerprint", ""),
         "rules_loaded": int(stats.get("rules_loaded", 0) or 0),
-        "rules_loaded_names": sorted(r.name for r in rules),
+        # Identity space is rule_id everywhere in this payload (rule_hits,
+        # rule_perf, per_rule.rule_id) — display names here used to double
+        # every rule in fitness scoring (id-entry hits + name-entry phantom).
+        "rules_loaded_names": sorted(r.rule_id for r in rules),
         "entities_updated": len(changed_eids),
         "rule_hits": dict(stats.get("rule_hits", {}) or {}),
         "plugin_hits": dict(stats.get("plugin_hits", {}) or {}),
@@ -384,131 +419,251 @@ def run_plugins_apply(options: PluginsApplyOptions) -> PluginsApplyResult:
         new_internal_id: int,
         file_count: int = 0,
         entity_count: int = 0,
+        rel_count: int = 0,
     ) -> None:
         """Complete an apply run: rule_stats + security_audit + enrich
-        artifacts, then refresh `.batho/report/` so humans and the skill see
-        post-apply graph state (not the stale pre-apply build view)."""
-        from batho.modules.enrich import (
-            collect_enrich_artifacts,
-            write_enrich_reports,
-        )
+        artifacts, then refresh `.batho/report/` + `.batho/review/review.md`
+        so humans and the skill see post-apply graph state (not the stale
+        pre-apply build view)."""
+        # Community refresh: quarantine/category stamps change community
+        # membership (quarantined entities drop out of the eligible set) —
+        # rebuild communities.ipc from the post-apply graph so a single
+        # `plugins apply` leaves every consumer consistent. Labels whose
+        # card input is unchanged carry forward (same gate as build).
+        # Stale-marker — see build.py (zero-state review override below).
+        communities_stale = False
+        if community_cfg.get("enabled", True):
+            try:
+                active_comm_path = db.active_table_path("communities")
+                should_refresh = community_structure_changed or active_comm_path is None
+                if not should_refresh:
+                    LOGGER.info("plugins_apply_communities_preserved")
+                else:
+                    if community_structure_changed and active_comm_path is not None:
+                        warning = (
+                            "community detection inputs changed; communities.ipc was "
+                            "rebuilt and the refinement journal was replayed "
+                            "automatically — re-adjudicate only fuzzy/conflict/dead "
+                            "replay outcomes (.batho/review/review.md §Community Review)"
+                        )
+                        if warning not in result.warnings:
+                            result.warnings.append(warning)
+                        LOGGER.warning(
+                            "plugins_apply_communities_rebuilt_replay_attempted"
+                        )
+                    outcome = refresh_communities(
+                        db,
+                        graph,
+                        db.artifact_dir,
+                        community_cfg,
+                        run_uuid=new_run_uuid,
+                        failed_event="plugins_apply_community_refresh_failed",
+                        stale_reason="plugins_apply_community_refresh_failed",
+                        carry_event="plugins_apply_community_labels_carried",
+                        isolate_carry_errors=False,
+                        guard_empty_previous=True,
+                    )
+                    communities_stale = outcome.stale
+                    if outcome.applied:
+                        LOGGER.info(
+                            "plugins_apply_communities_refreshed",
+                            communities=outcome.row_count,
+                            labels_carried=outcome.labels_carried,
+                        )
+            except Exception as exc:
+                # Community refresh is best-effort — the apply run must not
+                # fail because of it (same posture as the enrich artifacts).
+                LOGGER.warning("plugins_apply_community_refresh_failed", error=str(exc))
+                # Keep the old generation (label carry-forward on transient
+                # failure) but name the staleness — the review bundle must
+                # not present those rows as fresh.
+                stale_comm_path = db.active_table_path("communities")
+                communities_stale = stale_comm_path is not None
+                if communities_stale:
+                    LOGGER.warning(
+                        "communities_ipc_stale",
+                        path=str(stale_comm_path),
+                        reason="plugins_apply_community_refresh_failed",
+                    )
+        else:
+            # Detection disabled: clear rows from an earlier
+            # detection-enabled run so downstream observes the true
+            # zero-community state (same contract as build/patch).
+            clear_communities_ipc(db.artifact_dir, db, new_run_uuid)
 
-        _enrich = collect_enrich_artifacts(
+        _base_artifacts = db.get_run_artifacts(base_run_internal_id) or {}
+        base_overview = _base_artifacts.get("context_overview") or None
+        # plugins apply runs no hook plugins — reuse the base run's persisted
+        # plugin report (pack registration + last hook telemetry) so the
+        # rewritten overview.md keeps its Plugins section.
+        base_plugin_report = _base_artifacts.get("plugin_report") or None
+        # Carry the build/patch telemetry forward. A missing telemetry blob on
+        # an apply run reads as a null plugin_fingerprint on the next patch,
+        # which escalates to a full re-extraction (plugin_fingerprint_drift)
+        # and rewrites every tracked file. Each apply's base is the previous
+        # run, so apply-on-apply preserves the original provenance.
+        base_telemetry_metrics = _base_artifacts.get("telemetry_metrics") or None
+        finalize_run_enrich(
             db,
             new_internal_id,
             new_run_uuid,
             root,
+            artifacts={
+                "rule_stats": rule_stats_payload,
+                "security_audit": stats.get("security_audit"),
+                # Propagate so chained applies (apply on top of apply) keep
+                # the Plugins section — each apply's base is the previous run.
+                "plugin_report": base_plugin_report,
+                "telemetry_metrics": base_telemetry_metrics,
+            },
             rule_stats_payload=rule_stats_payload,
             entity_count=entity_count or len(graph.entities),
             # ENR-10: `graph` is already the post-apply in-memory view —
             # re-loading it inside collect_enrich_artifacts would decode the
             # whole artifact a second time.
             preloaded=(graph, file_views, tracking, eid_to_relfile),
-        )
-        base_overview = (
-            (db.get_run_artifacts(base_run_internal_id) or {}).get(
-                "context_overview"
-            )
-            or None
-        )
-        db.finalize_run_artifacts(
-            new_internal_id,
-            artifacts={
-                "rule_stats": rule_stats_payload,
-                "security_audit": stats.get("security_audit"),
-                **_enrich,
-            },
+            communities_stale=communities_stale,
+            plugin_report=base_plugin_report,
+            telemetry=None,
+            report_context_overview=base_overview,
             blob_config=cfg.get("artifact_blobs", {}),
         )
-        write_enrich_reports(
-            root,
-            profile=_enrich.get("enrich_profile"),
-            score=_enrich.get("enrich_score"),
-            context_overview=base_overview,
-        )
 
-    # --- Write back only touched files, through the patch-merge path ---
-    if not changed_files:
-        new_run_uuid = f"plugins_apply_{uuid.uuid4().hex[:12]}"
-        git_commit = git_branch = None
-        if is_git_repo(root):
-            git_commit = get_head_commit(root)
-            git_branch = get_current_branch(root)
-        new_internal_id = db.create_run(
-            new_run_uuid, root_path=str(root),
-            git_commit=git_commit, git_branch=git_branch,
-        )
-        db.complete_run(new_run_uuid, is_patch=True, file_count=0)
-        _finalize_apply_run(
-            new_run_uuid, new_internal_id, entity_count=len(graph.entities)
-        )
-        result.run_uuid = new_run_uuid
-        result.message = "no entities changed — artifact already enriched"
+        # Journal-after-durable-write (val_bpb spec PL-3): the applier
+        # audits what it applied — one `plugin_apply` entry per apply, with
+        # per-file content hashes so attempts join on run_uuid and the
+        # keep/discard history is reconstructible from the ledger alone.
+        # Append failure is a logged warning, never a run failure (same
+        # posture as the communities-apply journaling).
+        try:
+            from batho.modules.agent_layer import PLUGIN_APPLY_OP
+            from batho.modules.agent_layer.journal import append_journal_entries
+
+            append_journal_entries(
+                root,
+                [
+                    {
+                        "op": PLUGIN_APPLY_OP,
+                        "payload": {
+                            "plugins": _plugin_file_records(rule_stats_payload),
+                            "rules_applied": result.rules_applied,
+                            "entities_updated": result.entities_updated,
+                            "files_rewritten": result.files_rewritten,
+                            "run_uuid": new_run_uuid,
+                        },
+                        "source_file": "plugins_apply",
+                        "run_uuid": new_run_uuid,
+                        "member_digest": None,
+                        "member_ids": [],
+                    }
+                ],
+            )
+        except Exception as exc:
+            LOGGER.warning("journal_append_failed", error=str(exc))
+
+    new_run_uuid: str | None = None
+    created_run_uuid: str | None = None
+    try:
+        with repo_mutation_lock(root):
+            try:
+                # --- Write back only touched files, through the patch-merge path ---
+                new_run_uuid = f"plugins_apply_{uuid.uuid4().hex[:12]}"
+                run_handle = create_run_handle(db, new_run_uuid, root)
+                new_internal_id = run_handle.internal_id
+                created_run_uuid = new_run_uuid
+                files_written = 0
+                if changed_files:
+                    writer = db.writer_for(new_internal_id)
+
+                    # Mark touched files as belonging to this run — the patch-merge replaces
+                    # base view rows only for files whose tracking.last_run_uuid == run_uuid.
+                    db.upsert_file_tracking(
+                        [
+                            {
+                                **(tracking.get(rel_path) or {}),
+                                "file_path": rel_path,
+                                # upsert maps `last_run_id` -> the stored `last_run_uuid` column
+                                "last_run_id": new_run_uuid,
+                            }
+                            for rel_path in sorted(changed_files)
+                            if (tracking.get(rel_path) or {}).get("file_id") is not None
+                        ]
+                    )
+
+                    for rel_path in sorted(changed_files):
+                        tr = tracking.get(rel_path) or {}
+                        file_id = tr.get("file_id")
+                        if file_id is None:
+                            LOGGER.warning(
+                                "plugins_apply_missing_file_id", file=rel_path
+                            )
+                            continue
+                        view = file_views.get(rel_path) or {}
+                        file_ents = [
+                            graph.entities[e.id]
+                            for e in view.get("entities", [])
+                            if e.id in graph.entities
+                        ]
+                        if not file_ents:
+                            continue
+                        file_eids = {e.id for e in file_ents}
+                        rels_out = [
+                            r.to_dict()
+                            for r in graph.relationships
+                            if r.source_id in file_eids
+                        ]
+                        writer.write_file_artifact(
+                            file_id,
+                            agent={
+                                "entities": [
+                                    {
+                                        **e.to_dict(view="agent"),
+                                        "content_hash": e.content_hash,
+                                    }
+                                    for e in file_ents
+                                ]
+                            },
+                            storage={
+                                "entities": [
+                                    e.to_dict(view="storage") for e in file_ents
+                                ]
+                            },
+                            rels=rels_out,
+                            content_hash=tr.get("content_hash", ""),
+                        )
+                        files_written += 1
+
+                db.complete_run(
+                    new_run_uuid,
+                    is_patch=True,
+                    entity_count=len(graph.entities),
+                    rel_count=len(graph.relationships),
+                    file_count=len(tracking),
+                    counts_from_views=True,
+                )
+                _finalize_apply_run(
+                    new_run_uuid,
+                    new_internal_id,
+                    file_count=len(tracking),
+                    entity_count=len(graph.entities),
+                    rel_count=len(graph.relationships),
+                )
+                result.run_uuid = new_run_uuid
+                if changed_files:
+                    result.files_rewritten = files_written
+                    result.message = f"enriched {files_written} file(s), {len(changed_eids)} entit(y/ies)"
+                else:
+                    result.message = "no entities changed — artifact already enriched"
+                return result
+            except Exception as exc:
+                LOGGER.error("plugins_apply_write_failed", error=str(exc))
+                mark_run_failed(
+                    db, created_run_uuid, exc, event="plugins_apply_fail_run_error"
+                )
+                raise
+    except LockContendedError as exc:
+        LOGGER.warning("plugins_apply_lock_contended", error=str(exc))
+        result.success = False
+        result.message = str(exc)
+        result.errors = [str(exc)]
         return result
-
-    new_run_uuid = f"plugins_apply_{uuid.uuid4().hex[:12]}"
-    git_commit = git_branch = None
-    if is_git_repo(root):
-        git_commit = get_head_commit(root)
-        git_branch = get_current_branch(root)
-    new_internal_id = db.create_run(
-        new_run_uuid, root_path=str(root),
-        git_commit=git_commit, git_branch=git_branch,
-    )
-    writer = db._writers[new_internal_id]
-
-    # Mark touched files as belonging to this run — the patch-merge replaces
-    # base view rows only for files whose tracking.last_run_uuid == run_uuid.
-    db.upsert_file_tracking([
-        {**(tracking.get(rel_path) or {}),
-         "file_path": rel_path,
-         # upsert maps `last_run_id` -> the stored `last_run_uuid` column
-         "last_run_id": new_run_uuid}
-        for rel_path in sorted(changed_files)
-        if (tracking.get(rel_path) or {}).get("file_id") is not None
-    ])
-
-    files_written = 0
-    for rel_path in sorted(changed_files):
-        tr = tracking.get(rel_path) or {}
-        file_id = tr.get("file_id")
-        if file_id is None:
-            LOGGER.warning("plugins_apply_missing_file_id", file=rel_path)
-            continue
-        view = file_views.get(rel_path) or {}
-        file_ents = [
-            graph.entities[e.id] for e in view.get("entities", [])
-            if e.id in graph.entities
-        ]
-        if not file_ents:
-            continue
-        file_eids = {e.id for e in file_ents}
-        rels_out = [
-            r.to_dict() for r in graph.relationships
-            if r.source_id in file_eids
-        ]
-        writer.write_file_artifact(
-            file_id,
-            agent={"entities": [e.to_dict(view="agent") for e in file_ents]},
-            storage={"entities": [e.to_dict(view="storage") for e in file_ents]},
-            rels=rels_out,
-            content_hash=tr.get("content_hash", ""),
-        )
-        files_written += 1
-
-    db.complete_run(
-        new_run_uuid,
-        is_patch=True,
-        entity_count=len(graph.entities),
-        file_count=files_written,
-    )
-    _finalize_apply_run(
-        new_run_uuid,
-        new_internal_id,
-        file_count=files_written,
-        entity_count=len(graph.entities),
-    )
-    result.run_uuid = new_run_uuid
-    result.files_rewritten = files_written
-    result.message = f"enriched {files_written} file(s), {len(changed_eids)} entit(y/ies)"
-    return result

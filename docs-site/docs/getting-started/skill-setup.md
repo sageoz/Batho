@@ -73,11 +73,11 @@ Your agent can register multiple repos via the MCP registry — one config entry
 
 ```
 User: Add repo frontend at /projects/frontend
-Agent: [calls add_repo(name="frontend", path="/projects/frontend")]
+Agent: [calls batho_repos(action="add", name="frontend", path="/projects/frontend")]
        Registered "frontend" — 892 entities. Artifact: ready.
 
 User: Add repo backend at /projects/backend
-Agent: [calls add_repo(name="backend", path="/projects/backend")]
+Agent: [calls batho_repos(action="add", name="backend", path="/projects/backend")]
        Registered "backend" — 650 entities. Artifact: ready.
 ```
 
@@ -87,9 +87,9 @@ See the [Multi-Repo Guide](/docs/mcp/multi-repo) for details.
 
 After setup, ask your agent:
 
-- *"What repos are available?"* — should call `list_repos()` and show registered repos
-- *"Give me an overview of myproject"* — should call `graph_overview(repo="myproject")`
-- *"Find functions named `main`"* — should use `search_entities`
+- *"What repos are available?"* — should call `batho_repos(action="list")` and show registered repos
+- *"Give me an overview of myproject"* — should call `batho_overview(repo="myproject")`
+- *"Find functions named `main`"* — should use `batho_query`
 
 If verification fails, see the [Troubleshooting section in the MCP Setup Guide](/docs/mcp/setup#troubleshooting).
 

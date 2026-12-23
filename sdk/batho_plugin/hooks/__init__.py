@@ -15,8 +15,8 @@ from __future__ import annotations
 
 from batho_plugin.hooks.comment_classify import CommentClassifyHook, classify_marker
 from batho_plugin.hooks.language_detect import LanguageDetectHook, detect_language
-from batho_plugin.hooks.prune_stub import PruneStubHook, should_prune
 from batho_plugin.hooks.property_classify import PropertyClassifyHook, infer_access_type
+from batho_plugin.hooks.prune_stub import PruneStubHook, should_prune
 from batho_plugin.hooks.stamp_language import StampLanguageHook, stamp_entities
 
 __all__ = [

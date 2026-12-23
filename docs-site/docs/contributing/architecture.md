@@ -16,7 +16,10 @@ batho/
 │   ├── orchestrator/           # Orchestrators (build, patch, export, gc, load)
 │   ├── modules/                # Modules (extraction, graph, compression, dependency, integrity, storage)
 │   └── utils/                  # General utilities (hashes, locks, file I/O)
-├── tests/                      # Test suite (pytest)
+├── test-and-benchmark-suite/   # Test, benchmark, and suite-tooling home
+│   ├── tests/                  # Unit/integration tests (pytest) plus fixtures/support
+│   ├── benchmarks/             # Benchmark workloads, budgets, and contract tests
+│   └── tools/                  # Suite inventory, analyzer, and report tooling
 ├── docs-site/                  # Docusaurus documentation site
 ├── cicd/                       # GitHub Actions + CI templates
 ├── batho_cli.py                # Main CLI entrypoint
@@ -41,7 +44,7 @@ batho/
 1. Add a detector in `batho/context/languages/`
 2. Implement the extractor subclass
 3. Register in the language registry
-4. Add tests in `tests/`
+4. Add tests in `test-and-benchmark-suite/tests/`
 
 ## Adding a BSG Plugin
 

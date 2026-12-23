@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<!DOCTYPE project [<!ENTITY xxe "boom">]>
+<project>
+  <artifactId>&xxe;</artifactId>
+  <dependencies>
+    <dependency>
+      <groupId>evil</groupId>
+      <artifactId>payload</artifactId>
+      <version>1.0</version>
+    </dependency>
+  </dependencies>
+</project>

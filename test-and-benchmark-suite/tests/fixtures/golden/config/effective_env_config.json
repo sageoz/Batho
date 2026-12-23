@@ -1,0 +1,1118 @@
+{
+ "all_env": {
+  "artifact_blobs": {
+   "run_artifacts": {
+    "artifact_payload": true,
+    "community_review": true,
+    "context_overview": true,
+    "delta_stats": true,
+    "enrich_profile": true,
+    "enrich_score": true,
+    "plugin_report": true,
+    "rule_stats": true,
+    "security_audit": false,
+    "structural_metrics": true,
+    "telemetry_metrics": true
+   }
+  },
+  "bsg": {
+   "bidirectional": {
+    "include_gaps": false
+   },
+   "cache": {
+    "enabled": true,
+    "ttl_days": 17
+   },
+   "parallel": {
+    "enabled": true,
+    "max_workers": 17
+   },
+   "parsing": {
+    "error_recovery": false,
+    "skip_comments": true
+   },
+   "symbol_resolution": {
+    "enabled": true,
+    "prune_unresolved": true
+   }
+  },
+  "community_detection": {
+   "algorithm": "leiden",
+   "domain_grouping": true,
+   "edge_weights": {
+    "CALLS": 3.0,
+    "CONTAINS": 0.0,
+    "IMPLEMENTS": 3.0,
+    "IMPORTS": 2.0,
+    "INHERITS": 3.0,
+    "READS": 1.0,
+    "WRITES": 1.0
+   },
+   "enabled": true,
+   "generic_dir_blocklist": [
+    "src",
+    "lib",
+    "app",
+    "core",
+    "utils",
+    "common",
+    "shared",
+    "helpers",
+    "test",
+    "tests"
+   ],
+   "max_card_tokens": 321,
+   "max_cluster_size": 50,
+   "min_community_entities": 3,
+   "overview_top_n": 12,
+   "ownership_coarsening": true,
+   "refinement_replay": {
+    "enabled": true,
+    "overlap_threshold": 1.0
+   },
+   "sample_threshold": 17,
+   "seed": 3735928559,
+   "skip_threshold": 17,
+   "superhub_degree_percentile": 99.0
+  },
+  "dependency": {
+   "enabled": true,
+   "introspection": {
+    "enabled": true,
+    "full_scan": false,
+    "managers": null,
+    "mode": "shallow",
+    "popular_packages_db_path": null,
+    "skip_missing_env": true,
+    "timeout_seconds": 5
+   },
+   "stdlib": {
+    "enabled": true,
+    "languages": null
+   }
+  },
+  "extraction": {
+   "extract_parameters": false,
+   "extract_type_parameters": false,
+   "rationale_markers": [
+    "WHY:",
+    "NOTE:"
+   ],
+   "rationale_markers_case_sensitive": true
+  },
+  "flags": {
+   "fail_on_warning": true,
+   "strict": true
+  },
+  "graph": {
+   "backend": {
+    "arrow_flush_bytes_mb": 1.0,
+    "arrow_flush_rows": 120,
+    "arrow_recompact_delta_ratio": 0.25,
+    "arrow_staging_dir": ".golden/staging",
+    "auto_threshold_entities": 17,
+    "auto_threshold_files": 17,
+    "backend": "arrow"
+   },
+   "cycle_detection": {
+    "enabled": true,
+    "fatal": true
+   },
+   "orphan_pruning": {
+    "enabled": true,
+    "keep_entry_points": true,
+    "keep_exports": false
+   }
+  },
+  "indexer": {
+   "default_patterns_file": "golden/default_ignore",
+   "fail_on_warning": true,
+   "file_changelog_max_runs": 17,
+   "ignore_defaults": false,
+   "ignore_files": [
+    "alpha.lock",
+    "beta.lock"
+   ],
+   "ignore_patterns": [
+    "node_modules",
+    "dist"
+   ],
+   "max_file_size_kb": 17,
+   "max_indexed_files": 17,
+   "max_workers": 17,
+   "oversize_mode": "outline",
+   "oversize_outline_max_kb": 4096,
+   "package_roots": [
+    "packages/*",
+    "apps/*"
+   ],
+   "strict": true,
+   "strict_hashing": true
+  },
+  "logging": {
+   "file": "golden/batho.log",
+   "format": "%(message)s",
+   "json_format": true,
+   "level": 10,
+   "quiet": false
+  },
+  "mcp": {
+   "enabled": true,
+   "limits": {
+    "max_filter_list": 256,
+    "max_metadata_value_chars": 2000,
+    "max_response_bytes": 1048576,
+    "max_source_chars": 100000
+   },
+   "profile": "harness",
+   "sessions": {
+    "auto_resume": false,
+    "busy_timeout_ms": 5000,
+    "enabled": true,
+    "event_retention_days": 30,
+    "idle_ttl_seconds": 86400,
+    "max_active_sessions": 200,
+    "max_context_bytes": 8192,
+    "max_label_chars": 120,
+    "max_ttl_seconds": 604800,
+    "retention_days": 30,
+    "store_path": "golden/sessions.db",
+    "track_stats": true
+   },
+   "tools": {
+    "disabled": [
+     "batho_build",
+     "batho_gc"
+    ],
+    "enabled": [
+     "batho_query"
+    ]
+   },
+   "toolsets": null
+  },
+  "memory": {
+   "critical_threshold_mb": 1.0,
+   "max_per_worker_mb": 1.0,
+   "rss_flush_threshold_mb": 1.0,
+   "warning_threshold_mb": 1.0
+  },
+  "paths": {
+   "artifact_dir": "<ROOT>/.golden/artifact",
+   "bsg_dir": "<ROOT>/.batho/bsg",
+   "cache_dir": "<ROOT>/.batho/cache"
+  },
+  "persistence": {
+   "batch_bytes_threshold": 15728640,
+   "batch_size": 500
+  },
+  "plugins": {
+   "core": {
+    "required": true
+   },
+   "external": {
+    "enabled": false,
+    "select": []
+   },
+   "fingerprint_in_cache": true,
+   "overrides": {},
+   "reextract_on_drift": true,
+   "telemetry": {
+    "hooks_metadata": false
+   }
+  },
+  "progress": {
+   "enabled": true,
+   "keepalive_s": 60.0,
+   "mininterval_s": 0.2,
+   "show_after_s": 2.0,
+   "style": "progress"
+  },
+  "project": null,
+  "refinement_loop": {
+   "budget_minutes": 45.0,
+   "integrity_thresholds": {
+    "dangling_edge_pct": 5.0
+   },
+   "min_delta": 0.005,
+   "mode": "apply",
+   "protected_metrics": [
+    "hidden",
+    "noise",
+    "integrity"
+   ],
+   "recovery_budget_pct": 10.0,
+   "score_weights": {
+    "community": 0.1,
+    "fitness": 0.1,
+    "hidden": 0.1,
+    "miscat": 0.1,
+    "noise": 0.15,
+    "stub": 0.3,
+    "taxonomy": 0.15
+   },
+   "stall": {
+    "drift_k": 3
+   },
+   "strict_comparability": false,
+   "unattended_enabled": true
+  },
+  "rules": {
+   "auto_load_all_plugins": true,
+   "builtin_plugins": [
+    "graph_foundation",
+    "classification"
+   ],
+   "custom_rules_dir": "golden/plugins",
+   "custom_rules_inline": [],
+   "custom_rules_path": "golden/rules.yaml",
+   "disabled_rules": [
+    "rule_alpha",
+    "rule_beta"
+   ],
+   "enabled": false,
+   "fail_on_rule_error": true,
+   "strict_validation": true
+  },
+  "schema_version": "batho-config.v1",
+  "skills": {
+   "auto_install": true
+  },
+  "watch": {
+   "flush_threshold": 17,
+   "git_settle_ms": 300,
+   "max_staleness_ms": 5000,
+   "mode": "fs",
+   "vcs_op_hold_ms": 30000
+  },
+  "workspace": null
+ },
+ "defaults": {
+  "artifact_blobs": {
+   "run_artifacts": {
+    "artifact_payload": true,
+    "community_review": true,
+    "context_overview": true,
+    "delta_stats": true,
+    "enrich_profile": true,
+    "enrich_score": true,
+    "plugin_report": true,
+    "rule_stats": true,
+    "security_audit": false,
+    "structural_metrics": true,
+    "telemetry_metrics": true
+   }
+  },
+  "bsg": {
+   "bidirectional": {
+    "include_gaps": true
+   },
+   "cache": {
+    "enabled": true,
+    "ttl_days": 30
+   },
+   "parallel": {
+    "enabled": true,
+    "max_workers": 16
+   },
+   "parsing": {
+    "error_recovery": true,
+    "skip_comments": false
+   },
+   "symbol_resolution": {
+    "enabled": true,
+    "prune_unresolved": true
+   }
+  },
+  "community_detection": {
+   "algorithm": "leiden",
+   "domain_grouping": true,
+   "edge_weights": {
+    "CALLS": 3.0,
+    "CONTAINS": 0.0,
+    "IMPLEMENTS": 3.0,
+    "IMPORTS": 2.0,
+    "INHERITS": 3.0,
+    "READS": 1.0,
+    "WRITES": 1.0
+   },
+   "enabled": true,
+   "generic_dir_blocklist": [
+    "src",
+    "lib",
+    "app",
+    "core",
+    "utils",
+    "common",
+    "shared",
+    "helpers",
+    "test",
+    "tests"
+   ],
+   "max_card_tokens": 200,
+   "max_cluster_size": 50,
+   "min_community_entities": 3,
+   "overview_top_n": 12,
+   "ownership_coarsening": true,
+   "refinement_replay": {
+    "enabled": true,
+    "overlap_threshold": 1.0
+   },
+   "sample_threshold": 100000,
+   "seed": 3735928559,
+   "skip_threshold": 200000,
+   "superhub_degree_percentile": 99.0
+  },
+  "dependency": {
+   "enabled": true,
+   "introspection": {
+    "enabled": true,
+    "full_scan": false,
+    "managers": null,
+    "mode": "shallow",
+    "popular_packages_db_path": null,
+    "skip_missing_env": true,
+    "timeout_seconds": 5
+   },
+   "stdlib": {
+    "enabled": true,
+    "languages": null
+   }
+  },
+  "extraction": {
+   "extract_parameters": false,
+   "extract_type_parameters": false,
+   "rationale_markers": [
+    "WHY:",
+    "NOTE:"
+   ],
+   "rationale_markers_case_sensitive": true
+  },
+  "flags": {
+   "fail_on_warning": false,
+   "strict": false
+  },
+  "graph": {
+   "backend": {
+    "arrow_flush_bytes_mb": 1.0,
+    "arrow_flush_rows": 5000,
+    "arrow_recompact_delta_ratio": 0.1,
+    "arrow_staging_dir": ".batho/graph_staging",
+    "auto_threshold_entities": 30000,
+    "auto_threshold_files": 500,
+    "backend": "auto"
+   },
+   "cycle_detection": {
+    "enabled": true,
+    "fatal": false
+   },
+   "orphan_pruning": {
+    "enabled": true,
+    "keep_entry_points": true,
+    "keep_exports": true
+   }
+  },
+  "indexer": {
+   "default_patterns_file": null,
+   "fail_on_warning": false,
+   "file_changelog_max_runs": 100,
+   "ignore_defaults": true,
+   "ignore_files": null,
+   "ignore_patterns": [],
+   "max_file_size_kb": 500,
+   "max_indexed_files": 200000,
+   "max_workers": 0,
+   "oversize_mode": "outline",
+   "oversize_outline_max_kb": 4096,
+   "package_roots": [],
+   "strict": false,
+   "strict_hashing": false
+  },
+  "logging": {
+   "file": null,
+   "format": "%(message)s",
+   "json_format": null,
+   "level": 40,
+   "quiet": false
+  },
+  "mcp": {
+   "enabled": true,
+   "limits": {
+    "max_filter_list": 256,
+    "max_metadata_value_chars": 2000,
+    "max_response_bytes": 1048576,
+    "max_source_chars": 100000
+   },
+   "profile": "harness",
+   "sessions": {
+    "auto_resume": true,
+    "busy_timeout_ms": 5000,
+    "enabled": true,
+    "event_retention_days": 30,
+    "idle_ttl_seconds": 86400,
+    "max_active_sessions": 200,
+    "max_context_bytes": 8192,
+    "max_label_chars": 120,
+    "max_ttl_seconds": 604800,
+    "retention_days": 30,
+    "store_path": null,
+    "track_stats": true
+   },
+   "tools": {
+    "disabled": null,
+    "enabled": null
+   },
+   "toolsets": null
+  },
+  "memory": {
+   "critical_threshold_mb": 1500.0,
+   "max_per_worker_mb": 150.0,
+   "rss_flush_threshold_mb": 1000.0,
+   "warning_threshold_mb": 800.0
+  },
+  "paths": {
+   "artifact_dir": "<ROOT>/.batho/artifact",
+   "bsg_dir": "<ROOT>/.batho/bsg",
+   "cache_dir": "<ROOT>/.batho/cache"
+  },
+  "persistence": {
+   "batch_bytes_threshold": 15728640,
+   "batch_size": 500
+  },
+  "plugins": {
+   "core": {
+    "required": true
+   },
+   "external": {
+    "enabled": false,
+    "select": []
+   },
+   "fingerprint_in_cache": true,
+   "overrides": {},
+   "reextract_on_drift": true,
+   "telemetry": {
+    "hooks_metadata": false
+   }
+  },
+  "progress": {
+   "enabled": true,
+   "keepalive_s": 60.0,
+   "mininterval_s": 0.2,
+   "show_after_s": 2.0,
+   "style": "progress"
+  },
+  "project": null,
+  "refinement_loop": {
+   "budget_minutes": 45.0,
+   "integrity_thresholds": {
+    "dangling_edge_pct": 5.0
+   },
+   "min_delta": 0.005,
+   "mode": "shadow",
+   "protected_metrics": [
+    "hidden",
+    "noise",
+    "integrity"
+   ],
+   "recovery_budget_pct": 10.0,
+   "score_weights": {
+    "community": 0.1,
+    "fitness": 0.1,
+    "hidden": 0.1,
+    "miscat": 0.1,
+    "noise": 0.15,
+    "stub": 0.3,
+    "taxonomy": 0.15
+   },
+   "stall": {
+    "drift_k": 3
+   },
+   "strict_comparability": false,
+   "unattended_enabled": false
+  },
+  "rules": {
+   "auto_load_all_plugins": true,
+   "builtin_plugins": [
+    "graph_foundation",
+    "classification",
+    "manifests",
+    "cicd",
+    "cloud_providers",
+    "test_frameworks",
+    "token_optimization"
+   ],
+   "custom_rules_dir": null,
+   "custom_rules_inline": [],
+   "custom_rules_path": null,
+   "disabled_rules": [],
+   "enabled": true,
+   "fail_on_rule_error": false,
+   "strict_validation": false
+  },
+  "schema_version": "batho-config.v1",
+  "skills": {
+   "auto_install": true
+  },
+  "watch": {
+   "flush_threshold": 300,
+   "git_settle_ms": 300,
+   "max_staleness_ms": 60000,
+   "mode": "auto",
+   "vcs_op_hold_ms": 30000
+  },
+  "workspace": null
+ },
+ "empty_semantics": {
+  "artifact_blobs": {
+   "run_artifacts": {
+    "artifact_payload": true,
+    "community_review": true,
+    "context_overview": true,
+    "delta_stats": true,
+    "enrich_profile": true,
+    "enrich_score": true,
+    "plugin_report": true,
+    "rule_stats": true,
+    "security_audit": false,
+    "structural_metrics": true,
+    "telemetry_metrics": true
+   }
+  },
+  "bsg": {
+   "bidirectional": {
+    "include_gaps": true
+   },
+   "cache": {
+    "enabled": true,
+    "ttl_days": 30
+   },
+   "parallel": {
+    "enabled": true,
+    "max_workers": 16
+   },
+   "parsing": {
+    "error_recovery": true,
+    "skip_comments": false
+   },
+   "symbol_resolution": {
+    "enabled": true,
+    "prune_unresolved": true
+   }
+  },
+  "community_detection": {
+   "algorithm": "leiden",
+   "domain_grouping": true,
+   "edge_weights": {
+    "CALLS": 3.0,
+    "CONTAINS": 0.0,
+    "IMPLEMENTS": 3.0,
+    "IMPORTS": 2.0,
+    "INHERITS": 3.0,
+    "READS": 1.0,
+    "WRITES": 1.0
+   },
+   "enabled": true,
+   "generic_dir_blocklist": [
+    "src",
+    "lib",
+    "app",
+    "core",
+    "utils",
+    "common",
+    "shared",
+    "helpers",
+    "test",
+    "tests"
+   ],
+   "max_card_tokens": 200,
+   "max_cluster_size": 50,
+   "min_community_entities": 3,
+   "overview_top_n": 12,
+   "ownership_coarsening": true,
+   "refinement_replay": {
+    "enabled": true,
+    "overlap_threshold": 1.0
+   },
+   "sample_threshold": 100000,
+   "seed": 3735928559,
+   "skip_threshold": 200000,
+   "superhub_degree_percentile": 99.0
+  },
+  "dependency": {
+   "enabled": true,
+   "introspection": {
+    "enabled": true,
+    "full_scan": false,
+    "managers": null,
+    "mode": "shallow",
+    "popular_packages_db_path": null,
+    "skip_missing_env": true,
+    "timeout_seconds": 5
+   },
+   "stdlib": {
+    "enabled": true,
+    "languages": null
+   }
+  },
+  "extraction": {
+   "extract_parameters": false,
+   "extract_type_parameters": false,
+   "rationale_markers": [
+    "WHY:",
+    "NOTE:"
+   ],
+   "rationale_markers_case_sensitive": true
+  },
+  "flags": {
+   "fail_on_warning": false,
+   "strict": false
+  },
+  "graph": {
+   "backend": {
+    "arrow_flush_bytes_mb": 1.0,
+    "arrow_flush_rows": 5000,
+    "arrow_recompact_delta_ratio": 0.1,
+    "arrow_staging_dir": ".batho/graph_staging",
+    "auto_threshold_entities": 30000,
+    "auto_threshold_files": 500,
+    "backend": "auto"
+   },
+   "cycle_detection": {
+    "enabled": true,
+    "fatal": false
+   },
+   "orphan_pruning": {
+    "enabled": true,
+    "keep_entry_points": true,
+    "keep_exports": true
+   }
+  },
+  "indexer": {
+   "default_patterns_file": null,
+   "fail_on_warning": false,
+   "file_changelog_max_runs": 100,
+   "ignore_defaults": true,
+   "ignore_files": [],
+   "ignore_patterns": [],
+   "max_file_size_kb": 500,
+   "max_indexed_files": 200000,
+   "max_workers": 0,
+   "oversize_mode": "outline",
+   "oversize_outline_max_kb": 4096,
+   "package_roots": [],
+   "strict": false,
+   "strict_hashing": false
+  },
+  "logging": {
+   "file": null,
+   "format": "%(message)s",
+   "json_format": null,
+   "level": 40,
+   "quiet": false
+  },
+  "mcp": {
+   "enabled": true,
+   "limits": {
+    "max_filter_list": 256,
+    "max_metadata_value_chars": 2000,
+    "max_response_bytes": 1048576,
+    "max_source_chars": 100000
+   },
+   "profile": "harness",
+   "sessions": {
+    "auto_resume": true,
+    "busy_timeout_ms": 5000,
+    "enabled": true,
+    "event_retention_days": 30,
+    "idle_ttl_seconds": 86400,
+    "max_active_sessions": 200,
+    "max_context_bytes": 8192,
+    "max_label_chars": 120,
+    "max_ttl_seconds": 604800,
+    "retention_days": 30,
+    "store_path": null,
+    "track_stats": true
+   },
+   "tools": {
+    "disabled": null,
+    "enabled": null
+   },
+   "toolsets": null
+  },
+  "memory": {
+   "critical_threshold_mb": 1500.0,
+   "max_per_worker_mb": 150.0,
+   "rss_flush_threshold_mb": 1000.0,
+   "warning_threshold_mb": 800.0
+  },
+  "paths": {
+   "artifact_dir": "<ROOT>/.batho/artifact",
+   "bsg_dir": "<ROOT>/.batho/bsg",
+   "cache_dir": "<ROOT>/.batho/cache"
+  },
+  "persistence": {
+   "batch_bytes_threshold": 15728640,
+   "batch_size": 500
+  },
+  "plugins": {
+   "core": {
+    "required": true
+   },
+   "external": {
+    "enabled": false,
+    "select": []
+   },
+   "fingerprint_in_cache": true,
+   "overrides": {},
+   "reextract_on_drift": true,
+   "telemetry": {
+    "hooks_metadata": false
+   }
+  },
+  "progress": {
+   "enabled": true,
+   "keepalive_s": 60.0,
+   "mininterval_s": 0.2,
+   "show_after_s": 2.0,
+   "style": "progress"
+  },
+  "project": null,
+  "refinement_loop": {
+   "budget_minutes": 45.0,
+   "integrity_thresholds": {
+    "dangling_edge_pct": 5.0
+   },
+   "min_delta": 0.005,
+   "mode": "shadow",
+   "protected_metrics": [
+    "hidden",
+    "noise",
+    "integrity"
+   ],
+   "recovery_budget_pct": 10.0,
+   "score_weights": {
+    "community": 0.1,
+    "fitness": 0.1,
+    "hidden": 0.1,
+    "miscat": 0.1,
+    "noise": 0.15,
+    "stub": 0.3,
+    "taxonomy": 0.15
+   },
+   "stall": {
+    "drift_k": 3
+   },
+   "strict_comparability": false,
+   "unattended_enabled": false
+  },
+  "rules": {
+   "auto_load_all_plugins": true,
+   "builtin_plugins": [
+    "graph_foundation",
+    "classification",
+    "manifests",
+    "cicd",
+    "cloud_providers",
+    "test_frameworks",
+    "token_optimization"
+   ],
+   "custom_rules_dir": "",
+   "custom_rules_inline": [],
+   "custom_rules_path": null,
+   "disabled_rules": [],
+   "enabled": true,
+   "fail_on_rule_error": false,
+   "strict_validation": false
+  },
+  "schema_version": "batho-config.v1",
+  "skills": {
+   "auto_install": true
+  },
+  "watch": {
+   "flush_threshold": 300,
+   "git_settle_ms": 300,
+   "max_staleness_ms": 60000,
+   "mode": "auto",
+   "vcs_op_hold_ms": 30000
+  },
+  "workspace": null
+ },
+ "repo_overrides": {
+  "artifact_blobs": {
+   "run_artifacts": {
+    "artifact_payload": true,
+    "community_review": true,
+    "context_overview": true,
+    "delta_stats": true,
+    "enrich_profile": true,
+    "enrich_score": true,
+    "plugin_report": true,
+    "rule_stats": true,
+    "security_audit": false,
+    "structural_metrics": true,
+    "telemetry_metrics": true
+   }
+  },
+  "bsg": {
+   "bidirectional": {
+    "include_gaps": true
+   },
+   "cache": {
+    "enabled": true,
+    "ttl_days": 30
+   },
+   "parallel": {
+    "enabled": true,
+    "max_workers": 16
+   },
+   "parsing": {
+    "error_recovery": true,
+    "skip_comments": false
+   },
+   "symbol_resolution": {
+    "enabled": true,
+    "prune_unresolved": true
+   }
+  },
+  "community_detection": {
+   "algorithm": "leiden",
+   "domain_grouping": true,
+   "edge_weights": {
+    "CALLS": 3.0,
+    "CONTAINS": 0.0,
+    "IMPLEMENTS": 3.0,
+    "IMPORTS": 2.0,
+    "INHERITS": 3.0,
+    "READS": 1.0,
+    "WRITES": 1.0
+   },
+   "enabled": true,
+   "generic_dir_blocklist": [
+    "src",
+    "lib",
+    "app",
+    "core",
+    "utils",
+    "common",
+    "shared",
+    "helpers",
+    "test",
+    "tests"
+   ],
+   "max_card_tokens": 200,
+   "max_cluster_size": 50,
+   "min_community_entities": 3,
+   "overview_top_n": 12,
+   "ownership_coarsening": true,
+   "refinement_replay": {
+    "enabled": true,
+    "overlap_threshold": 1.0
+   },
+   "sample_threshold": 100000,
+   "seed": 3735928559,
+   "skip_threshold": 200000,
+   "superhub_degree_percentile": 99.0
+  },
+  "dependency": {
+   "enabled": true,
+   "introspection": {
+    "enabled": true,
+    "full_scan": false,
+    "managers": null,
+    "mode": "shallow",
+    "popular_packages_db_path": null,
+    "skip_missing_env": true,
+    "timeout_seconds": 5
+   },
+   "stdlib": {
+    "enabled": true,
+    "languages": null
+   }
+  },
+  "extraction": {
+   "extract_parameters": false,
+   "extract_type_parameters": false,
+   "rationale_markers": [
+    "WHY:",
+    "NOTE:"
+   ],
+   "rationale_markers_case_sensitive": true
+  },
+  "flags": {
+   "fail_on_warning": false,
+   "strict": false
+  },
+  "graph": {
+   "backend": {
+    "arrow_flush_bytes_mb": 1.0,
+    "arrow_flush_rows": 5000,
+    "arrow_recompact_delta_ratio": 0.1,
+    "arrow_staging_dir": ".batho/graph_staging",
+    "auto_threshold_entities": 30000,
+    "auto_threshold_files": 500,
+    "backend": "auto"
+   },
+   "cycle_detection": {
+    "enabled": true,
+    "fatal": false
+   },
+   "orphan_pruning": {
+    "enabled": true,
+    "keep_entry_points": true,
+    "keep_exports": true
+   }
+  },
+  "indexer": {
+   "default_patterns_file": null,
+   "fail_on_warning": false,
+   "file_changelog_max_runs": 100,
+   "ignore_defaults": true,
+   "ignore_files": [
+    "x.lock"
+   ],
+   "ignore_patterns": [],
+   "max_file_size_kb": 750,
+   "max_indexed_files": 200000,
+   "max_workers": 0,
+   "oversize_mode": "outline",
+   "oversize_outline_max_kb": 4096,
+   "package_roots": [],
+   "strict": false,
+   "strict_hashing": false
+  },
+  "logging": {
+   "file": null,
+   "format": "%(message)s",
+   "json_format": null,
+   "level": 10,
+   "quiet": false
+  },
+  "mcp": {
+   "enabled": true,
+   "limits": {
+    "max_filter_list": 256,
+    "max_metadata_value_chars": 2000,
+    "max_response_bytes": 1048576,
+    "max_source_chars": 100000
+   },
+   "profile": "harness",
+   "sessions": {
+    "auto_resume": true,
+    "busy_timeout_ms": 5000,
+    "enabled": true,
+    "event_retention_days": 30,
+    "idle_ttl_seconds": 86400,
+    "max_active_sessions": 200,
+    "max_context_bytes": 8192,
+    "max_label_chars": 120,
+    "max_ttl_seconds": 604800,
+    "retention_days": 30,
+    "store_path": null,
+    "track_stats": true
+   },
+   "tools": {
+    "disabled": null,
+    "enabled": null
+   },
+   "toolsets": null
+  },
+  "memory": {
+   "critical_threshold_mb": 1500.0,
+   "max_per_worker_mb": 150.0,
+   "rss_flush_threshold_mb": 1000.0,
+   "warning_threshold_mb": 800.0
+  },
+  "paths": {
+   "artifact_dir": "<ROOT>/.batho/artifact",
+   "bsg_dir": "<ROOT>/.batho/bsg",
+   "cache_dir": "<ROOT>/.batho/cache"
+  },
+  "persistence": {
+   "batch_bytes_threshold": 15728640,
+   "batch_size": 500
+  },
+  "plugins": {
+   "core": {
+    "required": true
+   },
+   "external": {
+    "enabled": false,
+    "select": []
+   },
+   "fingerprint_in_cache": true,
+   "overrides": {},
+   "reextract_on_drift": true,
+   "telemetry": {
+    "hooks_metadata": false
+   }
+  },
+  "progress": {
+   "enabled": true,
+   "keepalive_s": 60.0,
+   "mininterval_s": 0.2,
+   "show_after_s": 2.0,
+   "style": "progress"
+  },
+  "project": null,
+  "refinement_loop": {
+   "budget_minutes": 45.0,
+   "integrity_thresholds": {
+    "dangling_edge_pct": 5.0
+   },
+   "min_delta": 0.005,
+   "mode": "shadow",
+   "protected_metrics": [
+    "hidden",
+    "noise",
+    "integrity"
+   ],
+   "recovery_budget_pct": 10.0,
+   "score_weights": {
+    "community": 0.1,
+    "fitness": 0.1,
+    "hidden": 0.1,
+    "miscat": 0.1,
+    "noise": 0.15,
+    "stub": 0.3,
+    "taxonomy": 0.15
+   },
+   "stall": {
+    "drift_k": 3
+   },
+   "strict_comparability": false,
+   "unattended_enabled": false
+  },
+  "rules": {
+   "auto_load_all_plugins": true,
+   "builtin_plugins": [
+    "graph_foundation",
+    "classification",
+    "manifests",
+    "cicd",
+    "cloud_providers",
+    "test_frameworks",
+    "token_optimization"
+   ],
+   "custom_rules_dir": null,
+   "custom_rules_inline": [],
+   "custom_rules_path": null,
+   "disabled_rules": [
+    "rule_one"
+   ],
+   "enabled": true,
+   "fail_on_rule_error": false,
+   "strict_validation": false
+  },
+  "schema_version": "batho-config.v1",
+  "skills": {
+   "auto_install": true
+  },
+  "watch": {
+   "flush_threshold": 300,
+   "git_settle_ms": 300,
+   "max_staleness_ms": 60000,
+   "mode": "auto",
+   "vcs_op_hold_ms": 30000
+  },
+  "workspace": null
+ }
+}

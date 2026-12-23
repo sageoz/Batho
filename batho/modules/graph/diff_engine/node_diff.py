@@ -22,13 +22,13 @@ def _get_val(e: Any, key: str) -> Any:
 
 @dataclass
 class NodeDiff:
-    entity_id: str          # stable string ID (type:name:file hash)
+    entity_id: str  # stable string ID (type:name:file hash)
     entity_name: str
     entity_type: str
     file_path: str
-    change_kind: str        # "added" | "removed" | "modified" | "renamed"
-    changed_fields: dict    # {"signature": [old, new], "start_line": [10, 12]}
-    old_hash: str | None    # 8-char prefix
+    change_kind: str  # "added" | "removed" | "modified" | "renamed"
+    changed_fields: dict  # {"signature": [old, new], "start_line": [10, 12]}
+    old_hash: str | None  # 8-char prefix
     new_hash: str | None
 
     def to_dict(self) -> dict[str, Any]:
@@ -37,6 +37,7 @@ class NodeDiff:
             "entity_id": self.entity_id,
             "entity_name": self.entity_name,
             "entity_type": self.entity_type,
+            "file_path": self.file_path,
             "change_kind": self.change_kind,
             "changed_fields": self.changed_fields,
             "old_hash": self.old_hash,
@@ -75,8 +76,12 @@ def diff_file_nodes(
 
     Algorithm:
     1. Build maps: old_map = {e["id"]: e}, new_map = {e["id"]: e}
-    2. Fast-path hash check: For IDs in both maps, skip deep diff if content_hash matches.
-    3. Deep diff on hash mismatch: Compare TRACKED_FIELDS only; emit NodeDiff(kind="modified").
+    2. Deep diff for IDs in both maps: always compare TRACKED_FIELDS (content-hash
+       equality is never a total-object shortcut — pure line shifts can keep
+       the hash); emit NodeDiff(kind="modified"). Body-only edits (same tracked
+       fields, different content_hash) add a content_hash marker.
+    3. Deterministic iteration: ids are sorted (ascending) so output order and
+       ambiguous-rename pairing are independent of PYTHONHASHSEED.
     4. Rename heuristic: Match removed_ids ↔ added_ids by exact content_hash. If matched:
        emit kind="renamed" with changed_fields={"old_id": old_id}.
     5. Line-stable pairing: contextual-stub ids embed `@<line>`; pair
@@ -87,22 +92,25 @@ def diff_file_nodes(
        emit kind="modified" with the id swap instead of add+remove pairs.
     7. Pure adds/removes: Emit remaining added_ids and removed_ids.
     """
-    old_map = {_get_val(e, "id"): e for e in old_entities if _get_val(e, "id") is not None}
-    new_map = {_get_val(e, "id"): e for e in new_entities if _get_val(e, "id") is not None}
+    old_map = {
+        _get_val(e, "id"): e for e in old_entities if _get_val(e, "id") is not None
+    }
+    new_map = {
+        _get_val(e, "id"): e for e in new_entities if _get_val(e, "id") is not None
+    }
 
     diffs: list[NodeDiff] = []
 
-    # 1. Fast-path check & deep diff for matching IDs
+    # 1. Deep diff for matching IDs. Content-hash equality is NOT a total-
+    #    object equality shortcut: a pure line shift can keep the hash while
+    #    tracked geometry fields move, so always compare TRACKED_FIELDS.
     common_ids = set(old_map.keys()) & set(new_map.keys())
-    for eid in common_ids:
+    for eid in sorted(common_ids):
         old_ent = old_map[eid]
         new_ent = new_map[eid]
 
         old_ch = _get_val(old_ent, "content_hash") or ""
         new_ch = _get_val(new_ent, "content_hash") or ""
-
-        if old_ch and new_ch and old_ch == new_ch:
-            continue
 
         changed_fields = {}
         for f in TRACKED_FIELDS:
@@ -135,7 +143,7 @@ def diff_file_nodes(
     added_ids = set(new_map.keys()) - set(old_map.keys())
 
     removed_by_hash: dict[str, list[str]] = {}
-    for rid in removed_ids:
+    for rid in sorted(removed_ids):
         ch = _get_val(old_map[rid], "content_hash")
         if ch:
             removed_by_hash.setdefault(ch, []).append(rid)
@@ -180,10 +188,14 @@ def diff_file_nodes(
         return int(m.group(1)) if m else None
 
     rem_by_anchor: dict[str, list[str]] = {}
-    for rid in sorted(remaining_removed, key=lambda r: (_anchorless(r), _anchor_line(r) or 0)):
+    for rid in sorted(
+        remaining_removed, key=lambda r: (_anchorless(r), _anchor_line(r) or 0)
+    ):
         rem_by_anchor.setdefault(_anchorless(rid), []).append(rid)
     add_by_anchor: dict[str, list[str]] = {}
-    for aid in sorted(remaining_added, key=lambda a: (_anchorless(a), _anchor_line(a) or 0)):
+    for aid in sorted(
+        remaining_added, key=lambda a: (_anchorless(a), _anchor_line(a) or 0)
+    ):
         add_by_anchor.setdefault(_anchorless(aid), []).append(aid)
 
     for key in sorted(set(rem_by_anchor) & set(add_by_anchor)):

@@ -1,0 +1,4 @@
+/* header */
+.root { color: red; }
+.root { color: blue; }
+@media screen { .nested { margin: 0; } }

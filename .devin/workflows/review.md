@@ -62,7 +62,7 @@ The docs-site whitepaper is the source of record for Batho architectural decisio
 - **Watcher v2 + git sentinel:** git internals (`index`, `HEAD`, loose `refs/**` are boundaries; `packed-refs`, `FETCH_HEAD`, `objects/`, `logs/`, `hooks/` excluded) never enter `pending_files`; hash-diff remains the source of truth. `resolve_git_dir` subprocess: 15 s timeout, no `shell=True`, worktree gitdir vs common_dir handled.
 - **Ignore-spec parity:** build, patch change-detection, watch (incl. catch-up), and incremental scans honor the same repo-configured spec (`ignore_defaults`/`ignore_patterns`/`ignore_files`/`default_patterns_file`); `indexer.ignore_defaults=false` opts out of built-ins only.
 - **Skills fetch is the highest-scrutiny surface:** URL allowlist/pinning, receipt/hash integrity, no writes outside declared agent paths, no zip-slip, no execution of fetched content; `auto_sync_if_needed` is fail-open (single warning, `batho mcp` still starts).
-- **Enrich telemetry is best-effort:** `enrich_profile`/`enrich_score` run artifacts and `.batho/report/` mirrors must never fail a build/patch.
+- **Enrich telemetry is best-effort:** `enrich_profile`/`enrich_score` run artifacts and their markdown mirrors (`.batho/report/overview.md`, `.batho/review/review.md`) must never fail a build/patch.
 - **LLM community labels are opt-in:** off by default; requires `community_detection.llm` + `BATHO_LLM_API_KEY`; hash-gated re-label; heuristic fallback preserved; no API key in logs/artifacts/receipts.
 - **MCP tool gating:** `mcp.tools` config can disable tools (`resolve_disabled_tools`); annotations must match the *effective* tool set.
 - **YAML-null tolerance:** explicit `key:` with no value falls back to schema defaults (committed loader fix).

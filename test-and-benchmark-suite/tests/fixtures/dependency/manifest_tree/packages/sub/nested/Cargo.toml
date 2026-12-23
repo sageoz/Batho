@@ -1,0 +1,6 @@
+[package]
+name = "sub-crate"
+version = "0.1.0"
+
+[dependencies]
+tokio = "1.0"

@@ -1,0 +1,78 @@
+name: Coverage
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: coverage-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    name: Full-suite coverage gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --all-extras
+
+      - name: Run all tests with coverage
+        env:
+          COVERAGE_CORE: sysmon
+        run: |
+          mkdir -p reports/suite
+          BATHO_SUITE_RESULTS=reports/suite/pytest-results.json \
+          uv run pytest test-and-benchmark-suite/tests test-and-benchmark-suite/benchmarks/tests \
+            -n auto \
+            --dist loadscope \
+            --timeout=120 \
+            --tb=short \
+            -q \
+            -rf \
+            --cov=batho \
+            --cov=batho_cli \
+            --cov-report=xml \
+            --cov-report=json:reports/suite/coverage.json \
+            --cov-report=term-missing \
+            --cov-fail-under=60
+
+      - name: Analyze suite and generate report
+        if: always()
+        run: |
+          uv run python -m test-and-benchmark-suite.tools.suite analyze || true
+          uv run python -m test-and-benchmark-suite.tools.suite report || true
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-report
+          path: |
+            coverage.xml
+            reports/suite/coverage.json
+            reports/suite/pytest-results.json
+            reports/suite/suite-data.json
+            reports/test-suite-report.html
+          retention-days: 30
+          if-no-files-found: warn

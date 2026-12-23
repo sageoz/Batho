@@ -8,7 +8,9 @@ from pathlib import Path
 from batho.cli._utils import create_base_parser
 
 
-def register_fix_parser(subparsers: argparse._SubParsersAction) -> argparse.ArgumentParser:
+def register_fix_parser(
+    subparsers: argparse._SubParsersAction,
+) -> argparse.ArgumentParser:
     """Register the `fix` subcommand."""
     parser = subparsers.add_parser(
         "fix",
@@ -52,10 +54,9 @@ def register_fix_parser(subparsers: argparse._SubParsersAction) -> argparse.Argu
         help="Run independent checks in parallel",
     )
 
-
     parser.add_argument(
         "--format",
-        choices=["text", "json", "csv"],
+        choices=["text", "json", "csv", "markdown"],
         default="text",
         help="Report output format (default: text)",
     )

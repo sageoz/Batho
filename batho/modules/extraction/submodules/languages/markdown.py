@@ -19,15 +19,27 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from batho.modules.extraction.extractor import MarkupConfigExtractor
-from batho.core.schemas import Entity, EntityType, Relationship, RelationshipType, SymbolRole
+from batho.core.schemas import (
+    Entity,
+    EntityType,
+    Relationship,
+    RelationshipType,
+    SymbolRole,
+)
+from batho.modules.extraction.extractor import (
+    MarkupConfigExtractor,
+    build_char_to_byte_offsets,
+    make_line_resolver,
+)
 
 # Precompiled regex patterns for performance
 _HEADER_PATTERN = re.compile(r"^(#{1,6})\s+(.+)$", re.MULTILINE)
 _CODE_BLOCK_PATTERN = re.compile(r"```(\w*)\n(.*?)```", re.DOTALL)
 _LIST_PATTERN = re.compile(r"^(\s*[-*+]\s+|\s*\d+\.\s+)(.+)$", re.MULTILINE)
 _TABLE_PATTERN = re.compile(
-    r"^\|(.+)\|\n\|[-:\s|]+\|\n((?:\|.+\|\n?)+)",
+    r"^\|(?P<header>[^\n|]+(?:\|[^\n|]+)*)\|[ \t]*\n"
+    r"^\|[-:\s|]+\|[ \t]*\n"
+    r"(?P<rows>(?:^\|[^\n]*\|[ \t]*\n?)+)",
     re.MULTILINE,
 )
 _LINK_PATTERN = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
@@ -50,25 +62,13 @@ class MarkdownExtractor(MarkupConfigExtractor):
 
         try:
             content = source.decode("utf-8")
+            byte_offsets = build_char_to_byte_offsets(content)
+            get_line_from_offset = make_line_resolver(content)
 
-            def _byte_offset(idx: int) -> int:
-                return len(content[:idx].encode("utf-8"))
-
-            # Track line positions
             lines = content.split("\n")
-            line_offsets = [0]
-            for line in lines:
-                line_offsets.append(line_offsets[-1] + len(line) + 1)
-
-            def get_line_from_offset(offset: int) -> int:
-                """Find line number from byte offset."""
-                for i, o in enumerate(line_offsets):
-                    if o > offset:
-                        return i
-                return len(lines)
 
             # Extract frontmatter (YAML between ---)
-            frontmatter = self._extract_frontmatter(content)
+            frontmatter = self._extract_frontmatter(content, byte_offsets)
             if frontmatter:
                 frontmatter_entity = self._create_entity(
                     entity_type=EntityType.SETTING,
@@ -94,10 +94,12 @@ class MarkdownExtractor(MarkupConfigExtractor):
                 level = len(match.group(1))
                 text = match.group(2).strip()
 
-                start_byte = match.start()
-                end_byte = match.end()
-                start_line = get_line_from_offset(start_byte)
-                end_line = get_line_from_offset(end_byte)
+                start_char = match.start()
+                end_char = match.end()
+                start_byte = byte_offsets[start_char]
+                end_byte = byte_offsets[end_char]
+                start_line = get_line_from_offset(start_char)
+                end_line = get_line_from_offset(end_char)
 
                 # Create header element
                 header_entity = self._create_entity(
@@ -123,10 +125,12 @@ class MarkdownExtractor(MarkupConfigExtractor):
                 lang = match.group(1) or "text"
                 code = match.group(2).strip()
 
-                start_byte = match.start()
-                end_byte = match.end()
-                start_line = get_line_from_offset(start_byte)
-                end_line = get_line_from_offset(end_byte)
+                start_char = match.start()
+                end_char = match.end()
+                start_byte = byte_offsets[start_char]
+                end_byte = byte_offsets[end_char]
+                start_line = get_line_from_offset(start_char)
+                end_line = get_line_from_offset(end_char)
 
                 code_entity = self._create_entity(
                     entity_type=EntityType.ELEMENT,
@@ -166,10 +170,12 @@ class MarkdownExtractor(MarkupConfigExtractor):
                 header = match.group(1)
                 rows = match.group(2)
 
-                start_byte = match.start()
-                end_byte = match.end()
-                start_line = get_line_from_offset(start_byte)
-                end_line = get_line_from_offset(end_byte)
+                start_char = match.start()
+                end_char = match.end()
+                start_byte = byte_offsets[start_char]
+                end_byte = byte_offsets[end_char]
+                start_line = get_line_from_offset(start_char)
+                end_line = get_line_from_offset(end_char)
 
                 # Count columns and rows
                 cols = len([c for c in header.split("|") if c.strip()])
@@ -232,7 +238,9 @@ class MarkdownExtractor(MarkupConfigExtractor):
 
         return entities
 
-    def _extract_frontmatter(self, content: str) -> dict[str, Any] | None:
+    def _extract_frontmatter(
+        self, content: str, byte_offsets: list[int]
+    ) -> dict[str, Any] | None:
         """Extract YAML frontmatter from markdown content."""
         # Check for frontmatter delimiter at start
         if not content.startswith("---"):
@@ -243,8 +251,9 @@ class MarkdownExtractor(MarkupConfigExtractor):
         if not end_match:
             return None
 
-        end_line = content[: 3 + end_match.end()].count("\n")
-        end_byte = 3 + end_match.end()
+        end_char = 3 + end_match.end()
+        end_line = content[:end_char].count("\n")
+        end_byte = byte_offsets[end_char]
         yaml_content = content[3 : end_match.start()].strip()
 
         # Parse simple YAML key-value pairs
@@ -271,9 +280,8 @@ class MarkdownExtractor(MarkupConfigExtractor):
 
         try:
             content = source.decode("utf-8")
-
-            def _byte_offset(idx: int) -> int:
-                return len(content[:idx].encode("utf-8"))
+            byte_offsets = build_char_to_byte_offsets(content)
+            get_line_from_offset = make_line_resolver(content)
 
             # Build entity lookup
             elements = {e.name: e for e in entities if e.type == EntityType.ELEMENT}
@@ -296,13 +304,15 @@ class MarkdownExtractor(MarkupConfigExtractor):
                         )
                     )
 
-            # Extract links: [text](url)
+            # Extract links: [text](url) — skip images validated separately below
             for match in _LINK_PATTERN.finditer(content):
+                if match.start() > 0 and content[match.start() - 1] == "!":
+                    continue
                 text = match.group(1)
                 url = match.group(2)
-                line_no = content[: match.start()].count("\n") + 1
-                ref_start = _byte_offset(match.start())
-                ref_end = _byte_offset(match.end())
+                line_no = get_line_from_offset(match.start())
+                ref_start = byte_offsets[match.start()]
+                ref_end = byte_offsets[match.end()]
 
                 if url.startswith(("http://", "https://", "//")):
                     # External link
@@ -351,9 +361,9 @@ class MarkdownExtractor(MarkupConfigExtractor):
             for match in _IMAGE_PATTERN.finditer(content):
                 alt = match.group(1)
                 url = match.group(2)
-                line_no = content[: match.start()].count("\n") + 1
-                ref_start = _byte_offset(match.start())
-                ref_end = _byte_offset(match.end())
+                line_no = get_line_from_offset(match.start())
+                ref_start = byte_offsets[match.start()]
+                ref_end = byte_offsets[match.end()]
 
                 if doc:
                     relationships.append(
@@ -368,7 +378,11 @@ class MarkdownExtractor(MarkupConfigExtractor):
                         )
                     )
 
-        except UnicodeDecodeError:
-            pass
+        except UnicodeDecodeError as e:
+            self.logger.debug(
+                "markdown_references_decode_error",
+                filepath=filepath,
+                error=str(e),
+            )
 
         return relationships

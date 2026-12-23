@@ -1,21 +1,26 @@
-"""
-Batho Core - Code analysis and indexing library.
+"""Batho Core — code analysis and indexing library.
 
 This package provides the core functionality for analyzing code repositories,
 building dependency graphs, and generating contextual information for LLMs.
 """
 
-__version__ = "2.0.0"
+from __future__ import annotations
 
-from batho.core.config import get_config_cached, reload_config
-from batho.modules.compression.bsg_map import BSGMap
+import importlib
+from typing import Any
 
-# Import and re-export public APIs from submodules
-from batho.modules.graph.builder.codegraph import CodeGraphIndexer, InMemoryGraph
-from batho.modules.graph.builder.arrow_graph import ArrowGraph
-from batho.modules.graph.builder.factory import create_graph
+__version__ = "2.1.0"
 
-from batho.utils.logging import get_logger
+_LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "get_config_cached": ("batho.core.config", "get_config_cached"),
+    "reload_config": ("batho.core.config", "reload_config"),
+    "BSGMap": ("batho.modules.compression.bsg_map", "BSGMap"),
+    "CodeGraphIndexer": ("batho.modules.graph.builder.codegraph", "CodeGraphIndexer"),
+    "InMemoryGraph": ("batho.modules.graph.builder.codegraph", "InMemoryGraph"),
+    "ArrowGraph": ("batho.modules.graph.builder.arrow_graph", "ArrowGraph"),
+    "create_graph": ("batho.modules.graph.builder.factory", "create_graph"),
+    "get_logger": ("batho.utils.logging", "get_logger"),
+}
 
 __all__ = [
     # Core indexing
@@ -31,3 +36,17 @@ __all__ = [
     # Logging
     "get_logger",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    target = _LAZY_IMPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = target
+    value = getattr(importlib.import_module(module_name), attr_name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))

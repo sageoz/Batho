@@ -3,22 +3,23 @@
 By default, loads the latest BSG artifact from the Arrow Bundle in .batho/artifact/
 and produces a transportable ZIP (artifact_<dir>.batho). Set pack=False to export
 one of several JSON views (storage, agent, overview, files, symbols, dependencies,
-delta) with optional streaming for large repositories.
+delta).
 """
 
 from __future__ import annotations
 
 import fnmatch
 import json
-import sys
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator, Literal
+from typing import Literal
 
-from batho.utils.logging import get_logger
 from batho.core.config import set_active_root
+from batho.orchestrator.lifecycle import dependency_edge_lists
+from batho.utils.logging import get_logger
 
 LOGGER = get_logger(__name__, component="orchestrator.export")
 
@@ -53,7 +54,6 @@ class ExportResult:
     entity_count: int = 0
     file_count: int = 0
     output_path: Path | None = None
-    stream_generator: Iterator[str] | None = None  # For streaming mode
     errors: list[str] = field(default_factory=list)
 
 
@@ -62,7 +62,17 @@ class ExportResult:
 # ---------------------------------------------------------------------------
 
 VALID_VIEWS = frozenset(
-    ["storage", "agent", "overview", "files", "symbols", "dependencies", "delta", "rel"]
+    [
+        "storage",
+        "agent",
+        "overview",
+        "files",
+        "symbols",
+        "dependencies",
+        "delta",
+        "rel",
+        "attempts",
+    ]
 )
 
 VALID_CATEGORIES = frozenset(["source", "test", "doc", "config", "infra", "all"])
@@ -87,9 +97,9 @@ def _load_bsg_map_from_bundle(
     bundle_dir: Path, run_id: str | None, root: Path
 ) -> "BSGMap | None":
     """Load and reconstruct a BSGMap from file artifacts in the Arrow Bundle."""
-    from batho.modules.storage.arrow_bundle import get_bundle
-    from batho.modules.compression.bsg_map import BSGMap
     from batho.core.schemas import Entity, EntityType, FileSnapshot, Relationship
+    from batho.modules.compression.bsg_map import BSGMap
+    from batho.modules.storage.arrow_bundle import get_bundle
 
     db = get_bundle(root)
 
@@ -126,7 +136,9 @@ def _load_bsg_map_from_bundle(
                             e["leading_whitespace"] = ""
                         if e.get("trailing_whitespace") is None:
                             e["trailing_whitespace"] = ""
-                entities = [Entity.from_dict(e) for e in entities_data if isinstance(e, dict)]
+                entities = [
+                    Entity.from_dict(e) for e in entities_data if isinstance(e, dict)
+                ]
 
                 if entities:
                     by_file[file_path] = sorted(entities, key=lambda e: e.start_line)
@@ -161,9 +173,7 @@ def _load_bsg_map_from_bundle(
                 if source_file != target_file:
                     dependencies.setdefault(source_file, set()).add(target_file)
 
-    sorted_deps = {
-        path: sorted(list(deps)) for path, deps in dependencies.items()
-    }
+    sorted_deps = {path: sorted(list(deps)) for path, deps in dependencies.items()}
 
     # Load opaque snapshots from file_tracking for unindexed files
     opaque_snapshots: list[FileSnapshot] = []
@@ -205,7 +215,7 @@ def _apply_filters(
 
     filtered: dict[str, list] = {}
 
-    for file_path, entities in bsg_map._by_file.items():
+    for file_path, entities in bsg_map.by_file.items():
         # Pattern filter
         if pattern is not None:
             if not fnmatch.fnmatch(file_path, pattern):
@@ -221,13 +231,11 @@ def _apply_filters(
         filtered[file_path] = entities
 
     return BSGMap(
-        _root=bsg_map._root,
+        _root=bsg_map.root,
         _by_file=filtered,
-        _dependencies={
-            k: v for k, v in bsg_map._dependencies.items() if k in filtered
-        },
-        _relationships=bsg_map._relationships,
-        _opaque_snapshots=bsg_map._opaque_snapshots,
+        _dependencies={k: v for k, v in bsg_map.dependencies.items() if k in filtered},
+        _relationships=bsg_map.relationships,
+        _opaque_snapshots=bsg_map.opaque_snapshots,
     )
 
 
@@ -256,16 +264,18 @@ def _resolve_file_category(file_path: str, entities: list) -> str:
 def _generate_symbols_view(bsg_map: "BSGMap") -> dict:
     """Generate a flat symbol index view."""
     symbols = []
-    for file_path in sorted(bsg_map._by_file.keys()):
-        for entity in bsg_map._by_file[file_path]:
-            symbols.append({
-                "id": entity.id,
-                "name": entity.name,
-                "type": entity.type.name,
-                "file": file_path,
-                "line": entity.start_line,
-                "signature": entity.signature,
-            })
+    for file_path in sorted(bsg_map.by_file.keys()):
+        for entity in bsg_map.by_file[file_path]:
+            symbols.append(
+                {
+                    "id": entity.id,
+                    "name": entity.name,
+                    "type": entity.type.name,
+                    "file": file_path,
+                    "line": entity.start_line,
+                    "signature": entity.signature,
+                }
+            )
 
     return {
         "view_type": "symbols",
@@ -277,32 +287,14 @@ def _generate_symbols_view(bsg_map: "BSGMap") -> dict:
 
 def _generate_dependencies_view(bsg_map: "BSGMap") -> dict:
     """Generate a dependency graph view."""
-    deps_list = []
-    for file_path in sorted(bsg_map._dependencies.keys()):
-        targets = bsg_map._dependencies[file_path]
-        if targets:
-            deps_list.append({
-                "file": file_path,
-                "depends_on": sorted(targets),
-                "dependency_count": len(targets),
-            })
-
-    # Build reverse-dependencies
-    rdeps: dict[str, list[str]] = {}
-    for file_path, targets in bsg_map._dependencies.items():
-        for t in targets:
-            rdeps.setdefault(t, []).append(file_path)
-
+    deps_list, reverse_dependencies = dependency_edge_lists(bsg_map)
     return {
         "view_type": "dependencies",
         "generated_at": datetime.now(timezone.utc).isoformat(),
-        "file_count": len(bsg_map._by_file),
-        "dependency_edge_count": sum(len(v) for v in bsg_map._dependencies.values()),
+        "file_count": len(bsg_map.by_file),
+        "dependency_edge_count": sum(len(v) for v in bsg_map.dependencies.values()),
         "dependencies": deps_list,
-        "reverse_dependencies": [
-            {"file": t, "required_by": sorted(sources)}
-            for t, sources in sorted(rdeps.items())
-        ],
+        "reverse_dependencies": reverse_dependencies,
     }
 
 
@@ -318,7 +310,9 @@ def _generate_delta_view(
     try:
         file_size = baseline_path.stat().st_size
         if file_size > MAX_BASELINE_SIZE:
-            raise ValueError(f"Baseline file size exceeds limit of 50 MB ({file_size} bytes)")
+            raise ValueError(
+                f"Baseline file size exceeds limit of 50 MB ({file_size} bytes)"
+            )
     except OSError as exc:
         raise ValueError(f"Cannot access baseline file {baseline_path}: {exc}") from exc
 
@@ -355,41 +349,21 @@ def _generate_delta_view(
 def _generate_relationships_view(bsg_map: "BSGMap") -> dict:
     """Generate a relationships view with dependencies and raw relationship blob."""
     relationships = []
-    for rel in bsg_map._relationships:
+    for rel in bsg_map.relationships:
         if hasattr(rel, "to_dict"):
             relationships.append(rel.to_dict())
         else:
             relationships.append(dict(rel))
-
-    # Build dependencies list
-    deps_list = []
-    for file_path in sorted(bsg_map._dependencies.keys()):
-        targets = bsg_map._dependencies[file_path]
-        if targets:
-            deps_list.append({
-                "file": file_path,
-                "depends_on": sorted(targets),
-                "dependency_count": len(targets),
-            })
-
-    # Build reverse-dependencies
-    rdeps: dict[str, list[str]] = {}
-    for file_path, targets in bsg_map._dependencies.items():
-        for t in targets:
-            rdeps.setdefault(t, []).append(file_path)
-
+    deps_list, reverse_dependencies = dependency_edge_lists(bsg_map)
     return {
         "view_type": "rel",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "relationship_count": len(relationships),
         "relationships": relationships,
-        "file_count": len(bsg_map._by_file),
-        "dependency_edge_count": sum(len(v) for v in bsg_map._dependencies.values()),
+        "file_count": len(bsg_map.by_file),
+        "dependency_edge_count": sum(len(v) for v in bsg_map.dependencies.values()),
         "dependencies": deps_list,
-        "reverse_dependencies": [
-            {"file": t, "required_by": sorted(sources)}
-            for t, sources in sorted(rdeps.items())
-        ],
+        "reverse_dependencies": reverse_dependencies,
     }
 
 
@@ -401,9 +375,11 @@ def _serialize(data: dict, fmt: str) -> str:
 
 
 def _write_output(content: str, output_path: Path) -> None:
-    """Write string content to a file."""
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(content, encoding="utf-8")
+    """Write string content atomically; raises OSError on failure."""
+    from batho.utils.file_io import write_atomically
+
+    if not write_atomically(output_path, content):
+        raise OSError(f"atomic write failed: {output_path}")
 
 
 # ---------------------------------------------------------------------------
@@ -422,13 +398,13 @@ def run_export(options: ExportOptions) -> ExportResult:
       2. Locate artifact bundle in .batho/artifact/.
       3. Either pack the bundle into a ZIP, or load BSGMap for JSON export.
       4. Apply filters (glob pattern, category) for JSON mode.
-      5. Route to streaming or batch export for JSON mode.
-      6. Write output to file or stdout.
+      5. Generate the requested view.
+      6. Write output atomically to the resolved file.
       7. Return ExportResult.
     """
     t0 = time.monotonic()
     root = options.root.resolve()
-    
+
     if not root.exists():
         return ExportResult(
             success=False,
@@ -444,18 +420,20 @@ def run_export(options: ExportOptions) -> ExportResult:
 
     # --- Pack mode: produce transport ZIP and return early ---
     if options.pack:
-        from batho.modules.storage.arrow_bundle.manager import BathoBundleManager
         from batho.modules.storage.arrow_bundle import resolve_bundle_dir
+        from batho.modules.storage.arrow_bundle.manager import BathoBundleManager
 
         bundle_dir = resolve_bundle_dir(root)
         if not (bundle_dir / "meta.json").exists():
             return ExportResult(
                 success=False,
-                errors=[f"No artifact bundle found at {root}. Run: batho build --root {root}"],
+                errors=[
+                    f"No artifact bundle found at {root}. Run: batho build --root {root}"
+                ],
             )
 
         root_name = root.resolve().name
-        sanitized = __import__("re").sub(r"[^a-z0-9_-]", "-", root_name.lower()).strip("-")
+        sanitized = re.sub(r"[^a-z0-9_-]", "-", root_name.lower()).strip("-")
         default_zip = root / f"artifact_{sanitized}.batho"
         zip_path = options.output or default_zip
 
@@ -476,9 +454,7 @@ def run_export(options: ExportOptions) -> ExportResult:
     if view not in VALID_VIEWS:
         return ExportResult(
             success=False,
-            errors=[
-                f"Unknown view '{options.view}'. Valid: {sorted(VALID_VIEWS)}"
-            ],
+            errors=[f"Unknown view '{options.view}'. Valid: {sorted(VALID_VIEWS)}"],
         )
 
     # --- Validate category ---
@@ -529,8 +505,8 @@ def run_export(options: ExportOptions) -> ExportResult:
         LOGGER.error("export_filter_failed", error=str(exc))
         return ExportResult(success=False, errors=[f"Filter error: {exc}"])
 
-    file_count = len(bsg_map._by_file)
-    entity_count = sum(len(v) for v in bsg_map._by_file.values())
+    file_count = len(bsg_map.by_file)
+    entity_count = sum(len(v) for v in bsg_map.by_file.values())
 
     # --- Batch mode: generate view dict ---
     try:
@@ -581,9 +557,7 @@ def _generate_view(bsg_map: "BSGMap", view: str, options: ExportOptions) -> dict
         data = bsg_map.render_storage_view()
 
     elif view == "agent":
-        view_dict, _stats = bsg_map.render_agent_view(
-            token_budget=options.token_budget
-        )
+        view_dict, _stats = bsg_map.render_agent_view(token_budget=options.token_budget)
         data = view_dict
 
     elif view == "overview":
@@ -606,6 +580,22 @@ def _generate_view(bsg_map: "BSGMap", view: str, options: ExportOptions) -> dict
             )
         data = _generate_delta_view(bsg_map, options.baseline_path)
 
+    elif view == "attempts":
+        # Refinement-ledger view (val_bpb spec PL-4): journal `attempt`
+        # records + best-so-far summary. Journal-centric — bsg_map unused.
+        from batho.modules.agent_layer import ATTEMPT_OP
+        from batho.modules.agent_layer.journal import read_journal
+        from batho.modules.enrich.scoring import attempts_summary
+
+        entries = [e for e in read_journal(options.root) if e.get("op") == ATTEMPT_OP]
+        data = {
+            "schema": "batho.refine_attempts.v1",
+            "root": str(options.root),
+            "count": len(entries),
+            "summary": attempts_summary(entries),
+            "attempts": [e.get("payload") for e in entries],
+        }
+
     elif view == "rel":
         data = _generate_relationships_view(bsg_map)
         # Return early for rel view - --rel flag doesn't modify it
@@ -617,7 +607,7 @@ def _generate_view(bsg_map: "BSGMap", view: str, options: ExportOptions) -> dict
     # Inject relationships blob if --rel flag is set (except for 'rel' view itself)
     if options.include_relationships:
         relationships = []
-        for rel in bsg_map._relationships:
+        for rel in bsg_map.relationships:
             if hasattr(rel, "to_dict"):
                 relationships.append(rel.to_dict())
             else:

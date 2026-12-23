@@ -76,7 +76,10 @@ def _download(url: str, dest: Path, timeout: float) -> None:
     deadline = time.monotonic() + MAX_DOWNLOAD_SECONDS
     written = 0
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp, dest.open("wb") as fh:
+        with (
+            urllib.request.urlopen(url, timeout=timeout) as resp,
+            dest.open("wb") as fh,
+        ):
             while chunk := resp.read(1 << 20):
                 written += len(chunk)
                 if written > MAX_PACK_BYTES:
@@ -102,24 +105,37 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+_SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+
+
 def _expected_sha256(sums_text: str, filename: str) -> str:
     """Find the checksum for ``filename`` in sha256sums.txt content.
 
-    The release sums file lists many assets (per-skill tarballs, installers);
-    match by filename. Falls back to the first line for minimal sums files.
+    Fails closed when the asset is absent from a multi-line sums file; a
+    single-line sums file is still accepted when its digest is a valid
+    sha256 hex string (minimal-release case).
     """
-    first: str | None = None
+    parsed: list[tuple[str, str]] = []
     for line in sums_text.splitlines():
         parts = line.split()
         if len(parts) < 2:
             continue
-        if first is None:
-            first = parts[0]
-        if parts[-1].lstrip("*") == filename:
-            return parts[0]
-    if first is None:
+        parsed.append((parts[0].lower(), parts[-1].lstrip("*")))
+    if not parsed:
         raise SkillsError("checksum file was empty")
-    return first
+    for digest, name in parsed:
+        if name == filename:
+            if not _SHA256_HEX.fullmatch(digest):
+                raise SkillsError(
+                    f"invalid sha256 digest for {filename} in sha256sums.txt"
+                )
+            return digest
+    if len(parsed) == 1:
+        digest = parsed[0][0]
+        if _SHA256_HEX.fullmatch(digest):
+            return digest
+        raise SkillsError("invalid sha256 digest in checksum file")
+    raise SkillsError(f"no checksum for {filename} in sha256sums.txt")
 
 
 def fetch_pack(
@@ -186,9 +202,7 @@ def fetch_pack(
         if p.is_file() and not p.is_symlink():
             total_bytes += p.stat().st_size
         if member_count > MAX_EXTRACT_MEMBERS:
-            raise SkillsError(
-                f"pack archive exceeds {MAX_EXTRACT_MEMBERS}-member cap"
-            )
+            raise SkillsError(f"pack archive exceeds {MAX_EXTRACT_MEMBERS}-member cap")
         if total_bytes > MAX_EXTRACT_BYTES:
             raise SkillsError(
                 f"pack archive exceeds {MAX_EXTRACT_BYTES}-byte extracted cap"

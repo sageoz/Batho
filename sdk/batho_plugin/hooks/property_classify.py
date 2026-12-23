@@ -28,9 +28,11 @@ def _node_text(node: Any, source: bytes | None) -> str:
     """Engine parity: slice raw bytes and decode (extractor.py:300-306)."""
     if source is None:
         return ""
-    return source[node.start_byte : node.end_byte].decode(
-        "utf-8", errors="replace"
-    ).strip()
+    return (
+        source[node.start_byte : node.end_byte]
+        .decode("utf-8", errors="replace")
+        .strip()
+    )
 
 
 def infer_access_type(
@@ -85,7 +87,9 @@ class PropertyClassifyHook:
 
     The engine wiring (T17) calls :func:`infer_access_type` per PROPERTY
     entity with the live node; the dispatch form stamps PROPERTY entities in
-    the context buffer that carry a transient ``_decl_node`` hint.
+    the context buffer that carry a transient ``_decl_node`` hint. When the
+    inline pass already stamped ``access_type``, the hook only consumes the
+    hint and records provenance instead of re-walking the tree.
     """
 
     plugin_id = "batho_plugin.hooks.property_classify"
@@ -108,12 +112,14 @@ class PropertyClassifyHook:
             decl_node = meta.pop("_decl_node", None)
             if decl_node is None:
                 continue
-            meta["access_type"] = infer_access_type(
-                decl_node,
-                ctx.source_bytes,
-                ctx.language,
-                accessor_text=meta.pop("_accessor_text", None),
-            )
+            accessor_text = meta.pop("_accessor_text", None)
+            if "access_type" not in meta:
+                meta["access_type"] = infer_access_type(
+                    decl_node,
+                    ctx.source_bytes,
+                    ctx.language,
+                    accessor_text=accessor_text,
+                )
             ctx.record_hook_mark(self.plugin_id, entity)
             changed += 1
         return StageResult(changed=changed > 0, detail={"classified": changed})

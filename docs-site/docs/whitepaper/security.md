@@ -171,40 +171,54 @@ flowchart TB
 
 ---
 
-## 9.4 Audit Logging
+## 9.4 Audit & Telemetry Surfaces
 
-All patch operations produce a comprehensive, append-only audit trail in the database if `flags.audit_log_enabled` is set in `batho.yaml`. The audit subsystem captures structured events at every phase of the patch lifecycle, enabling post-hoc forensic analysis and compliance reporting.
+Batho v2.1.0 provides several append-only audit surfaces. (The pre-2.1.0
+`flags.audit_log_enabled` key was a dead key — never read by any subsystem —
+and was removed in the 2.1.0 dead-key census; stale entries in older
+`batho.yaml` files are dropped with a `removed_config_key_ignored` warning.)
+
+| Surface | Storage | Contents |
+|---------|---------|----------|
+| **Run telemetry** | `run_artifacts` Arrow table | Per-run `rule_stats` (`rule-stats.v1`): rules fingerprint, per-rule/per-plugin hit counts and timings, and interceptor `security_audit` statistics (`interception-stats.v1`: per-plugin interceptions, outcome counts, opaque/skipped counts) |
+| **Structured event log** | stderr / log file | Event-style structured logging for every phase (`config.loader`, `orchestrator.build`, `mcp.*`, …) with component tagging |
+| **Refinement journal** | `.batho/agent/journal.jsonl` | Append-only record of every applied refinement decision and trial attempt — the audit trail for community/plugin mutations |
+| **Session event history** | SQLite session store | Per-session lifecycle events with `event_retention_days` (default 30) retention |
 
 ```mermaid
 %%{init: {'theme': 'base', 'themeVariables': { 'primaryColor': '#ffebee', 'primaryTextColor': '#c62828', 'primaryBorderColor': '#b71c1c', 'lineColor': '#ef5350', 'secondaryColor': '#f3e5f5', 'tertiaryColor': '#e8f5e9'}}}%%
 flowchart TB
     subgraph Sources["Event Sources"]
         CLI["batho CLI Commands"]
+        MCP["MCP Server Tools"]
+        RULES["Rule Interceptors"]
     end
 
-    subgraph Pipeline["Audit Pipeline"]
-        COL["Event Collector<br/>(In-memory buffer)"]
-        VAL["Event Validator"]
-        ENR["Enrichment<br/>(Timestamp + UUID + hash)"]
-        STO["Storage Writer<br/>(Append-only Arrow IPC)"]
+    subgraph Pipeline["Telemetry Pipeline"]
+        COL["Structured Events<br/>(structlog, component-tagged)"]
+        STATS["Rule/Interceptor Stats<br/>(aggregated in workers)"]
     end
 
-    subgraph Storage["Audit Storage"]
-        AUDIT["run_artifacts table<br/>(Security Detections & Deltas)"]
+    subgraph Storage["Durable Surfaces"]
+        AUDIT["run_artifacts table<br/>(rule-stats.v1 + interception-stats.v1)"]
+        JOURNAL["agent journal.jsonl<br/>(append-only)"]
+        SESSIONS["session store<br/>(event history)"]
     end
 
     CLI --> COL
-    COL --> VAL
-    VAL --> ENR
-    ENR --> STO
-    STO --> AUDIT
+    MCP --> COL
+    RULES --> STATS
+    COL --> AUDIT
+    STATS --> AUDIT
+    MCP --> SESSIONS
+    COL --> JOURNAL
 
     style Sources fill:#e3f2fd,stroke:#1976d2,stroke-width:2px
     style Pipeline fill:#e8f5e9,stroke:#388e3c,stroke-width:2px
     style Storage fill:#fff3e0,stroke:#f57c00,stroke-width:2px
 ```
 
-**Figure 13: Audit Logging Pipeline** - Event collection, validation, enrichment, and storage flow for comprehensive audit trail.
+**Figure 13: Audit Logging Pipeline** - Structured event collection, worker-side rule/interceptor stat aggregation, and the durable run-artifact, journal, and session-history surfaces.
 
 ---
 

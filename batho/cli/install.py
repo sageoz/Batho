@@ -25,7 +25,7 @@ def register_install_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Install the skill pack and register the MCP server with detected agents",
         description=(
             "Download the published batho-skills release (checksum-verified), "
-            "install the 6 pack skills to ~/.agents/skills plus mirrors for "
+            "install the 5 pack skills to ~/.agents/skills plus mirrors for "
             "detected agents, and register the Batho MCP server in every "
             "detected coding-agent client's config (claude-desktop, "
             "claude-code, cursor, windsurf, vscode, codex, gemini, opencode, "
@@ -84,8 +84,10 @@ def cmd_install(args: argparse.Namespace) -> int:
     from batho.install import SkillsError, install_pack, pack_status
     from batho.install.fetch import resolve_latest_version, resolve_version
 
-    scope = "project" if getattr(args, "project", False) else (
-        os.environ.get("BATHO_SCOPE") or "global"
+    scope = (
+        "project"
+        if getattr(args, "project", False)
+        else (os.environ.get("BATHO_SCOPE") or "global")
     )
     receipt = pack_status()
     # SKL-10: without --project, refresh the scope the receipt recorded —
@@ -114,15 +116,26 @@ def cmd_install(args: argparse.Namespace) -> int:
                 scope=scope,
                 version=args.version,
                 copy=args.copy,
-                force=args.force or bool(receipt),
+                force=args.force,
                 all_agents=args.all,
             )
         except (SkillsError, ValueError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
         _print_records(result.records)
+        conflicts = [r for r in result.records if r.status == "skipped(not-ours)"]
+        if conflicts:
+            for record in conflicts:
+                print(
+                    f"error: {record.path} exists but is not a Batho-installed "
+                    "skill dir — re-run with --force to overwrite it",
+                    file=sys.stderr,
+                )
+            return 1
         verb = "updated" if receipt else "installed"
-        print(f"batho install: skills {verb} to {result.version} — restart your agent(s) to pick up the skills")
+        print(
+            f"batho install: skills {verb} to {result.version} — restart your agent(s) to pick up the skills"
+        )
 
     mcp_code = _install_mcp(
         agents=args.agent or None,
@@ -131,7 +144,9 @@ def cmd_install(args: argparse.Namespace) -> int:
         skip=getattr(args, "no_mcp", False),
     )
     if mcp_code:
-        print("batho install: completed with errors — see messages above", file=sys.stderr)
+        print(
+            "batho install: completed with errors — see messages above", file=sys.stderr
+        )
         return 1
     return 0
 
@@ -155,9 +170,9 @@ def _install_mcp(
         return 0
 
     if agents:
-        from batho.install.mcp_config import _mcp_table
+        from batho.install.mcp_config import mcp_table
 
-        supported = set(_mcp_table())
+        supported = set(mcp_table())
         unsupported = [a for a in agents if a not in supported]
         if unsupported:
             print(

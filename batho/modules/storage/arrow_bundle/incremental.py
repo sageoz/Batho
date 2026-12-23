@@ -5,14 +5,14 @@ Replaces batho/modules/extraction/incremental_engine.py — no SQLite dependency
 
 from __future__ import annotations
 
-import structlog
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from batho.utils.hash import compute_file_hash_cached
+from batho.utils.logging import get_logger
 
-LOGGER = structlog.get_logger(__name__)
+LOGGER = get_logger(__name__, component="incremental")
 
 
 class FileChangeType:
@@ -49,14 +49,14 @@ class IncrementalEngine:
         build would index (config-driven ignore settings); when omitted, a
         default spec (built-in defaults + .gitignore) is used.
         """
-        from batho.modules.graph.incremental import _collect_candidate_files
+        from batho.modules.graph.incremental import collect_candidate_files
 
         known_tracking = self.db.get_all_file_tracking()
         max_bytes = (max_file_size_kb * 1024) if max_file_size_kb else None
         changes: list[FileChange] = []
         current_files: set[str] = set()
 
-        for abs_path in _collect_candidate_files(root, ignore_spec=ignore_spec):
+        for abs_path in collect_candidate_files(root, ignore_spec=ignore_spec):
             try:
                 rel = abs_path.relative_to(root).as_posix()
             except ValueError:
@@ -73,7 +73,9 @@ class IncrementalEngine:
 
             if max_bytes is not None and st.st_size > max_bytes:
                 if tracked and tracked.get("is_indexed"):
-                    changes.append(FileChange(rel, FileChangeType.MODIFIED, old_hash=old_hash))
+                    changes.append(
+                        FileChange(rel, FileChangeType.MODIFIED, old_hash=old_hash)
+                    )
                 continue
 
             if tracked is None:
@@ -111,7 +113,14 @@ class IncrementalEngine:
                 continue
 
             if old_hash != new_hash:
-                changes.append(FileChange(rel, FileChangeType.MODIFIED, old_hash=old_hash, new_hash=new_hash))
+                changes.append(
+                    FileChange(
+                        rel,
+                        FileChangeType.MODIFIED,
+                        old_hash=old_hash,
+                        new_hash=new_hash,
+                    )
+                )
 
         for rel, tracked in known_tracking.items():
             if rel not in current_files:
@@ -121,7 +130,11 @@ class IncrementalEngine:
                 # always appear as "deleted" on every patch.
                 if rel == "__external_symbols__" or rel == "." or rel == "":
                     continue
-                changes.append(FileChange(rel, FileChangeType.DELETED, old_hash=tracked["content_hash"]))
+                changes.append(
+                    FileChange(
+                        rel, FileChangeType.DELETED, old_hash=tracked["content_hash"]
+                    )
+                )
 
         return changes
 
@@ -134,4 +147,8 @@ class IncrementalEngine:
         if not deleted_files:
             return
         deleted_count = self.db.delete_file_tracking_batch(list(deleted_files))
-        LOGGER.debug("file_tracking_records_removed", deleted_count=deleted_count, files_count=len(deleted_files))
+        LOGGER.debug(
+            "file_tracking_records_removed",
+            deleted_count=deleted_count,
+            files_count=len(deleted_files),
+        )

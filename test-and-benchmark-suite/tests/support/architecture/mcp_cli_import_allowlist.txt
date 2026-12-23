@@ -1,0 +1,4 @@
+# MCP modules must not import the CLI layer (reverse-layering violation).
+# Format:
+#   source_file | target_module | imported_name | FINDING-ID[, FINDING-ID...]
+# Shrinking allowlist: fails on new violations and on stale entries.

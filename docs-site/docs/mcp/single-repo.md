@@ -107,13 +107,13 @@ In your AI agent chat:
 
 > "Add repo myproject at /path/to/your/project"
 
-The agent calls `add_repo(name="myproject", path="/path/to/your/project")` and confirms registration.
+The agent calls `batho_repos(action="add", name="myproject", path="/path/to/your/project")` and confirms registration.
 
 Then ask:
 
 > "Give me an overview of myproject."
 
-The agent should call `graph_overview(repo="myproject")` and return:
+The agent should call `batho_overview(repo="myproject")` and return:
 
 ```markdown
 # Codebase Overview
@@ -146,7 +146,7 @@ Then ask your agent:
 
 > "What changed in myproject since the last update?"
 
-The agent calls `get_delta(repo="myproject")` and shows added/removed/modified entities. The MCP server automatically serves the new generation — **no restart needed**.
+The agent calls `batho_changes(repo="myproject")` and shows added/removed/modified entities. The MCP server automatically serves the new generation — **no restart needed**.
 
 ## Example Workflow
 
@@ -164,28 +164,28 @@ In your AI agent:
 
 ```
 User: Add repo myproject at /path/to/project
-Agent: [calls add_repo(name="myproject", path="/path/to/project")]
+Agent: [calls batho_repos(action="add", name="myproject", path="/path/to/project")]
        Registered "myproject" — 1542 entities, 312 files.
 
 User: What does the authentication module look like?
-Agent: [calls graph_overview(repo="myproject") → graph_query(repo="myproject", file_path="auth/")]
+Agent: [calls batho_overview(repo="myproject") → batho_query(repo="myproject", file_path="auth/")]
        The auth module contains 23 entities across 4 files...
        Key classes: AuthManager, TokenValidator, SessionHandler
 
 User: What calls AuthManager.validate_token?
-Agent: [calls get_entity(entity_id="auth.AuthManager.validate_token", repo="myproject")]
+Agent: [calls batho_entity(entity_id="auth.AuthManager.validate_token", repo="myproject")]
        5 callers found:
        - api.middleware.AuthMiddleware.check
        - api.routes.login.handle_login
        ...
 
 User: How does login.handle_login reach SessionHandler.create?
-Agent: [calls trace_path(source_entity_id="...", target_entity_id="...", repo="myproject")]
+Agent: [calls batho_path(source_entity_id="...", target_entity_id="...", repo="myproject")]
        Path (3 hops):
        login.handle_token → [CALLS] AuthManager.validate_token → [CALLS] SessionHandler.create
 
 User: What changed since my last commit?
-Agent: [calls get_delta(repo="myproject")]
+Agent: [calls batho_changes(repo="myproject")]
        3 added, 1 modified, 0 removed
        + auth/oauth.py: OAuthHandler (function)
        ~ auth/manager.py: AuthManager.validate_token (modified)
@@ -193,13 +193,13 @@ Agent: [calls get_delta(repo="myproject")]
 
 ## Tips
 
-- **Start with `list_repos`** — Check which repos are registered before querying.
+- **Start with `batho_repos(action="list")`** — Check which repos are registered before querying.
 - **Use `repo` parameter** — Pass `repo="myproject"` to any tool to specify the target repo. If omitted, the first registered repo is used.
-- **Start with `graph_overview`** — Always ask for an overview first when exploring an unfamiliar codebase.
-- **Use entity IDs from results** — `get_entity` and `trace_path` accept entity IDs returned by other tools.
-- **After `batho patch`, call `get_delta`** — The server serves the latest data automatically; just ask what changed.
+- **Start with `batho_overview`** — Always ask for an overview first when exploring an unfamiliar codebase.
+- **Use entity IDs from results** — `batho_entity` and `batho_path` accept entity IDs returned by other tools.
+- **After `batho patch`, call `batho_changes`** — The server serves the latest data automatically; just ask what changed.
 - **Token budgets** — Default is 25K tokens per response. Use `max_tokens` parameter to adjust for large queries.
-- **Pagination** — `graph_query` supports `offset` and `limit` for paginating through large result sets.
+- **Pagination** — `batho_query` supports `offset` and `limit` for paginating through large result sets.
 
 ## Next Steps
 

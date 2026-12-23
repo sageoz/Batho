@@ -10,8 +10,63 @@ from __future__ import annotations
 import json
 
 from batho.core.schemas import INVERSE_TO_FORWARD
+from batho.mcp.metadata import (
+    DEFAULT_MAX_METADATA_VALUE_CHARS,
+    NodeProjection,
+    metadata_line_for_row,
+    project_metadata,
+    project_node,
+)
+from batho.utils.logging import get_logger
+
+LOGGER = get_logger(__name__, component="mcp.graph_builder")
 
 TOKEN_HEURISTIC_DIVISOR = 4
+
+_TYPE_ABBREV: dict[str, str] = {
+    "FUNCTION": "FUNC",
+    "METHOD": "METH",
+    "CLASS": "CLASS",
+    "MODULE": "MOD",
+    "STRUCT": "STRUCT",
+    "INTERFACE": "IFACE",
+    "FIELD": "FIELD",
+    "ENUM": "ENUM",
+    "TRAIT": "TRAIT",
+    "TYPE_ALIAS": "TYPE",
+    "CONSTANT": "CONST",
+    "NAMESPACE": "NS",
+    "VARIABLE": "VAR",
+    "PROPERTY": "PROP",
+    "ENTRY_POINT": "ENTRY",
+    "EXTERNAL_SYMBOL": "EXT",
+    "GLOBAL_STATEMENT": "STMT",
+    "IMPORT_BLOCK": "IMPORT",
+    "COMMENT_BLOCK": "COMMENT",
+}
+
+_REL_ARROW: dict[str, str] = {
+    "CALLS": "calls",
+    "IMPORTS": "imports",
+    "INHERITS": "inherits",
+    "IMPLEMENTS": "implements",
+    "USES": "uses",
+    "CONTAINS": "contains",
+    "REFERENCES": "references",
+    "READS": "reads",
+    "WRITES": "writes",
+    "DEFINES": "defines",
+    "CALLED_BY": "called by",
+    "IMPORTED_BY": "imported by",
+    "OVERRIDES": "overrides",
+    "WRAPPED_BY": "wrapped by",
+    "DEPENDS_ON_API": "depends on",
+    "REFERENCED_IN": "referenced in",
+    "CONTAINED_WITHIN": "contained in",
+    "HAS_ATTRIBUTE": "has attr",
+    "LINKS_TO": "links to",
+    "IMPORTS_STYLE": "imports style",
+}
 
 
 def estimate_tokens(text: str) -> int:
@@ -31,30 +86,11 @@ def truncate_to_budget(markdown: str, max_tokens: int) -> tuple[str, bool]:
 
 
 def _abbrev_type(entity_type: str) -> str:
-    mapping = {
-        "FUNCTION": "FUNC", "METHOD": "METH", "CLASS": "CLASS",
-        "MODULE": "MOD", "STRUCT": "STRUCT", "INTERFACE": "IFACE",
-        "FIELD": "FIELD", "ENUM": "ENUM", "TRAIT": "TRAIT",
-        "TYPE_ALIAS": "TYPE", "CONSTANT": "CONST", "NAMESPACE": "NS",
-        "VARIABLE": "VAR", "PROPERTY": "PROP", "ENTRY_POINT": "ENTRY",
-        "EXTERNAL_SYMBOL": "EXT", "GLOBAL_STATEMENT": "STMT",
-        "IMPORT_BLOCK": "IMPORT", "COMMENT_BLOCK": "COMMENT",
-    }
-    return mapping.get(entity_type.upper(), entity_type[:8])
+    return _TYPE_ABBREV.get(entity_type.upper(), entity_type[:8])
 
 
 def _rel_arrow(relation_type: str) -> str:
-    mapping = {
-        "CALLS": "calls", "IMPORTS": "imports", "INHERITS": "inherits",
-        "IMPLEMENTS": "implements", "USES": "uses", "CONTAINS": "contains",
-        "REFERENCES": "references", "READS": "reads", "WRITES": "writes", "DEFINES": "defines",
-        "CALLED_BY": "called by", "IMPORTED_BY": "imported by",
-        "OVERRIDES": "overrides", "WRAPPED_BY": "wrapped by",
-        "DEPENDS_ON_API": "depends on", "REFERENCED_IN": "referenced in",
-        "CONTAINED_WITHIN": "contained in", "HAS_ATTRIBUTE": "has attr",
-        "LINKS_TO": "links to", "IMPORTS_STYLE": "imports style",
-    }
-    return mapping.get(relation_type.upper(), relation_type.lower())
+    return _REL_ARROW.get(relation_type.upper(), relation_type.lower())
 
 
 def _line_range(start_line: int | None, end_line: int | None) -> str:
@@ -65,24 +101,90 @@ def _line_range(start_line: int | None, end_line: int | None) -> str:
     return f"L{start_line}-{end_line}"
 
 
-def build_node_dict(agent_row: dict, storage_row: dict | None = None) -> dict:
+DEFAULT_MAX_SOURCE_CHARS = 100_000
+DEFAULT_MAX_EDGES = 500
+
+
+def select_storage_row(storage_rows: list[dict] | None) -> dict | None:
+    """Deterministic storage-row pick: first by (start_byte asc, end_byte asc)."""
+    if not storage_rows:
+        return None
+
+    def _key(row: dict) -> tuple:
+        sb = row.get("start_byte")
+        eb = row.get("end_byte")
+        return (sb is None, sb if sb is not None else 0, eb if eb is not None else 0)
+
+    return sorted(storage_rows, key=_key)[0]
+
+
+def build_source_dict(
+    storage_row: dict,
+    max_source_chars: int = DEFAULT_MAX_SOURCE_CHARS,
+) -> dict:
+    """Build the structured ``source`` object from a storage_views row."""
+    content = storage_row.get("raw_content")
+    if content is None:
+        content = ""
+    original_chars = len(content)
+    cap = max_source_chars if max_source_chars is not None else DEFAULT_MAX_SOURCE_CHARS
+    if cap < 0:
+        cap = 0
+    truncated = original_chars > cap
+    return {
+        "raw_content": content[:cap] if truncated else content,
+        "original_chars": original_chars,
+        "truncated": truncated,
+        "raw_bytes": storage_row.get("raw_bytes"),
+        "leading_ws": storage_row.get("leading_ws"),
+        "trailing_ws": storage_row.get("trailing_ws"),
+        "ast_node_type": storage_row.get("ast_node_type"),
+        "parent_id": storage_row.get("parent_id"),
+        "start_byte": storage_row.get("start_byte"),
+        "end_byte": storage_row.get("end_byte"),
+    }
+
+
+def build_node_dict(
+    agent_row: dict,
+    storage_row: dict | None = None,
+    *,
+    file_path: str = "",
+    include_metadata: bool = False,
+    metadata_keys: list[str] | None = None,
+    max_metadata_value_chars: int = DEFAULT_MAX_METADATA_VALUE_CHARS,
+    include_source: bool = False,
+    max_source_chars: int = DEFAULT_MAX_SOURCE_CHARS,
+) -> dict:
+    metadata, truncated = project_metadata(
+        agent_row.get("metadata_json"),
+        include_metadata=include_metadata,
+        metadata_keys=metadata_keys,
+        max_metadata_value_chars=max_metadata_value_chars,
+    )
     node = {
         "id": agent_row.get("entity_id", ""),
         "type": agent_row.get("entity_type", ""),
         "name": agent_row.get("name", ""),
-        "file": "",
+        "file": file_path,
         "start_line": agent_row.get("start_line"),
         "end_line": agent_row.get("end_line"),
         "signature": agent_row.get("signature"),
         "is_exported": agent_row.get("is_exported", False),
         "fqn": agent_row.get("fqn"),
         "parent_id": None,
-        "metadata": {},
+        "metadata": metadata,
     }
+    if truncated:
+        node["metadata_truncated"] = truncated
     if storage_row:
         node["parent_id"] = storage_row.get("parent_id")
         node["start_byte"] = storage_row.get("start_byte")
         node["end_byte"] = storage_row.get("end_byte")
+    if include_source:
+        node["source"] = (
+            build_source_dict(storage_row, max_source_chars) if storage_row else None
+        )
     return node
 
 
@@ -105,7 +207,9 @@ def normalize_legacy_rel_rows(rels_rows: list[dict]) -> list[dict]:
             out.append(rel)
             continue
         norm = dict(rel)
-        norm["source_id"], norm["target_id"] = rel.get("target_id", ""), rel.get("source_id", "")
+        norm["source_id"], norm["target_id"] = rel.get("target_id", ""), rel.get(
+            "source_id", ""
+        )
         norm["relation_type"] = forward.name
         meta: dict = {}
         meta_json = norm.get("metadata_json")
@@ -114,8 +218,11 @@ def normalize_legacy_rel_rows(rels_rows: list[dict]) -> list[dict]:
                 parsed = json.loads(meta_json)
                 if isinstance(parsed, dict):
                     meta = parsed
-            except (ValueError, TypeError):
-                pass
+            except (ValueError, TypeError) as exc:
+                LOGGER.debug(
+                    "legacy_rel_metadata_json_invalid",
+                    error_type=type(exc).__name__,
+                )
         meta["reversed"] = True
         norm["metadata_json"] = json.dumps(meta)
         out.append(norm)
@@ -134,8 +241,11 @@ def build_edge_dict(rel_row: dict, resolver=None) -> dict:
     if meta_json:
         try:
             edge["metadata"] = json.loads(meta_json)
-        except Exception:
-            pass
+        except (ValueError, TypeError) as exc:
+            LOGGER.debug(
+                "edge_metadata_json_invalid",
+                error_type=type(exc).__name__,
+            )
     if rel_row.get("roles") is not None:
         edge["roles"] = rel_row.get("roles")
     if rel_row.get("confidence") is not None:
@@ -150,18 +260,29 @@ def build_edge_dict(rel_row: dict, resolver=None) -> dict:
 
 
 def build_meta(
-    total_nodes: int, total_edges: int,
-    returned_nodes: int, returned_edges: int,
-    offset: int, limit: int, truncated: bool,
-    generation: int, tokens_used: int, token_budget: int,
+    total_nodes: int,
+    total_edges: int,
+    returned_nodes: int,
+    returned_edges: int,
+    offset: int,
+    limit: int,
+    truncated: bool,
+    generation: int,
+    tokens_used: int,
+    token_budget: int,
     applied_filters: dict | None = None,
 ) -> dict:
     meta = {
-        "total_nodes": total_nodes, "total_edges": total_edges,
-        "returned_nodes": returned_nodes, "returned_edges": returned_edges,
-        "offset": offset, "limit": limit, "truncated": truncated,
+        "total_nodes": total_nodes,
+        "total_edges": total_edges,
+        "returned_nodes": returned_nodes,
+        "returned_edges": returned_edges,
+        "offset": offset,
+        "limit": limit,
+        "truncated": truncated,
         "artifact_generation": generation,
-        "tokens_used": tokens_used, "token_budget": token_budget,
+        "tokens_used": tokens_used,
+        "token_budget": token_budget,
     }
     if applied_filters is not None:
         meta["applied_filters"] = applied_filters
@@ -172,6 +293,10 @@ def format_concise(
     agent_rows: list[dict],
     rels_rows: list[dict],
     file_paths: dict[int, str],
+    *,
+    include_metadata: bool = False,
+    metadata_keys: list[str] | None = None,
+    max_metadata_value_chars: int = DEFAULT_MAX_METADATA_VALUE_CHARS,
 ) -> str:
     lines: list[str] = []
     by_file: dict[str, list[dict]] = {}
@@ -181,7 +306,9 @@ def format_concise(
 
     rels_by_source: dict[str, list[dict]] = {}
     rels_by_target: dict[str, list[dict]] = {}
-    name_by_id: dict[str, str] = {r.get("entity_id", ""): r.get("name", "") for r in agent_rows}
+    name_by_id: dict[str, str] = {
+        r.get("entity_id", ""): r.get("name", "") for r in agent_rows
+    }
     for rel in rels_rows:
         sid = rel.get("source_id", "")
         tid = rel.get("target_id", "")
@@ -198,7 +325,10 @@ def format_concise(
             prefix = f"- {name} [{etype} {lr}]"
             outgoing = rels_by_source.get(eid, [])
             if outgoing:
-                targets = [name_by_id.get(r.get("target_id", ""), r.get("target_id", "")) for r in outgoing]
+                targets = [
+                    name_by_id.get(r.get("target_id", ""), r.get("target_id", ""))
+                    for r in outgoing
+                ]
                 rel_types = [_rel_arrow(r.get("relation_type", "")) for r in outgoing]
                 parts = [f"{rt}: {t}" for rt, t in zip(rel_types, targets)]
                 prefix += " → " + ", ".join(parts)
@@ -211,6 +341,14 @@ def format_concise(
                 prefix += " ← " + ", ".join(in_parts)
             lines.append(prefix)
             lines.append(f"  `{eid}`")
+            meta_line = metadata_line_for_row(
+                row,
+                include_metadata=include_metadata,
+                metadata_keys=metadata_keys,
+                max_metadata_value_chars=max_metadata_value_chars,
+            )
+            if meta_line:
+                lines.append(f"  {meta_line}")
         lines.append("")
 
     footer = f"{len(agent_rows)} entities · {len(rels_rows)} relationships · {len(by_file)} files"
@@ -223,14 +361,23 @@ def format_detailed(
     rels_rows: list[dict],
     storage_rows: list[dict] | None,
     file_paths: dict[int, str],
+    *,
+    include_metadata: bool = False,
+    metadata_keys: list[str] | None = None,
+    max_metadata_value_chars: int = DEFAULT_MAX_METADATA_VALUE_CHARS,
+    include_source: bool = False,
+    max_source_chars: int = DEFAULT_MAX_SOURCE_CHARS,
 ) -> str:
     lines: list[str] = []
-    storage_by_id: dict[str, dict] = {}
+    storage_groups: dict[str, list[dict]] = {}
     if storage_rows:
         for sr in storage_rows:
             sid = sr.get("entity_id", "")
             if sid:
-                storage_by_id[sid] = sr
+                storage_groups.setdefault(sid, []).append(sr)
+    storage_by_id: dict[str, dict] = {
+        sid: select_storage_row(rows) for sid, rows in storage_groups.items() if rows
+    }
 
     by_file: dict[str, list[dict]] = {}
     for row in agent_rows:
@@ -239,7 +386,9 @@ def format_detailed(
 
     rels_by_source: dict[str, list[dict]] = {}
     rels_by_target: dict[str, list[dict]] = {}
-    name_by_id: dict[str, str] = {r.get("entity_id", ""): r.get("name", "") for r in agent_rows}
+    name_by_id: dict[str, str] = {
+        r.get("entity_id", ""): r.get("name", "") for r in agent_rows
+    }
     file_by_id: dict[str, str] = {}
     for row in agent_rows:
         fp = file_paths.get(row.get("file_id", -1), "")
@@ -271,6 +420,25 @@ def format_detailed(
                 extra.append(f"FQN: {fqn}")
             if extra:
                 lines.append(" · ".join(extra))
+            meta_line = metadata_line_for_row(
+                row,
+                include_metadata=include_metadata,
+                metadata_keys=metadata_keys,
+                max_metadata_value_chars=max_metadata_value_chars,
+            )
+            if meta_line:
+                lines.append(meta_line)
+            if include_source:
+                src_row = storage_by_id.get(eid)
+                if src_row:
+                    src = build_source_dict(src_row, max_source_chars)
+                    lines.append("```")
+                    lines.append(src["raw_content"])
+                    lines.append("```")
+                    if src["truncated"]:
+                        lines.append(
+                            f"(source truncated from {src['original_chars']} chars)"
+                        )
 
             outgoing = rels_by_source.get(eid, [])
             if outgoing:
@@ -308,7 +476,9 @@ def format_summary(
     total_rels = stats.get("total_relationships", 0)
     total_files = stats.get("total_files", 0)
     indexed_files = sum(1 for f in stats.get("files", []) if f.get("indexed", False))
-    lines.append(f"- {total_entities} entities across {total_files} files ({indexed_files} indexed)")
+    lines.append(
+        f"- {total_entities} entities across {total_files} files ({indexed_files} indexed)"
+    )
     lines.append(f"- {total_rels} relationships")
 
     # Scale classification
@@ -339,7 +509,10 @@ def format_summary(
     entity_breakdown = stats.get("entity_breakdown", {})
     if entity_breakdown:
         lines.append("### Entity Types")
-        parts = [f"{k}: {v}" for k, v in sorted(entity_breakdown.items(), key=lambda x: -x[1])]
+        parts = [
+            f"{k}: {v}"
+            for k, v in sorted(entity_breakdown.items(), key=lambda x: -x[1])
+        ]
         lines.append(" | ".join(parts))
         lines.append("")
 
@@ -347,7 +520,9 @@ def format_summary(
     rel_breakdown = stats.get("relationship_breakdown", {})
     if rel_breakdown:
         lines.append("### Relationships")
-        parts = [f"{k}: {v}" for k, v in sorted(rel_breakdown.items(), key=lambda x: -x[1])]
+        parts = [
+            f"{k}: {v}" for k, v in sorted(rel_breakdown.items(), key=lambda x: -x[1])
+        ]
         lines.append(" | ".join(parts))
         lines.append("")
 
@@ -379,7 +554,10 @@ def format_summary(
         if dirs_with_entities:
             sorted_dirs = dirs_with_entities[:8]
             lines.append("### Module Structure")
-            dir_parts = [f"{d}/: {c} entities ({dir_file_counts[d]} files)" for d, c in sorted_dirs]
+            dir_parts = [
+                f"{d}/: {c} entities ({dir_file_counts[d]} files)"
+                for d, c in sorted_dirs
+            ]
             lines.append(" | ".join(dir_parts))
             lines.append("")
         elif total_files > 0:
@@ -409,11 +587,17 @@ def format_summary(
     if total_files > 0 and total_entities > 0:
         avg_ent_per_file = total_entities / total_files
         avg_rel_per_ent = total_rels / total_entities if total_entities else 0
-        files_with_entities = sum(1 for f in files_list if f.get("entities", 0) > 0) if files_list else 0
+        files_with_entities = (
+            sum(1 for f in files_list if f.get("entities", 0) > 0) if files_list else 0
+        )
         lines.append("### Density")
-        lines.append(f"Avg {avg_ent_per_file:.1f} entities/file | Avg {avg_rel_per_ent:.1f} relationships/entity")
+        lines.append(
+            f"Avg {avg_ent_per_file:.1f} entities/file | Avg {avg_rel_per_ent:.1f} relationships/entity"
+        )
         if files_with_entities > 0:
-            lines.append(f"{files_with_entities} files with entities | {total_files - files_with_entities} files without")
+            lines.append(
+                f"{files_with_entities} files with entities | {total_files - files_with_entities} files without"
+            )
         lines.append("")
 
     # Connectivity assessment
@@ -450,7 +634,9 @@ def format_summary(
         if denom > 0 and unresolved_count / denom > 0.20:
             pct = int(unresolved_count / denom * 100)
             patterns.append(f"External dependencies significant ({pct}% unresolved)")
-        function_count = entity_breakdown.get("FUNCTION", 0) + entity_breakdown.get("METHOD", 0)
+        function_count = entity_breakdown.get("FUNCTION", 0) + entity_breakdown.get(
+            "METHOD", 0
+        )
         class_count = entity_breakdown.get("CLASS", 0)
         if class_count > 0 and function_count > class_count * 3:
             patterns.append("Function-centric codebase")
@@ -461,13 +647,21 @@ def format_summary(
         inherits_count = rel_breakdown.get("INHERITS", 0)
         calls_count = rel_breakdown.get("CALLS", 0)
         contains_count = rel_breakdown.get("CONTAINS", 0)
-        if imports_count > 0 and total_entities > 0 and imports_count / total_entities > 0.15:
+        if (
+            imports_count > 0
+            and total_entities > 0
+            and imports_count / total_entities > 0.15
+        ):
             patterns.append("Modular architecture with explicit imports")
         if inherits_count > 0:
             patterns.append("OOP with class inheritance")
         if calls_count > 0 and contains_count > 0 and calls_count > contains_count:
             patterns.append("Call-heavy interaction graph")
-        if contains_count > 0 and total_entities > 0 and contains_count / total_entities > 0.3:
+        if (
+            contains_count > 0
+            and total_entities > 0
+            and contains_count / total_entities > 0.3
+        ):
             patterns.append("Nested entity structure")
     if patterns:
         lines.append("### Patterns")
@@ -479,22 +673,32 @@ def format_summary(
     if entity_breakdown and total_entities > 0:
         top_type = max(entity_breakdown.items(), key=lambda x: x[1])
         pct = int(top_type[1] / total_entities * 100)
-        observations.append(f"Dominant entity type: {top_type[0]} ({pct}% of all entities)")
+        observations.append(
+            f"Dominant entity type: {top_type[0]} ({pct}% of all entities)"
+        )
     if rel_breakdown and total_rels > 0:
         top_rel = max(rel_breakdown.items(), key=lambda x: x[1])
         pct = int(top_rel[1] / total_rels * 100)
-        observations.append(f"Dominant relationship: {top_rel[0]} ({pct}% of all relationships)")
+        observations.append(
+            f"Dominant relationship: {top_rel[0]} ({pct}% of all relationships)"
+        )
     if files_list and total_files > 0:
         files_with_ent = sum(1 for f in files_list if f.get("entities", 0) > 0)
         if files_with_ent > 0:
             max_file = max(files_list, key=lambda f: f.get("entities", 0))
-            observations.append(f"Largest file: {max_file['path']} ({max_file['entities']} entities)")
+            observations.append(
+                f"Largest file: {max_file['path']} ({max_file['entities']} entities)"
+            )
             coverage = int(files_with_ent / total_files * 100)
-            observations.append(f"Entity coverage: {files_with_ent}/{total_files} files ({coverage}%)")
+            observations.append(
+                f"Entity coverage: {files_with_ent}/{total_files} files ({coverage}%)"
+            )
     if total_entities > 0 and total_rels > 0:
         ratio = total_rels / total_entities
         if ratio > 2.0:
-            observations.append("High relationship density suggests complex interdependencies")
+            observations.append(
+                "High relationship density suggests complex interdependencies"
+            )
         elif ratio < 0.5:
             observations.append("Low relationship density suggests isolated components")
     if observations:
@@ -534,32 +738,92 @@ def build_dual_output(
     artifact_generation: int = 0,
     applied_filters: dict | None = None,
     resolver=None,
+    include_metadata: bool = False,
+    metadata_keys: list[str] | None = None,
+    max_metadata_value_chars: int = DEFAULT_MAX_METADATA_VALUE_CHARS,
+    include_source: bool = False,
+    max_source_chars: int = DEFAULT_MAX_SOURCE_CHARS,
+    projection: NodeProjection | None = None,
+    max_edges: int = DEFAULT_MAX_EDGES,
+    tool_name: str = "graph_query",
 ) -> tuple[str, dict]:
     if response_format == "detailed":
-        markdown = format_detailed(agent_rows, rels_rows, storage_rows, file_paths)
+        markdown = format_detailed(
+            agent_rows,
+            rels_rows,
+            storage_rows,
+            file_paths,
+            include_metadata=include_metadata,
+            metadata_keys=metadata_keys,
+            max_metadata_value_chars=max_metadata_value_chars,
+            include_source=include_source,
+            max_source_chars=max_source_chars,
+        )
     else:
-        markdown = format_concise(agent_rows, rels_rows, file_paths)
+        markdown = format_concise(
+            agent_rows,
+            rels_rows,
+            file_paths,
+            include_metadata=include_metadata,
+            metadata_keys=metadata_keys,
+            max_metadata_value_chars=max_metadata_value_chars,
+        )
 
     truncated_md, was_truncated = truncate_to_budget(markdown, max_tokens)
     if was_truncated:
         est_tokens = estimate_tokens(truncated_md)
         truncated_md += f"\n\n---\nTruncated to fit {max_tokens} token budget. "
-        truncated_md += f"More: graph_query(offset={offset + limit}, limit={limit})"
+        truncated_md += f"More: {tool_name}(offset={offset + limit}, limit={limit})"
 
-    nodes = [build_node_dict(r) for r in agent_rows]
+    storage_groups: dict[str, list[dict]] = {}
+    if include_source and storage_rows:
+        for sr in storage_rows:
+            sid = sr.get("entity_id", "")
+            if sid:
+                storage_groups.setdefault(sid, []).append(sr)
+    source_row_by_id = {
+        sid: select_storage_row(rows) for sid, rows in storage_groups.items() if rows
+    }
+    nodes = []
+    for r in agent_rows:
+        node = build_node_dict(
+            r,
+            storage_row=(
+                source_row_by_id.get(r.get("entity_id", "")) if include_source else None
+            ),
+            file_path=file_paths.get(r.get("file_id", -1), ""),
+            include_metadata=include_metadata,
+            metadata_keys=metadata_keys,
+            max_metadata_value_chars=max_metadata_value_chars,
+            include_source=include_source,
+            max_source_chars=max_source_chars,
+        )
+        nodes.append(node)
+    nodes = [project_node(node, projection) for node in nodes]
     edges = [build_edge_dict(r, resolver=resolver) for r in rels_rows]
 
     tn = total_nodes if total_nodes is not None else len(agent_rows)
     te = total_edges if total_edges is not None else len(rels_rows)
+    edges_truncated = False
+    if max_edges is not None and max_edges > 0 and len(edges) > max_edges:
+        edges = edges[:max_edges]
+        edges_truncated = True
 
     meta = build_meta(
-        total_nodes=tn, total_edges=te,
-        returned_nodes=len(nodes), returned_edges=len(edges),
-        offset=offset, limit=limit, truncated=was_truncated,
+        total_nodes=tn,
+        total_edges=te,
+        returned_nodes=len(nodes),
+        returned_edges=len(edges),
+        offset=offset,
+        limit=limit,
+        truncated=was_truncated,
         generation=artifact_generation,
-        tokens_used=estimate_tokens(truncated_md), token_budget=max_tokens,
+        tokens_used=estimate_tokens(truncated_md),
+        token_budget=max_tokens,
         applied_filters=applied_filters,
     )
+    if edges_truncated:
+        meta["edges_truncated"] = True
 
     structured = {"graph": {"nodes": nodes, "edges": edges}, "meta": meta}
     return truncated_md, structured
@@ -585,28 +849,37 @@ def format_file_connectivity(
     depended_on_by: list[dict],
     external: dict | None = None,
     stats: dict | None = None,
+    detailed: bool = False,
 ) -> str:
     """Markdown rendering for the file_connectivity tool."""
     lines: list[str] = [f"## File Connectivity: {file_path}", ""]
 
-    lines.append(f"### Depends on ({len(depends_on)} files)")
-    for dep in depends_on:
-        via = _dep_via_names(dep)
-        rels = ", ".join(
+    def _render_rels(dep: dict) -> str:
+        if detailed:
+            return ", ".join(
+                f"{rt.lower()}×{cell['count']} "
+                f"(max_confidence={cell.get('max_confidence', 0.0)})"
+                for rt, cell in dep["relations"].items()
+            )
+        return ", ".join(
             f"{rt.lower()}×{cell['count']}" for rt, cell in dep["relations"].items()
         )
-        via_s = f" (via {', '.join(via[:3])})" if via else ""
-        lines.append(f"- `{dep['file']}` — {rels}{via_s}")
+
+    def _render_via(dep: dict) -> str:
+        via = _dep_via_names(dep)
+        if not via:
+            return ""
+        shown = via if detailed else via[:3]
+        return f" (via {', '.join(shown)})"
+
+    lines.append(f"### Depends on ({len(depends_on)} files)")
+    for dep in depends_on:
+        lines.append(f"- `{dep['file']}` — {_render_rels(dep)}{_render_via(dep)}")
     lines.append("")
 
     lines.append(f"### Depended on by ({len(depended_on_by)} files)")
     for dep in depended_on_by:
-        via = _dep_via_names(dep)
-        rels = ", ".join(
-            f"{rt.lower()}×{cell['count']}" for rt, cell in dep["relations"].items()
-        )
-        via_s = f" (via {', '.join(via[:3])})" if via else ""
-        lines.append(f"- `{dep['file']}` — {rels}{via_s}")
+        lines.append(f"- `{dep['file']}` — {_render_rels(dep)}{_render_via(dep)}")
     lines.append("")
 
     if external:
@@ -628,6 +901,10 @@ def format_file_connectivity(
         f"{stats.get('outgoing_files', 0)} outgoing · "
         f"{stats.get('incoming_files', 0)} incoming · "
         f"{stats.get('unresolved_stubs', 0)} unresolved"
-        + (f" · generation {stats['artifact_generation']}" if stats.get("artifact_generation") else "")
+        + (
+            f" · generation {stats['artifact_generation']}"
+            if stats.get("artifact_generation")
+            else ""
+        )
     )
     return "\n".join(lines)

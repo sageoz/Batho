@@ -6,7 +6,7 @@ enabled: true
 bidirectional: true
 description: Interceptor rules for reconstruction verification and gap handling.
 depends_on:
-  - bidirectional_foundation
+  - bsg_bidirectional_foundation
 
 rules:
   - rule_id: intercept-coverage-gap
@@ -38,14 +38,11 @@ rules:
       entity_types:
         - FUNCTION
         - CLASS
-      verify_integrity: true
+      content_hash_pattern: "^[a-f0-9]{6,}$"
     actions:
       metadata:
         bsg.intercept.category: RECONSTRUCTION
-        bsg.intercept.message: Reconstructed entity integrity verified.
-      add_usn_tags:
-        - ReconstructionVerified
-      apply_token_budget: 1000
+      verify_integrity: true
 
   - rule_id: detect-reconstruction-drift
     name: detect-reconstruction-drift

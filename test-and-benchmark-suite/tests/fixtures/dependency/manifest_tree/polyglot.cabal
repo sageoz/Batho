@@ -1,0 +1,8 @@
+name: polyglot
+version: 1.0.0
+
+library
+  build-depends: base >= 4.14, text >= 1.2
+
+test-suite spec
+  build-depends: hspec >= 2.10

@@ -1,0 +1,490 @@
+{
+  "dependencies": [
+    {
+      "kind": "dev",
+      "language": "python",
+      "manager": "pip",
+      "name": "pytest",
+      "source_file": "requirements-dev.txt",
+      "version_spec": ">=8.0"
+    },
+    {
+      "kind": "runtime",
+      "language": "python",
+      "manager": "pip",
+      "name": "requests",
+      "source_file": "requirements.txt",
+      "version_spec": ">=2.28.0"
+    },
+    {
+      "kind": "runtime",
+      "language": "python",
+      "manager": "pip",
+      "name": "pydantic",
+      "source_file": "pyproject.toml",
+      "version_spec": ">=2.0"
+    },
+    {
+      "kind": "test",
+      "language": "python",
+      "manager": "pip",
+      "name": "pytest",
+      "source_file": "pyproject.toml",
+      "version_spec": ">=8.0"
+    },
+    {
+      "kind": "runtime",
+      "language": "python",
+      "manager": "pip",
+      "name": "httpx",
+      "source_file": "packages/sub/pyproject.toml",
+      "version_spec": ">=0.27"
+    },
+    {
+      "kind": "runtime",
+      "language": "python",
+      "manager": "pip",
+      "name": "click",
+      "source_file": "setup.cfg",
+      "version_spec": ">=8.0"
+    },
+    {
+      "kind": "runtime",
+      "language": "javascript",
+      "manager": "npm",
+      "name": "express",
+      "source_file": "package.json",
+      "version_spec": "^4.18.0"
+    },
+    {
+      "kind": "dev",
+      "language": "javascript",
+      "manager": "npm",
+      "name": "jest",
+      "source_file": "package.json",
+      "version_spec": "^29.0.0"
+    },
+    {
+      "kind": "runtime",
+      "language": "javascript",
+      "manager": "npm",
+      "name": "react",
+      "source_file": "packages/sub/package.json",
+      "version_spec": "^18.0.0"
+    },
+    {
+      "kind": "runtime",
+      "language": "rust",
+      "manager": "cargo",
+      "name": "serde",
+      "source_file": "Cargo.toml",
+      "version_spec": "1.0"
+    },
+    {
+      "kind": "dev",
+      "language": "rust",
+      "manager": "cargo",
+      "name": "criterion",
+      "source_file": "Cargo.toml",
+      "version_spec": "0.5"
+    },
+    {
+      "kind": "runtime",
+      "language": "rust",
+      "manager": "cargo",
+      "name": "tokio",
+      "source_file": "packages/sub/nested/Cargo.toml",
+      "version_spec": "1.0"
+    },
+    {
+      "kind": "runtime",
+      "language": "go",
+      "manager": "go",
+      "name": "github.com/gin-gonic/gin",
+      "source_file": "go.mod",
+      "version_spec": "v1.9.1"
+    },
+    {
+      "kind": "runtime",
+      "language": "java",
+      "manager": "maven",
+      "name": "org.slf4j:slf4j-api",
+      "source_file": "pom.xml",
+      "version_spec": "2.0.9"
+    },
+    {
+      "kind": "test",
+      "language": "java",
+      "manager": "maven",
+      "name": "junit:junit",
+      "source_file": "pom.xml",
+      "version_spec": "4.13.2"
+    },
+    {
+      "kind": "runtime",
+      "language": "java",
+      "manager": "gradle",
+      "name": "com.google.guava:guava",
+      "source_file": "build.gradle",
+      "version_spec": "33.0.0-jre"
+    },
+    {
+      "kind": "test",
+      "language": "java",
+      "manager": "gradle",
+      "name": "junit:junit",
+      "source_file": "build.gradle",
+      "version_spec": "4.13.2"
+    },
+    {
+      "kind": "runtime",
+      "language": "php",
+      "manager": "composer",
+      "name": "monolog/monolog",
+      "source_file": "composer.json",
+      "version_spec": "^3.0"
+    },
+    {
+      "kind": "dev",
+      "language": "php",
+      "manager": "composer",
+      "name": "phpunit/phpunit",
+      "source_file": "composer.json",
+      "version_spec": "^10.0"
+    },
+    {
+      "kind": "runtime",
+      "language": "dart",
+      "manager": "pub",
+      "name": "http",
+      "source_file": "pubspec.yaml",
+      "version_spec": "^1.1.0"
+    },
+    {
+      "kind": "dev",
+      "language": "dart",
+      "manager": "pub",
+      "name": "test",
+      "source_file": "pubspec.yaml",
+      "version_spec": "^1.24.0"
+    },
+    {
+      "kind": "runtime",
+      "language": "julia",
+      "manager": "julia",
+      "name": "JSON",
+      "source_file": "Project.toml",
+      "version_spec": "*"
+    },
+    {
+      "kind": "test",
+      "language": "julia",
+      "manager": "julia",
+      "name": "Test",
+      "source_file": "Project.toml",
+      "version_spec": "*"
+    },
+    {
+      "kind": "runtime",
+      "language": "r",
+      "manager": "cran",
+      "name": "jsonlite",
+      "source_file": "DESCRIPTION",
+      "version_spec": ">= 1.8"
+    },
+    {
+      "kind": "runtime",
+      "language": "r",
+      "manager": "cran",
+      "name": "methods",
+      "source_file": "DESCRIPTION",
+      "version_spec": "*"
+    },
+    {
+      "kind": "optional",
+      "language": "r",
+      "manager": "cran",
+      "name": "testthat",
+      "source_file": "DESCRIPTION",
+      "version_spec": "*"
+    },
+    {
+      "kind": "runtime",
+      "language": "csharp",
+      "manager": "nuget",
+      "name": "Newtonsoft.Json",
+      "source_file": "polyglot.csproj",
+      "version_spec": "13.0.3"
+    },
+    {
+      "kind": "runtime",
+      "language": "ruby",
+      "manager": "gem",
+      "name": "rails",
+      "source_file": "Gemfile",
+      "version_spec": "~> 7.0"
+    },
+    {
+      "kind": "dev",
+      "language": "ruby",
+      "manager": "gem",
+      "name": "rspec",
+      "source_file": "Gemfile",
+      "version_spec": "~> 3.0"
+    },
+    {
+      "kind": "dev",
+      "language": "ruby",
+      "manager": "gem",
+      "name": "webmock",
+      "source_file": "polyglot.gemspec",
+      "version_spec": "~> 3.0"
+    },
+    {
+      "kind": "runtime",
+      "language": "ruby",
+      "manager": "gem",
+      "name": "faraday",
+      "source_file": "polyglot.gemspec",
+      "version_spec": "~> 2.0"
+    },
+    {
+      "kind": "runtime",
+      "language": "swift",
+      "manager": "spm",
+      "name": "swift-argument-parser",
+      "source_file": "Package.swift",
+      "version_spec": "1.3.0"
+    },
+    {
+      "kind": "runtime",
+      "language": "haskell",
+      "manager": "cabal",
+      "name": "base",
+      "source_file": "polyglot.cabal",
+      "version_spec": ">= 4.14"
+    },
+    {
+      "kind": "runtime",
+      "language": "haskell",
+      "manager": "cabal",
+      "name": "text",
+      "source_file": "polyglot.cabal",
+      "version_spec": ">= 1.2"
+    },
+    {
+      "kind": "test",
+      "language": "haskell",
+      "manager": "cabal",
+      "name": "hspec",
+      "source_file": "polyglot.cabal",
+      "version_spec": ">= 2.10"
+    },
+    {
+      "kind": "runtime",
+      "language": "zig",
+      "manager": "zigmod",
+      "name": "foo",
+      "source_file": "build.zig.zon",
+      "version_spec": "foo-0.2.0.tar.gz"
+    },
+    {
+      "kind": "runtime",
+      "language": "erlang",
+      "manager": "rebar3",
+      "name": "cowboy",
+      "source_file": "rebar.config",
+      "version_spec": "2.9.0"
+    },
+    {
+      "kind": "runtime",
+      "language": "erlang",
+      "manager": "rebar3",
+      "name": "jsx",
+      "source_file": "rebar.config",
+      "version_spec": "3.1.0"
+    },
+    {
+      "kind": "test",
+      "language": "erlang",
+      "manager": "rebar3",
+      "name": "proper",
+      "source_file": "rebar.config",
+      "version_spec": "1.4.0"
+    },
+    {
+      "kind": "runtime",
+      "language": "ocaml",
+      "manager": "opam",
+      "name": "dune",
+      "source_file": "polyglot.opam",
+      "version_spec": "*"
+    },
+    {
+      "kind": "runtime",
+      "language": "ocaml",
+      "manager": "opam",
+      "name": "ocaml",
+      "source_file": "polyglot.opam",
+      "version_spec": "*"
+    },
+    {
+      "kind": "test",
+      "language": "ocaml",
+      "manager": "opam",
+      "name": "alcotest",
+      "source_file": "polyglot.opam",
+      "version_spec": "*"
+    },
+    {
+      "kind": "optional",
+      "language": "ocaml",
+      "manager": "opam",
+      "name": "lwt",
+      "source_file": "polyglot.opam",
+      "version_spec": "*"
+    },
+    {
+      "kind": "runtime",
+      "language": "lua",
+      "manager": "luarocks",
+      "name": "luasocket",
+      "source_file": "polyglot-1.0-1.rockspec",
+      "version_spec": "3.0"
+    },
+    {
+      "kind": "dev",
+      "language": "lua",
+      "manager": "luarocks",
+      "name": "luarocks",
+      "source_file": "polyglot-1.0-1.rockspec",
+      "version_spec": "3.0"
+    },
+    {
+      "kind": "runtime",
+      "language": "perl",
+      "manager": "cpan",
+      "name": "Moose",
+      "source_file": "cpanfile",
+      "version_spec": ">= 2.0"
+    },
+    {
+      "kind": "test",
+      "language": "perl",
+      "manager": "cpan",
+      "name": "Test-More",
+      "source_file": "cpanfile",
+      "version_spec": ">= 1.0"
+    },
+    {
+      "kind": "dev",
+      "language": "perl",
+      "manager": "cpan",
+      "name": "Perl-Critic",
+      "source_file": "cpanfile",
+      "version_spec": "*"
+    },
+    {
+      "kind": "runtime",
+      "language": "agda",
+      "manager": "agda",
+      "name": "standard-library",
+      "source_file": "polyglot.agda-lib",
+      "version_spec": "*"
+    },
+    {
+      "kind": "runtime",
+      "language": "agda",
+      "manager": "agda",
+      "name": "cubical",
+      "source_file": "polyglot.agda-lib",
+      "version_spec": "*"
+    }
+  ],
+  "workspace_manifests": [
+    {
+      "manager": "npm",
+      "name": "polyglot-root",
+      "source_file": "package.json",
+      "version": "1.0.0"
+    },
+    {
+      "manager": "pip",
+      "name": "polyglot-root",
+      "source_file": "pyproject.toml",
+      "version": "1.2.3"
+    },
+    {
+      "manager": "cargo",
+      "name": "polyglot-root",
+      "source_file": "Cargo.toml",
+      "version": "0.1.0"
+    },
+    {
+      "manager": "go",
+      "name": "example.com/polyglot",
+      "source_file": "go.mod",
+      "version": "1.22"
+    },
+    {
+      "manager": "maven",
+      "name": "polyglot-root",
+      "source_file": "pom.xml",
+      "version": "1.0.0"
+    },
+    {
+      "manager": "composer",
+      "name": "acme/polyglot",
+      "source_file": "composer.json",
+      "version": "1.0.0"
+    },
+    {
+      "manager": "pub",
+      "name": "polyglot_root",
+      "source_file": "pubspec.yaml",
+      "version": "1.0.0"
+    },
+    {
+      "manager": "julia",
+      "name": "PolyglotRoot",
+      "source_file": "Project.toml",
+      "version": "1.0.0"
+    },
+    {
+      "manager": "cran",
+      "name": "polyglotroot",
+      "source_file": "DESCRIPTION",
+      "version": "1.0.0"
+    },
+    {
+      "manager": "nuget",
+      "name": "PolyglotRoot",
+      "source_file": "polyglot.csproj",
+      "version": "1.0.0"
+    },
+    {
+      "manager": "luarocks",
+      "name": "polyglot",
+      "source_file": "polyglot-1.0-1.rockspec",
+      "version": "1.0-1"
+    },
+    {
+      "manager": "npm",
+      "name": "sub-web",
+      "source_file": "packages/sub/package.json",
+      "version": "1.0.0"
+    },
+    {
+      "manager": "pip",
+      "name": "sub-pkg",
+      "source_file": "packages/sub/pyproject.toml",
+      "version": "0.2.0"
+    },
+    {
+      "manager": "cargo",
+      "name": "sub-crate",
+      "source_file": "packages/sub/nested/Cargo.toml",
+      "version": "0.1.0"
+    }
+  ]
+}

@@ -1,64 +1,42 @@
+"""batho/modules/dependency/resolution_cache.py — Flat-file msgpack dependency cache."""
+
 from __future__ import annotations
+
 import hashlib
-import structlog
-import msgpack
 import os
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-logger = structlog.get_logger(__name__)
+import msgpack
+
+from batho.utils.logging import get_logger
+
+logger = get_logger(__name__, component="dependency")
+
 
 class ResolutionCache:
-    """
-    Flat-file msgpack cache for indexed dependency symbols.
-    Keyed by (package_name, version, manager) hash.
-    Stored in the project's unified cache directory.
-    
-    Thread-safe with file locking support.
+    """Flat-file msgpack cache for indexed dependency symbols.
+
+    Keyed by ``(package_name, version, manager, scope)`` hash and stored in the
+    project's unified cache directory. Thread-safe with file locking support.
     """
 
     def __init__(self, cache_dir: Path):
         self.cache_dir = Path(cache_dir)
         self.dep_dir = self.cache_dir / "dep"
-        self.index_file = self.cache_dir / "dep_manifests.idx"
-        self._manifest_index: Dict[str, Any] = {}
         self._lock = threading.RLock()
-        self._metadata_cache: Dict[str, Any] = {}
+        self._metadata_cache: dict[str, Any] = {}
         self._metadata_loaded = False
         self._ensure_dirs()
-        self._load_index()
 
-    def _ensure_dirs(self):
+    def _ensure_dirs(self) -> None:
         self.dep_dir.mkdir(parents=True, exist_ok=True)
 
-    def _load_index(self):
-        if self.index_file.exists():
-            try:
-                with open(self.index_file, "rb") as f:
-                    self._manifest_index = msgpack.unpackb(f.read()) or {}
-            except Exception as e:
-                logger.debug(f"Failed to load manifest index: {e}")
-                self._manifest_index = {}
-
-    def _save_index(self):
-        try:
-            fd, tmp_path = tempfile.mkstemp(dir=self.cache_dir, prefix="dep_manifests.", suffix=".tmp")
-            try:
-                with os.fdopen(fd, "wb") as f:
-                    f.write(msgpack.packb(self._manifest_index))
-                os.replace(tmp_path, str(self.index_file))
-            except Exception:
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
-                raise
-        except Exception as e:
-            logger.debug(f"Failed to save manifest index: {e}")
-
-    def get_symbols(self, pkg: str, version: str, manager: str, scope: str = "") -> Dict[str, List[str]] | None:
+    def get_symbols(
+        self, pkg: str, version: str, manager: str, scope: str = ""
+    ) -> dict[str, list[str]] | None:
         """Retrieve cached symbols for a package."""
         pkg_hash = self._compute_pkg_hash(pkg, version, manager, scope)
         cache_file = self.dep_dir / f"{pkg_hash}.msgpack"
@@ -67,18 +45,32 @@ class ResolutionCache:
             try:
                 with open(cache_file, "rb") as f:
                     return msgpack.unpackb(f.read())
-            except Exception as e:
-                logger.debug(f"Failed to read cache for {pkg}: {e}")
+            except Exception as exc:
+                logger.debug(
+                    "resolution_cache_read_failed",
+                    package=pkg,
+                    cache_file=str(cache_file),
+                    error=str(exc),
+                )
         return None
 
-    def put_symbols(self, pkg: str, version: str, manager: str, symbols: Dict[str, List[str]], scope: str = "") -> None:
+    def put_symbols(
+        self,
+        pkg: str,
+        version: str,
+        manager: str,
+        symbols: dict[str, list[str]],
+        scope: str = "",
+    ) -> None:
         """Store symbols for a package in the cache (thread-safe, atomic write)."""
         with self._lock:
             pkg_hash = self._compute_pkg_hash(pkg, version, manager, scope)
             cache_file = self.dep_dir / f"{pkg_hash}.msgpack"
 
             try:
-                fd, tmp_path = tempfile.mkstemp(dir=self.dep_dir, prefix=f"{pkg_hash}.", suffix=".tmp")
+                fd, tmp_path = tempfile.mkstemp(
+                    dir=self.dep_dir, prefix=f"{pkg_hash}.", suffix=".tmp"
+                )
                 try:
                     with os.fdopen(fd, "wb") as f:
                         f.write(msgpack.packb(symbols))
@@ -86,30 +78,22 @@ class ResolutionCache:
                 except Exception:
                     try:
                         os.unlink(tmp_path)
-                    except OSError:
-                        pass
+                    except OSError as unlink_exc:
+                        logger.debug(
+                            "resolution_cache_tmp_unlink_failed",
+                            tmp_path=tmp_path,
+                            error=str(unlink_exc),
+                        )
                     raise
-            except Exception as e:
-                logger.debug(f"Failed to write cache for {pkg}: {e}")
+            except Exception as exc:
+                logger.debug(
+                    "resolution_cache_write_failed",
+                    package=pkg,
+                    cache_file=str(cache_file),
+                    error=str(exc),
+                )
 
-    def is_manifest_stale(self, file_path: str, current_hash: str) -> bool:
-        """Check if a manifest file has changed since it was last indexed."""
-        with self._lock:
-            entry = self._manifest_index.get(file_path)
-            if not entry:
-                return True
-            return entry.get("hash") != current_hash
-
-    def mark_manifest_indexed(self, file_path: str, file_hash: str) -> None:
-        """Record that a manifest has been indexed with its current hash."""
-        with self._lock:
-            self._manifest_index[file_path] = {
-                "hash": file_hash,
-                "indexed_at": os.times().elapsed if hasattr(os, "times") else 0.0
-            }
-            self._save_index()
-
-    def _load_metadata_cache(self) -> Dict[str, Any]:
+    def _load_metadata_cache(self) -> dict[str, Any]:
         """Lazy-load metadata cache into memory."""
         if self._metadata_loaded:
             return self._metadata_cache
@@ -119,13 +103,19 @@ class ResolutionCache:
             try:
                 with open(cache_file, "rb") as f:
                     self._metadata_cache = msgpack.unpackb(f.read()) or {}
-            except Exception as e:
-                logger.debug(f"Failed to load metadata cache: {e}")
+            except Exception as exc:
+                logger.debug(
+                    "resolution_cache_metadata_load_failed",
+                    cache_file=str(cache_file),
+                    error=str(exc),
+                )
                 self._metadata_cache = {}
         self._metadata_loaded = True
         return self._metadata_cache
 
-    def get_project_metadata(self, manifest_path: str, manifest_hash: str) -> Dict[str, str] | None:
+    def get_project_metadata(
+        self, manifest_path: str, manifest_hash: str
+    ) -> dict[str, str] | None:
         """Retrieve cached project metadata if manifest hasn't changed."""
         with self._lock:
             data = self._load_metadata_cache()
@@ -134,7 +124,12 @@ class ResolutionCache:
                 return entry.get("metadata")
             return None
 
-    def put_project_metadata(self, manifest_path: str, manifest_hash: str, metadata: Dict[str, str]) -> None:
+    def put_project_metadata(
+        self,
+        manifest_path: str,
+        manifest_hash: str,
+        metadata: dict[str, str],
+    ) -> None:
         """Store project metadata keyed by manifest path and hash."""
         with self._lock:
             cache_file = self.cache_dir / "project_metadata.msgpack"
@@ -143,7 +138,9 @@ class ResolutionCache:
             self._metadata_cache = data
 
             try:
-                fd, tmp_path = tempfile.mkstemp(dir=self.cache_dir, prefix="project_metadata.", suffix=".tmp")
+                fd, tmp_path = tempfile.mkstemp(
+                    dir=self.cache_dir, prefix="project_metadata.", suffix=".tmp"
+                )
                 try:
                     with os.fdopen(fd, "wb") as f:
                         f.write(msgpack.packb(data))
@@ -151,13 +148,23 @@ class ResolutionCache:
                 except Exception:
                     try:
                         os.unlink(tmp_path)
-                    except OSError:
-                        pass
+                    except OSError as unlink_exc:
+                        logger.debug(
+                            "resolution_cache_tmp_unlink_failed",
+                            tmp_path=tmp_path,
+                            error=str(unlink_exc),
+                        )
                     raise
-            except Exception as e:
-                logger.debug(f"Failed to write metadata cache: {e}")
+            except Exception as exc:
+                logger.debug(
+                    "resolution_cache_metadata_write_failed",
+                    cache_file=str(cache_file),
+                    error=str(exc),
+                )
 
-    def _compute_pkg_hash(self, pkg: str, version: str, manager: str, scope: str = "") -> str:
+    def _compute_pkg_hash(
+        self, pkg: str, version: str, manager: str, scope: str = ""
+    ) -> str:
         """Deterministic hash for a package identity.
 
         ``scope`` (the declaring manifest's repo-relative dir) distinguishes

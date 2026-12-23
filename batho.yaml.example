@@ -1,6 +1,5 @@
 # Batho unified root configuration — v1.2.0
 # Copy this file to ./batho.yaml and edit values for your environment.
-# All state is persisted in a single SQLite artifact: artifact_<dirname>.batho
 schema_version: batho-config.v1
 
 logging:
@@ -76,39 +75,61 @@ graph:
 flags:
   fail_on_warning: false
   strict: false
-  audit_log_enabled: true   # Enable patch audit trail in run_artifacts
 
 # MCP server tool exposure
 mcp:
   enabled: true
+  # Harness-only MCP surface. Legacy profile/tool support has been removed.
+  profile: harness
   tools:
     # Tools not registered on the MCP app (disappear from tools/list).
-    # Default: expensive administrative tools are CLI-only — the agent
-    # detects missing/stale artifacts and instructs the user to run them
-    # in the terminal, matching the Sourcegraph/Cursor/CodeGraph pattern.
-    # Set to [] to expose all 20 tools to the agent.
-    disabled: [batho_build, batho_export, batho_load, batho_gc]
+    # All 22 harness tools register by default — nothing is hidden.
+    # Mutating tools you may want to block on shared or unattended hosts:
+    #   batho_maintenance   (runs build/patch/fix/export/gc/load subprocesses)
+    #   batho_refine_apply  (publishes refinement plugins/decisions into .batho)
+    #   batho_refine_trial  (evaluates one candidate, writes scratch state)
+    #   batho_repos         (mutates ~/.batho/mcp-repos.json)
+    #   batho_session       (writes the durable session store)
+    # Example — read-only surface:
+    # disabled: [batho_maintenance, batho_refine_apply, batho_refine_trial, batho_repos, batho_session]
+    disabled: []
     # Optional allowlist — if set, ONLY these tools are registered
     # (disabled is ignored). null = no allowlist filtering.
-    # Example: [list_repos, graph_overview, graph_query, get_entity, search_entities]
+    # Example: [batho_overview, batho_query, batho_entity, batho_file, batho_path]
     enabled: null
-  # Toolsets — named tool groups for hosts with tool-count degradation
-  # thresholds. Only consulted when tools.disabled / tools.enabled above
-  # are both unset (explicit lists win). true = enable the group,
-  # false = disable it. Unlisted groups keep their secure-by-default
-  # behavior (admin build/export/load/gc disabled; everything else on).
-  # Groups:
-  #   retrieval:    graph_overview, graph_query, get_entity, trace_path,
-  #                 get_file_graph, file_connectivity, search_entities, get_delta
-  #   diagnostics:  batho_status, batho_list_runs, batho_history
-  #   registry:     list_repos, add_repo, remove_repo
-  #   admin:        batho_build, batho_patch, batho_export, batho_gc,
-  #                 batho_fix, batho_load
-  # Example — expose everything including Tier-3 admin tools:
-  # toolsets: {admin: true}
-  # Example — minimal retrieval-only surface:
-  # toolsets: {retrieval: true, diagnostics: false, registry: false, admin: false}
+  # Legacy key — ignored by the harness surface. The named toolset groups
+  # referenced legacy tools that no longer exist; use tools.disabled /
+  # tools.enabled instead. Retained only for backward-compatible parsing
+  # of pre-2.1 configs.
   toolsets: null
+  # Payload and filter limits for MCP tool responses (Spec 01 PR-8).
+  # Outputs that exceed max_response_bytes are deterministically truncated
+  # with meta.response_truncated=true; oversized single payloads return a
+  # client_error response_too_large envelope.
+  limits:
+    max_response_bytes: 1048576
+    max_metadata_value_chars: 2000
+    max_source_chars: 100000
+    max_filter_list: 256
+  # Durable MCP sessions (Spec 01 SR-3). All keys are optional; defaults shown.
+  # Env overrides: BATHO_MCP_SESSIONS_ENABLED, BATHO_MCP_SESSIONS_STORE,
+  # BATHO_MCP_SESSIONS_AUTO_RESUME. Setting enabled=false unregisters the two
+  # session tools and restores the legacy 27-tool default surface (23 exposed).
+  sessions:
+    enabled: true
+    # Default: ~/.batho/mcp-sessions.db. Relative paths resolve against the
+    # server --root and must stay inside .batho/agent/.
+    store_path: null
+    idle_ttl_seconds: 86400
+    max_ttl_seconds: 604800
+    retention_days: 30
+    event_retention_days: 30
+    max_active_sessions: 200
+    max_context_bytes: 8192
+    max_label_chars: 120
+    auto_resume: true
+    track_stats: true
+    busy_timeout_ms: 5000
 
 # Consolidated Dependency Extraction Utility (CDEU)
 dependency:
@@ -116,7 +137,6 @@ dependency:
   introspection:
     enabled: true           # Introspect installed packages (Python venv, etc.)
     mode: shallow           # shallow (exports only) | deep (recursive)
-    venv_auto_detect: true  # Look for .venv in root automatically
     timeout_seconds: 5      # Subprocess timeout for introspecting one package
     # true = attempt every declared dependency (subject to the env-skip
     # policy and no-ecosystem classification); false = only packages in
@@ -142,10 +162,6 @@ dependency:
                             # ["python", "javascript", "go", "rust"]
     # Introspection now supports npm, Cargo, Go modules, and Maven artifacts
     # in addition to Python packages.
-  cache:
-    enabled: true           # Persist indexed symbols across runs
-    ttl_days: 90
-  max_deps_per_manifest: 500
 
 # Multi-repo / monorepo workspace scoping (optional — omit entirely for
 # single-package repos). Each discovered manifest dir maps to a package
@@ -172,13 +188,9 @@ memory:
   rss_flush_threshold_mb: 1000.0  # persist-and-release early, below critical
   max_per_worker_mb: 150.0       # RAM-based worker cap; conservative for Python + tree-sitter
 
-# Fine-grained control over which blobs are written to the SQLite artifact.
+# Fine-grained control over which run-artifact blobs are written.
 # Disable blobs you don't need to reduce artifact size.
 artifact_blobs:
-  file_artifacts:           # Blobs per file in file_artifacts table
-    bsg_agent_view: true    # LLM-optimised structural nodes (lightweight)
-    bsg_storage_view: true  # Full-fidelity delta blobs (raw_content, syntax_glue)
-    bsg_rel_view: true      # Relationships array
   run_artifacts:            # Blobs per run in run_artifacts table
     context_overview: true  # Language / file category / entity distribution
     telemetry_metrics: true # Duration phases, cache stats, file/entity counts
@@ -187,8 +199,10 @@ artifact_blobs:
     artifact_payload: true  # Pre-minified entity+rel summary for LLM injection
     delta_stats: true       # Churn / node diffs (null for initial build runs)
     rule_stats: true        # Per-run rule/plugin hit + perf aggregates (rule-stats.v1)
-    enrich_profile: true    # Gap report (enrich-profile.v1) + .batho/report/overview.md
-    enrich_score: true      # Rule-fitness verdicts (enrich-score.v1) + .batho/report/score.md
+    enrich_profile: true    # Gap report (enrich-profile.v1) → .batho/report/overview.md + .batho/review/review.md §Gaps
+    enrich_score: true      # Rule-fitness verdicts (enrich-score.v1) → .batho/review/review.md §Rule Fitness
+    community_review: true  # Community review bundle (.batho/review/) → .batho/review/review.md §Community Review
+    plugin_report: true     # Plugin pack registration + hook telemetry → .batho/report/overview.md §Plugins
 
 rules:
   enabled: true             # Enable BSG rule plugins during indexing
@@ -206,27 +220,45 @@ rules:
     - cloud_providers
     - test_frameworks
     - token_optimization
-  disabled_rules: []
+  disabled_rules: []       # stable rule_ids to disable (display names are not keys)
   custom_rules_path: null   # Path to YAML file with custom rules
   # Directory of *.yaml/*.yml plugin files. null (unset) keeps the schema
-  # default .batho/plugins — set to "" to disable directory scanning entirely.
+  # null (default) = the agent layer's plugins dir, derived dynamically
+  # from paths.artifact_dir (default layout .batho/agent/plugins — survives
+  # rebuilds, may be committed). When absent, the engine falls back to the
+  # 2.0.x home (batho-plugins/) then the legacy .batho/plugins/. Set to ""
+  # to disable directory scanning entirely.
   custom_rules_dir: null
   custom_rules_inline: []   # Inline rules (same schema as file-based)
   strict_validation: false  # Fail on invalid plugin/custom rules
-  cache_ttl: 3600           # Rule cache TTL in seconds
   fail_on_rule_error: false
 
-  # Example custom rules:
+  # Example custom rules (raw v2 rule schema; plugin_id is added by the
+  # inline wrapper, every rule carries the v2 required fields):
   # custom_rules_inline:
-  #   - name: mark-test-files
-  #     file_patterns: ["tests/**", "**/*_test.py"]
-  #     metadata:
-  #       bsg.category: TEST
-  #   - name: payment-cluster
-  #     entity_types: ["function", "method"]
-  #     name_patterns: ["*payment*", "*invoice*"]
-  #     metadata:
-  #       bsg.cluster_hint: billing
+  #   - rule_id: mark-test-files
+  #     name: mark-test-files
+  #     description: mark test files with TEST category
+  #     severity: info
+  #     priority: 100
+  #     enabled: true
+  #     matchers:
+  #       file_patterns: ["tests/**", "**/*_test.py"]
+  #     actions:
+  #       metadata:
+  #         bsg.category: TEST
+  #   - rule_id: payment-cluster
+  #     name: payment-cluster
+  #     description: hint billing cluster names
+  #     severity: info
+  #     priority: 100
+  #     enabled: true
+  #     matchers:
+  #       entity_types: ["function", "method"]
+  #       name_patterns: ["*payment*", "*invoice*"]
+  #     actions:
+  #       metadata:
+  #         bsg.cluster_hint: billing
 
 plugins:
   core:
@@ -244,9 +276,6 @@ plugins:
   reextract_on_drift: true  # patch: full re-extract when plugin fingerprint drifts (set false to warn-only)
   telemetry:
     hooks_metadata: false   # debug: stamp bsg.hooks provenance (plugin ids) on entities
-  host:
-    dispatch_order: priority_then_id  # reserved: only valid value; hooks dispatch
-                                      # priority-desc then plugin_id-asc (config lock)
   overrides: {}
   # Example override:
   # overrides:
@@ -258,11 +287,9 @@ bsg:
   parallel:
     enabled: true
     max_workers: 16         # Max parallel BSG workers (1-32)
-    chunk_size: 50          # Files per parallel chunk
 
   cache:
     enabled: true
-    max_size_mb: 1024       # In-process BSG cache size limit
     ttl_days: 30            # BSG cache entry TTL
 
   symbol_resolution:
@@ -274,17 +301,10 @@ bsg:
     skip_comments: false
 
   bidirectional:
-    enabled: true           # Enable bidirectional BSG (lossless reconstruction)
     include_gaps: true      # Emit SYNTAX_GLUE entities for 100% byte coverage
-    verify_integrity: false # Enforce hash verification during reconstruction
-    storage_view: false     # Persist raw_content in storage view (larger artifact)
 
-# Extraction module — AST caching and parser configuration
+# Extraction module — parser and rationale configuration
 extraction:
-  cache:
-    enabled: true           # Persist parsed AST to disk for cross-session reuse
-    ttl_days: 30             # Days before cached AST entries expire
-    max_entries: 5000        # Maximum cached files (oldest evicted first)
   # Opt-in entity extraction flags (default: false to avoid entity-count inflation)
   extract_parameters: false       # Extract function/method parameters as PARAMETER entities
   extract_type_parameters: false  # Extract generic type parameters (T, K, V) as TYPE_PARAMETER entities
@@ -294,24 +314,58 @@ extraction:
   rationale_markers: ["WHY:", "NOTE:"]   # Comment prefixes treated as rationale
   rationale_markers_case_sensitive: true # false = marker matching ignores case
 
-# Community detection via greedy modularity clustering
+# Community detection — deterministic seeded clustering (Leiden/Louvain)
 community_detection:
   enabled: true             # Disable to skip clustering entirely
   skip_threshold: 200000   # Skip community detection above this entity count
   sample_threshold: 100000  # Sample whole files down to this count before clustering
+  # algorithm: leiden       # leiden (graspologic-native, `community` extra) | louvain (networkx core) | greedy_modularity (legacy)
+  # seed: 3735928559        # fixed RNG seed (0xDEADBEEF) — same input ⇒ byte-identical partition
+  # max_cluster_size: 50    # communities larger than this re-cluster recursively (depth cap 2)
   # edge_weights: per-kind weight in the clustering input; 0 excludes the kind
   #   CALLS/INHERITS/IMPLEMENTS: 3, IMPORTS: 2, READS/WRITES: 1, CONTAINS: 0
-  # min_community_entities: 3      # smaller communities merge into strongest neighbor
-  # max_community_fraction: 0.25   # larger communities get a recursive re-cluster
-  # superhub_degree_percentile: 99 # god-nodes dropped pre-detection, reattached after
+  # min_community_entities: 3      # smaller communities absorb into strongest neighbor (relative density, then file/dir majority)
+  # ownership_coarsening: true     # collapse class+members into indivisible atoms pre-clustering — methods can't be torn from their class; disable only for A/B measurement
+  # superhub_degree_percentile: 99 # god-nodes dropped pre-detection, reattached before absorption
   # generic_dir_blocklist: [src, lib, app, core, utils, common, shared, helpers, test, tests]
   # overview_top_n: 12             # communities shown in graph_overview
-  # domain_grouping: false         # L0 tier: pre-group by bsg.domain/service_tag/category before clustering
-  # llm:                           # `batho communities label` — post-build LLM labels (off by default)
-  #   enabled: false               #   requires BATHO_LLM_API_KEY; never runs in the query path
-  #   provider: anthropic
-  #   model: claude-haiku-4-5-20251001
-  #   max_card_tokens: 200         #   per-community card budget for the label prompt
+  # domain_grouping: true          # L0 tier: pre-group by bsg.domain/service_tag/category before clustering (default)
+  # max_card_tokens: 200           # per-community card budget — review bundle + carry-forward evidence surface
+  # refinement_replay:             # spec-03: re-apply the agent journal (.batho/agent/journal.jsonl) after every regeneration
+  #   enabled: true                #   merges/splits/labels survive rebuilds by membership-digest matching
+  #   overlap_threshold: 1.0       #   < 1.0 enables fuzzy LABEL replay (Jaccard overlap); merges/splits always exact
+
+# Supervised refinement loop (docs-local/val_bpb.md §7) — the `batho refine`
+# supervisor's contract. Defaults below are the built-in floor; user-level
+# defaults live in ~/.config/batho/batho.yaml (or $BATHO_CONFIG) and repo
+# batho.yaml overrides per repo (deep merge — partial maps inherit the rest).
+# Safety keys `mode`/`unattended_enabled` may be NARROWED by any layer but
+# WIDENED only by the global user config or BATHO_* env
+# (BATHO_REFINEMENT_MODE / BATHO_REFINEMENT_UNATTENDED): a repo checkout
+# alone can never arm unattended mutation. Session env:
+# BATHO_REFINEMENT_MODE=shadow|apply.
+refinement_loop:
+  mode: shadow               # shadow (evaluate + record, never publish) | apply
+  unattended_enabled: false  # flips to true ONLY after the val_bpb §9 readiness tests pass
+  budget_minutes: 45         # wall-clock; pre-invocation enforced; minimum default
+  recovery_budget_pct: 10    # budget reserve usable only by recovery passes
+  min_delta: 0.005           # absolute pressure improvement required on the target axis
+  protected_metrics: [hidden, noise, integrity]  # zero-regression tolerance
+  # score_weights:           # renormalized over active components at score time
+  #   stub: 0.30             #   diagnostic (plugins cannot resolve stubs)
+  #   hidden: 0.10           #   protected anti-gaming axis (internal quarantine)
+  #   noise: 0.15            #   target (quarantine rules)
+  #   miscat: 0.10           #   target (assign_category rules)
+  #   taxonomy: 0.15         #   target (bsg.domain / category rules)
+  #   fitness: 0.10          #   target (rule hygiene)
+  #   community: 0.10        #   Level-D only (merges/splits)
+  # integrity_thresholds:
+  #   dangling_edge_pct: 5.0 # % of edges whose target id does not exist at all —
+  #                          # any violation pins val_bpb at 100.00 (unresolved-stub
+  #                          # targets are `stub` pressure, not corruption)
+  # stall:
+  #   drift_k: 3             # consecutive non-accepted attempts ⇒ Stalled
+  strict_comparability: false  # require component-set + denominator equality
 
 # Agent skill-pack management (`batho skills` + auto-sync on `batho mcp` start)
 skills:

@@ -166,11 +166,14 @@ flowchart TB
     subgraph Analysis["Analysis & Mutation"]
         BUILD["batho build"]
         PATCH["batho patch"]
+        REFINE["batho refine"]
     end
 
     subgraph Governance["Governance & Downstream"]
         EXPORT["batho export"]
         HISTORY["batho history"]
+        COMMUNITIES["batho communities"]
+        PLUGINS["batho plugins"]
     end
 
     subgraph Maintenance["Maintenance"]
@@ -181,10 +184,12 @@ flowchart TB
 
     BUILD --> PATCH
     PATCH --> EXPORT
-    EXPORT --> DIFF
-    DIFF --> FIX
+    EXPORT --> HISTORY
+    HISTORY --> FIX
     FIX --> GC
     GC --> LOAD
+    REFINE --> COMMUNITIES
+    REFINE --> PLUGINS
 
     style Analysis fill:#e3f2fd,stroke:#1976d2,stroke-width:2px
     style Governance fill:#e8f5e9,stroke:#388e3c,stroke-width:2px

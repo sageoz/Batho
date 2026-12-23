@@ -3,12 +3,12 @@
     "version": 2,
     "description": "Canonical per-agent table for the Batho installers. Consumed by install.sh (embedded rendering), install.ps1 (ConvertFrom-Json), skills/batho-setup/scripts/install_pack.py, and batho/install/mcp_config.py (mcp_agents only). Skill strategy: always write canonical <scope>/.agents/skills; for agents with reads_agents_dir=false also mirror into their native dirs when detected (marker exists) or forced via --agent/--all. MCP strategy (mcp_agents, v2): register the stdio server `batho mcp` in each detected client's config file (merge-not-clobber, atomic write).",
     "fields": {
-      "reads_agents_dir": "agent discovers <scope>/.agents/skills natively — no mirror required",
+      "reads_agents_dir": "agent discovers <scope>/.agents/skills natively \u2014 no mirror required",
       "detect": "markers whose existence means the agent is installed (global dirs under $HOME; project dirs relative to project root)",
       "project_dirs": "native skill dirs relative to project root (written when detected/forced; informational when reads_agents_dir=true)",
       "global_dirs": "native skill dirs under $HOME / %USERPROFILE% (posix form; windows override where noted)",
       "windows_global_dirs": "Windows-specific global paths (env-var form; substituted at runtime)",
-      "mcp_agents": "v2 section: clients that support MCP server registration. Per entry: detect (client-installed markers), configs (posix config-file paths; a path is written only when its parent dir exists), windows_configs (Windows overrides), key (top-level key holding the server map — VS Code uses 'servers', most others 'mcpServers'), format (json | toml), entry_shape (command_args | command_array — OpenCode nests command as a list)"
+      "mcp_agents": "v2 section: clients that support MCP server registration. Per entry: detect (client-installed markers), configs (posix config-file paths; a path is written only when its parent dir exists), windows_configs (Windows overrides), key (top-level key holding the server map \u2014 VS Code uses 'servers', most others 'mcpServers'), format (json | toml), entry_shape (command_args | command_array \u2014 OpenCode nests command as a list)"
     }
   },
   "pack_skills": [
@@ -16,8 +16,7 @@
     "batho-setup",
     "batho-specs",
     "batho-execute",
-    "batho-review",
-    "batho-calibrate"
+    "batho-review"
   ],
   "canonical": {
     "project": ".agents/skills",
@@ -299,7 +298,7 @@
       "project_dirs": [],
       "global_dirs": [],
       "windows_global_dirs": [],
-      "notes": "Reads ONLY .agents/skills at project and ~ scope — canonical write covers it; nothing to mirror."
+      "notes": "Reads ONLY .agents/skills at project and ~ scope \u2014 canonical write covers it; nothing to mirror."
     },
     "kiro": {
       "display": "Kiro",
@@ -394,7 +393,7 @@
       "windows_global_dirs": [
         "%USERPROFILE%\\.gemini\\antigravity\\skills"
       ],
-      "notes": "Official docs conflict on global dir — write both antigravity/ and config/ variants."
+      "notes": "Official docs conflict on global dir \u2014 write both antigravity/ and config/ variants."
     },
     "junie": {
       "display": "JetBrains Junie",
@@ -466,7 +465,7 @@
       "windows_global_dirs": [
         "%USERPROFILE%\\.warp\\skills"
       ],
-      "notes": "Widest scanner — reads .agents/skills plus 9 other dirs; canonical write suffices."
+      "notes": "Widest scanner \u2014 reads .agents/skills plus 9 other dirs; canonical write suffices."
     },
     "pi": {
       "display": "Pi",
@@ -556,7 +555,7 @@
       "key": "mcpServers",
       "format": "json",
       "entry_shape": "command_args",
-      "notes": "No CLI — direct file write; full app restart required; absolute command paths mandatory (no shell PATH inheritance)."
+      "notes": "No CLI \u2014 direct file write; full app restart required; absolute command paths mandatory (no shell PATH inheritance)."
     },
     "claude-code": {
       "display": "Claude Code",
@@ -575,7 +574,7 @@
       "key": "mcpServers",
       "format": "json",
       "entry_shape": "command_args",
-      "notes": "User scope = top-level mcpServers in ~/.claude.json (matches `claude mcp add --scope user`). File also holds Claude Code session state — merge must preserve unrelated keys."
+      "notes": "User scope = top-level mcpServers in ~/.claude.json (matches `claude mcp add --scope user`). File also holds Claude Code session state \u2014 merge must preserve unrelated keys."
     },
     "cursor": {
       "display": "Cursor",
@@ -620,7 +619,7 @@
       "key": "mcpServers",
       "format": "json",
       "entry_shape": "command_args",
-      "notes": "Legacy (~/.codeium/windsurf) and post-Cognition Cortex (~/.config/devin) paths are both live depending on build — write to every path whose parent dir exists."
+      "notes": "Legacy (~/.codeium/windsurf) and post-Cognition Cortex (~/.config/devin) paths are both live depending on build \u2014 write to every path whose parent dir exists."
     },
     "vscode": {
       "display": "VS Code / Copilot",
@@ -646,7 +645,7 @@
       "key": "servers",
       "format": "json",
       "entry_shape": "command_args",
-      "notes": "User-profile mcp.json uses top-level 'servers' (NOT 'mcpServers') — the schema outlier."
+      "notes": "User-profile mcp.json uses top-level 'servers' (NOT 'mcpServers') \u2014 the schema outlier."
     },
     "codex": {
       "display": "OpenAI Codex",
@@ -664,7 +663,7 @@
       "key": "mcp_servers",
       "format": "toml",
       "entry_shape": "command_args",
-      "notes": "TOML [mcp_servers.batho] table (snake_case). Project-scoped .codex/config.toml requires trust — global only."
+      "notes": "TOML [mcp_servers.batho] table (snake_case). Project-scoped .codex/config.toml requires trust \u2014 global only."
     },
     "gemini": {
       "display": "Gemini CLI",

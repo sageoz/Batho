@@ -1,7 +1,7 @@
 """Community summary loading and formatting.
 
-Reads `communities.ipc` from the artifact directory (if present) and
-formats community summaries for inclusion in graph_overview output.
+Reads the active versioned communities table from the artifact manifest (if
+present) and formats community summaries for inclusion in graph_overview output.
 """
 
 from __future__ import annotations
@@ -11,19 +11,23 @@ from typing import Any
 
 import pyarrow as pa
 import pyarrow.ipc as ipc
-
 import structlog
 
 LOGGER = structlog.get_logger(__name__)
 
 
 def load_communities(artifact_dir: Path) -> list[dict[str, Any]]:
-    """Load communities from `communities.ipc` in the artifact directory.
+    """Load communities from the manifest's active ``communities`` table.
 
-    Returns an empty list if the file does not exist (graceful fallback).
+    Returns an empty list if no active table exists (graceful fallback).
     """
-    communities_path = artifact_dir / "communities.ipc"
-    if not communities_path.exists():
+    artifact_dir = Path(artifact_dir)
+    if not artifact_dir.is_dir():
+        return []
+    from batho.modules.storage.arrow_bundle.manager import BathoBundleManager
+
+    communities_path = BathoBundleManager(artifact_dir).active_path("communities")
+    if communities_path is None:
         return []
 
     try:
@@ -43,11 +47,7 @@ def _one_line_description(community: dict[str, Any]) -> str:
     replaces the persisted "N entities across M files. Key: ..." template."""
     top = [t for t in (community.get("top_entities") or []) if t][:3]
     dirs = sorted(
-        {
-            p.rsplit("/", 1)[0]
-            for p in (community.get("file_paths") or [])
-            if "/" in p
-        }
+        {p.rsplit("/", 1)[0] for p in (community.get("file_paths") or []) if "/" in p}
     )
     dir_hint = dirs[0] if len(dirs) == 1 else (dirs[0] + "/…" if dirs else "")
     parts = []
@@ -103,6 +103,7 @@ def format_communities_for_overview(
             c
             for c in communities
             if not c.get("is_singleton", False)
+            and c.get("absorbed_into") is None
             and c.get("entity_count", 0) >= 2
             and c.get("community_id") not in has_children
         ),

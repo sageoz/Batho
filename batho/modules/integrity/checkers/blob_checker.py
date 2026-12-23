@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import time
 from typing import Any
+
 import orjson
 import zstandard as zstd
 
 from ..models import CheckReport, CheckStatus, Issue, Severity
-from ..repairers.blob_repairer import BlobRepairer
+from ..repairers.blob_repairer import RUN_ARTIFACT_BLOB_COLUMNS, BlobRepairer
 
 
 class BlobIntegrityChecker:
@@ -25,7 +26,7 @@ class BlobIntegrityChecker:
         """Verify zstd header/decompress if bytes, or validate JSON if string."""
         if val is None:
             return True, None
-            
+
         if isinstance(val, bytes):
             if len(val) < 4:
                 return False, "Blob is too short to contain zstd archive."
@@ -57,44 +58,48 @@ class BlobIntegrityChecker:
             for run in runs:
                 run_uuid = run.get("run_uuid", "?")
                 if run.get("status") not in ("completed", "failed", "running"):
-                    issues.append(Issue(
-                        type="invalid_run_status",
-                        severity=Severity.WARNING,
-                        table="runs",
-                        identifier={"run_uuid": run_uuid},
-                        description=f"Run {run_uuid} has unexpected status: {run.get('status')!r}",
-                    ))
+                    issues.append(
+                        Issue(
+                            type="invalid_run_status",
+                            severity=Severity.WARNING,
+                            table="runs",
+                            identifier={"run_uuid": run_uuid},
+                            description=f"Run {run_uuid} has unexpected status: {run.get('status')!r}",
+                        )
+                    )
 
                 # 2. Check JSON/blob integrity of run_artifacts columns
                 row = self.db._reader.get_run_artifacts(run_uuid)
                 if row and isinstance(row, dict):
-                    for col in [
-                        "context_overview_json",
-                        "telemetry_json",
-                        "structural_json",
-                        "security_audit_json",
-                        "artifact_payload_json",
-                        "delta_stats_json",
-                    ]:
+                    for col in RUN_ARTIFACT_BLOB_COLUMNS:
                         val = row.get(col)
                         if val is not None:
                             ok, err = self._check_blob(val)
                             if not ok:
-                                issues.append(Issue(
-                                    type="corrupt_artifact_blob",
-                                    severity=Severity.ERROR,
-                                    table="run_artifacts",
-                                    identifier={"run_uuid": run_uuid, "column": col},
-                                    description=f"Blob verification failed for {col} in run {run_uuid}: {err}",
-                                ))
+                                issues.append(
+                                    Issue(
+                                        type="corrupt_artifact_blob",
+                                        severity=Severity.ERROR,
+                                        table="run_artifacts",
+                                        identifier={
+                                            "run_uuid": run_uuid,
+                                            "column": col,
+                                        },
+                                        description=f"Blob verification failed for {col} in run {run_uuid}: {err}",
+                                        repair_strategy="clear_corrupt_run_artifact",
+                                        auto_fixable=True,
+                                    )
+                                )
         except Exception as exc:
-            issues.append(Issue(
-                type="run_artifacts_check_error",
-                severity=Severity.ERROR,
-                table="run_artifacts",
-                identifier={},
-                description=f"Error checking run artifacts: {exc}",
-            ))
+            issues.append(
+                Issue(
+                    type="run_artifacts_check_error",
+                    severity=Severity.ERROR,
+                    table="run_artifacts",
+                    identifier={},
+                    description=f"Error checking run artifacts: {exc}",
+                )
+            )
         return issues
 
     def check_file_changelog(self) -> list[Issue]:
@@ -104,21 +109,25 @@ class BlobIntegrityChecker:
             rows = self.db._reader.get_file_changelog_raw()
             for row in rows:
                 if not row.get("entity_id") or not row.get("change_kind"):
-                    issues.append(Issue(
-                        type="corrupt_changelog",
-                        severity=Severity.WARNING,
-                        table="file_changelog",
-                        identifier={"run_uuid": row.get("run_uuid", "?")},
-                        description="Changelog row missing entity_id or change_kind",
-                    ))
+                    issues.append(
+                        Issue(
+                            type="corrupt_changelog",
+                            severity=Severity.WARNING,
+                            table="file_changelog",
+                            identifier={"run_uuid": row.get("run_uuid", "?")},
+                            description="Changelog row missing entity_id or change_kind",
+                        )
+                    )
         except Exception as exc:
-            issues.append(Issue(
-                type="changelog_check_error",
-                severity=Severity.ERROR,
-                table="file_changelog",
-                identifier={},
-                description=f"Error checking changelog: {exc}",
-            ))
+            issues.append(
+                Issue(
+                    type="changelog_check_error",
+                    severity=Severity.ERROR,
+                    table="file_changelog",
+                    identifier={},
+                    description=f"Error checking changelog: {exc}",
+                )
+            )
         return issues
 
     def run(self) -> CheckReport:
@@ -149,12 +158,15 @@ class BlobIntegrityChecker:
 
         status = CheckStatus.PASSED
         if issues:
-            status = CheckStatus.FIXED if any(r.success for r in repairs) else CheckStatus.FAILED
+            status = (
+                CheckStatus.FIXED
+                if any(r.success for r in repairs)
+                else CheckStatus.FAILED
+            )
 
         # If any unresolved critical or error issues remain, mark failed
         unresolved = [
-            i for i in issues
-            if not any(r.issue == i and r.success for r in repairs)
+            i for i in issues if not any(r.issue == i and r.success for r in repairs)
         ]
         if any(ui.severity in (Severity.CRITICAL, Severity.ERROR) for ui in unresolved):
             status = CheckStatus.FAILED

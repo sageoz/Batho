@@ -38,4 +38,3 @@ EXT_TO_LANGUAGE_DISPLAY: dict[str, str] = {
     ".md": "Markdown",
     ".rst": "RST",
 }
-

@@ -32,8 +32,8 @@ uv sync --all-groups --all-extras
 uv run pytest
 
 # Optional: focused checks while iterating
-uv run pytest tests/core/test_config.py -q
-uv run pytest tests/utils/test_logging.py -q
+uv run pytest test-and-benchmark-suite/tests/unit/core/config/test_config_loader.py -q
+uv run pytest test-and-benchmark-suite/tests/unit/utils/test_utils_logging.py -q
 ```
 
 ## 4. Run the CLI from source

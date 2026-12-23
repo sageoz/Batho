@@ -5,6 +5,13 @@ sidebar_label: Orchestrator
 
 # Orchestrator Tests
 
+:::warning Historical reference
+This page describes the pre-restructure test layout and filenames. For the
+current `test-and-benchmark-suite/` layout and commands, see
+[Tests Overview](./index.md).
+:::
+
+
 ### `tests/orchestrator/test_build.py`
 
 Integration and edge case tests for Batho's build orchestrator.

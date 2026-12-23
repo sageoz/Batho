@@ -1,0 +1,344 @@
+{
+  "entities": [
+    {
+      "ast_node_type": null,
+      "children_order": [
+        "ent|SECTION|sample.toml|0|92|1|1|root"
+      ],
+      "enclosing_end_byte": null,
+      "enclosing_start_byte": null,
+      "end_byte": 92,
+      "end_line": 10,
+      "file": "sample.toml",
+      "id": "ent|DOCUMENT|sample.toml|0|92|1|10|document",
+      "id_override": null,
+      "is_documentation": false,
+      "metadata": {
+        "language": "toml",
+        "section_count": 3,
+        "setting_count": 5
+      },
+      "name": "document",
+      "parent_id": null,
+      "signature": null,
+      "start_byte": 0,
+      "start_line": 1,
+      "type": "DOCUMENT"
+    },
+    {
+      "ast_node_type": null,
+      "children_order": [
+        "ent|SETTING|sample.toml|0|92|1|1|root.name"
+      ],
+      "enclosing_end_byte": null,
+      "enclosing_start_byte": null,
+      "end_byte": 92,
+      "end_line": 1,
+      "file": "sample.toml",
+      "id": "ent|SECTION|sample.toml|0|92|1|1|root",
+      "id_override": null,
+      "is_documentation": false,
+      "metadata": {
+        "key_count": 4,
+        "language": "toml",
+        "value_type": "table"
+      },
+      "name": "root",
+      "parent_id": "ent|DOCUMENT|sample.toml|0|92|1|10|document",
+      "signature": null,
+      "start_byte": 0,
+      "start_line": 1,
+      "type": "SECTION"
+    },
+    {
+      "ast_node_type": null,
+      "children_order": [
+        "ent|SETTING|sample.toml|0|92|1|1|root.version"
+      ],
+      "enclosing_end_byte": null,
+      "enclosing_start_byte": null,
+      "end_byte": 92,
+      "end_line": 1,
+      "file": "sample.toml",
+      "id": "ent|SETTING|sample.toml|0|92|1|1|root.name",
+      "id_override": null,
+      "is_documentation": false,
+      "metadata": {
+        "language": "toml",
+        "value": "demo"
+      },
+      "name": "root.name",
+      "parent_id": "ent|SECTION|sample.toml|0|92|1|1|root",
+      "signature": null,
+      "start_byte": 0,
+      "start_line": 1,
+      "type": "SETTING"
+    },
+    {
+      "ast_node_type": null,
+      "children_order": [
+        "ent|SECTION|sample.toml|0|92|1|1|root.nested"
+      ],
+      "enclosing_end_byte": null,
+      "enclosing_start_byte": null,
+      "end_byte": 92,
+      "end_line": 1,
+      "file": "sample.toml",
+      "id": "ent|SETTING|sample.toml|0|92|1|1|root.version",
+      "id_override": null,
+      "is_documentation": false,
+      "metadata": {
+        "language": "toml",
+        "value": 1
+      },
+      "name": "root.version",
+      "parent_id": "ent|SETTING|sample.toml|0|92|1|1|root.name",
+      "signature": null,
+      "start_byte": 0,
+      "start_line": 1,
+      "type": "SETTING"
+    },
+    {
+      "ast_node_type": null,
+      "children_order": [
+        "ent|SETTING|sample.toml|0|92|1|1|root.nested.enabled"
+      ],
+      "enclosing_end_byte": null,
+      "enclosing_start_byte": null,
+      "end_byte": 92,
+      "end_line": 1,
+      "file": "sample.toml",
+      "id": "ent|SECTION|sample.toml|0|92|1|1|root.nested",
+      "id_override": null,
+      "is_documentation": false,
+      "metadata": {
+        "key_count": 1,
+        "language": "toml",
+        "value_type": "table"
+      },
+      "name": "root.nested",
+      "parent_id": "ent|SETTING|sample.toml|0|92|1|1|root.version",
+      "signature": null,
+      "start_byte": 0,
+      "start_line": 1,
+      "type": "SECTION"
+    },
+    {
+      "ast_node_type": null,
+      "children_order": [
+        "ent|SECTION|sample.toml|0|92|1|1|root.items"
+      ],
+      "enclosing_end_byte": null,
+      "enclosing_start_byte": null,
+      "end_byte": 92,
+      "end_line": 1,
+      "file": "sample.toml",
+      "id": "ent|SETTING|sample.toml|0|92|1|1|root.nested.enabled",
+      "id_override": null,
+      "is_documentation": false,
+      "metadata": {
+        "language": "toml",
+        "value": true
+      },
+      "name": "root.nested.enabled",
+      "parent_id": "ent|SECTION|sample.toml|0|92|1|1|root.nested",
+      "signature": null,
+      "start_byte": 0,
+      "start_line": 1,
+      "type": "SETTING"
+    },
+    {
+      "ast_node_type": null,
+      "children_order": [
+        "ent|SETTING|sample.toml|0|92|1|1|root.items.first"
+      ],
+      "enclosing_end_byte": null,
+      "enclosing_start_byte": null,
+      "end_byte": 92,
+      "end_line": 1,
+      "file": "sample.toml",
+      "id": "ent|SECTION|sample.toml|0|92|1|1|root.items",
+      "id_override": null,
+      "is_documentation": false,
+      "metadata": {
+        "key_count": 2,
+        "language": "toml",
+        "value_type": "table"
+      },
+      "name": "root.items",
+      "parent_id": "ent|SETTING|sample.toml|0|92|1|1|root.nested.enabled",
+      "signature": null,
+      "start_byte": 0,
+      "start_line": 1,
+      "type": "SECTION"
+    },
+    {
+      "ast_node_type": null,
+      "children_order": [
+        "ent|SETTING|sample.toml|0|92|1|1|root.items.second"
+      ],
+      "enclosing_end_byte": null,
+      "enclosing_start_byte": null,
+      "end_byte": 92,
+      "end_line": 1,
+      "file": "sample.toml",
+      "id": "ent|SETTING|sample.toml|0|92|1|1|root.items.first",
+      "id_override": null,
+      "is_documentation": false,
+      "metadata": {
+        "language": "toml",
+        "value": "alpha"
+      },
+      "name": "root.items.first",
+      "parent_id": "ent|SECTION|sample.toml|0|92|1|1|root.items",
+      "signature": null,
+      "start_byte": 0,
+      "start_line": 1,
+      "type": "SETTING"
+    },
+    {
+      "ast_node_type": null,
+      "children_order": [],
+      "enclosing_end_byte": null,
+      "enclosing_start_byte": null,
+      "end_byte": 92,
+      "end_line": 1,
+      "file": "sample.toml",
+      "id": "ent|SETTING|sample.toml|0|92|1|1|root.items.second",
+      "id_override": null,
+      "is_documentation": false,
+      "metadata": {
+        "language": "toml",
+        "value": "beta"
+      },
+      "name": "root.items.second",
+      "parent_id": "ent|SETTING|sample.toml|0|92|1|1|root.items.first",
+      "signature": null,
+      "start_byte": 0,
+      "start_line": 1,
+      "type": "SETTING"
+    }
+  ],
+  "relationships": [
+    {
+      "confidence": 1.0,
+      "definition_end_byte": 92,
+      "definition_start_byte": 0,
+      "id": "rel|ent%7CDOCUMENT%7Csample.toml%7C0%7C92%7C1%7C10%7Cdocument|CONTAINS|ent%7CSECTION%7Csample.toml%7C0%7C92%7C1%7C1%7Croot|||0|92|1|0",
+      "metadata": {
+        "line_number": 1
+      },
+      "reference_end_byte": null,
+      "reference_start_byte": null,
+      "roles": 0,
+      "source_id": "ent|DOCUMENT|sample.toml|0|92|1|10|document",
+      "target_id": "ent|SECTION|sample.toml|0|92|1|1|root",
+      "type": "CONTAINS"
+    },
+    {
+      "confidence": 1.0,
+      "definition_end_byte": 92,
+      "definition_start_byte": 0,
+      "id": "rel|ent%7CSECTION%7Csample.toml%7C0%7C92%7C1%7C1%7Croot|CONTAINS|ent%7CSETTING%7Csample.toml%7C0%7C92%7C1%7C1%7Croot.name|||0|92|1|0",
+      "metadata": {
+        "line_number": 1
+      },
+      "reference_end_byte": null,
+      "reference_start_byte": null,
+      "roles": 0,
+      "source_id": "ent|SECTION|sample.toml|0|92|1|1|root",
+      "target_id": "ent|SETTING|sample.toml|0|92|1|1|root.name",
+      "type": "CONTAINS"
+    },
+    {
+      "confidence": 1.0,
+      "definition_end_byte": 92,
+      "definition_start_byte": 0,
+      "id": "rel|ent%7CSECTION%7Csample.toml%7C0%7C92%7C1%7C1%7Croot|CONTAINS|ent%7CSETTING%7Csample.toml%7C0%7C92%7C1%7C1%7Croot.version|||0|92|1|0",
+      "metadata": {
+        "line_number": 1
+      },
+      "reference_end_byte": null,
+      "reference_start_byte": null,
+      "roles": 0,
+      "source_id": "ent|SECTION|sample.toml|0|92|1|1|root",
+      "target_id": "ent|SETTING|sample.toml|0|92|1|1|root.version",
+      "type": "CONTAINS"
+    },
+    {
+      "confidence": 1.0,
+      "definition_end_byte": 92,
+      "definition_start_byte": 0,
+      "id": "rel|ent%7CSECTION%7Csample.toml%7C0%7C92%7C1%7C1%7Croot|CONTAINS|ent%7CSECTION%7Csample.toml%7C0%7C92%7C1%7C1%7Croot.nested|||0|92|1|0",
+      "metadata": {
+        "line_number": 1
+      },
+      "reference_end_byte": null,
+      "reference_start_byte": null,
+      "roles": 0,
+      "source_id": "ent|SECTION|sample.toml|0|92|1|1|root",
+      "target_id": "ent|SECTION|sample.toml|0|92|1|1|root.nested",
+      "type": "CONTAINS"
+    },
+    {
+      "confidence": 1.0,
+      "definition_end_byte": 92,
+      "definition_start_byte": 0,
+      "id": "rel|ent%7CSECTION%7Csample.toml%7C0%7C92%7C1%7C1%7Croot.nested|CONTAINS|ent%7CSETTING%7Csample.toml%7C0%7C92%7C1%7C1%7Croot.nested.enabled|||0|92|1|0",
+      "metadata": {
+        "line_number": 1
+      },
+      "reference_end_byte": null,
+      "reference_start_byte": null,
+      "roles": 0,
+      "source_id": "ent|SECTION|sample.toml|0|92|1|1|root.nested",
+      "target_id": "ent|SETTING|sample.toml|0|92|1|1|root.nested.enabled",
+      "type": "CONTAINS"
+    },
+    {
+      "confidence": 1.0,
+      "definition_end_byte": 92,
+      "definition_start_byte": 0,
+      "id": "rel|ent%7CSECTION%7Csample.toml%7C0%7C92%7C1%7C1%7Croot|CONTAINS|ent%7CSECTION%7Csample.toml%7C0%7C92%7C1%7C1%7Croot.items|||0|92|1|0",
+      "metadata": {
+        "line_number": 1
+      },
+      "reference_end_byte": null,
+      "reference_start_byte": null,
+      "roles": 0,
+      "source_id": "ent|SECTION|sample.toml|0|92|1|1|root",
+      "target_id": "ent|SECTION|sample.toml|0|92|1|1|root.items",
+      "type": "CONTAINS"
+    },
+    {
+      "confidence": 1.0,
+      "definition_end_byte": 92,
+      "definition_start_byte": 0,
+      "id": "rel|ent%7CSECTION%7Csample.toml%7C0%7C92%7C1%7C1%7Croot.items|CONTAINS|ent%7CSETTING%7Csample.toml%7C0%7C92%7C1%7C1%7Croot.items.first|||0|92|1|0",
+      "metadata": {
+        "line_number": 1
+      },
+      "reference_end_byte": null,
+      "reference_start_byte": null,
+      "roles": 0,
+      "source_id": "ent|SECTION|sample.toml|0|92|1|1|root.items",
+      "target_id": "ent|SETTING|sample.toml|0|92|1|1|root.items.first",
+      "type": "CONTAINS"
+    },
+    {
+      "confidence": 1.0,
+      "definition_end_byte": 92,
+      "definition_start_byte": 0,
+      "id": "rel|ent%7CSECTION%7Csample.toml%7C0%7C92%7C1%7C1%7Croot.items|CONTAINS|ent%7CSETTING%7Csample.toml%7C0%7C92%7C1%7C1%7Croot.items.second|||0|92|1|0",
+      "metadata": {
+        "line_number": 1
+      },
+      "reference_end_byte": null,
+      "reference_start_byte": null,
+      "roles": 0,
+      "source_id": "ent|SECTION|sample.toml|0|92|1|1|root.items",
+      "target_id": "ent|SETTING|sample.toml|0|92|1|1|root.items.second",
+      "type": "CONTAINS"
+    }
+  ]
+}

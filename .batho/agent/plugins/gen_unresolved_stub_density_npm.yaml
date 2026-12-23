@@ -1,0 +1,81 @@
+schema_version: bsg-plugin.v2
+plugin_id: gen_unresolved_stub_density_npm
+name: Stub Disposition — npm ecosystem external stubs (docs-site)
+version: 1.0.0
+enabled: true
+description: >
+  Gap A4 unresolved_stub_density — the npm-shaped tail the sibling
+  gen_unresolved_stub_density.yaml cannot match: its bare/dotted patterns
+  require [A-Za-z_]\w* names, so scoped npm packages (@docusaurus/*,
+  @theme/*) and hyphenated bare packages (prism-react-renderer) fall
+  through. Evidence (gen-141 artifact scan): exactly 11 pending
+  unquarantined external symbols match these shapes — 10 scoped
+  (@docusaurus/Link x3, @theme/Heading x2, @docusaurus/types,
+  @docusaurus/preset-classic, @docusaurus/plugin-content-docs,
+  @docusaurus/useDocusaurusContext, @theme/Layout) + 1 hyphenated-bare
+  (prism-react-renderer), all imported from docs-site sources. These are
+  permanently unresolvable: node_modules is outside the scan scope (23
+  incidental entities only, no docusaurus package symbols in the graph).
+  Collision check: zero first-party-shaped pending stubs match — Python
+  identifiers can never contain hyphens or leading @, and docs-site
+  first-party imports are relative (./) not bare. The remaining
+  first-party mass (batho.*/self.*/db.*/relative-Python-import shapes,
+  ~5,044) is NeedsEngineChange resolution workload — NEVER quarantined.
+  Diagnostic axis (stub): apply-published, never a trial candidate.
+rules:
+  - rule_id: quarantine-stub-npm-scoped
+    name: Quarantine scoped npm package stubs
+    description: >
+      Pending external stubs whose target is a scoped npm package or
+      bundler alias (@docusaurus/types, @theme/Heading, ...) — node_modules
+      is outside scan scope, so these can never resolve. Scoped names are
+      unambiguous: no Python first-party reference can carry a leading @.
+    severity: info
+    priority: 90
+    enabled: true
+    matchers:
+      entity_types:
+        - external_symbol
+      metadata_conditions:
+        - key: stub_resolution_state
+          operator: eq
+          value: pending
+      regex_patterns:
+        - pattern: '^@[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][\w./-]*$'
+          target: name
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "A4: scoped npm package import — node_modules outside scan scope, unresolvable"
+        bsg.quarantined: true
+      add_usn_tags:
+        - ExternalGhost
+
+  - rule_id: quarantine-stub-npm-bare-hyphenated
+    name: Quarantine hyphenated bare npm package stubs
+    description: >
+      Pending external stubs whose target is a hyphenated bare npm package
+      (prism-react-renderer, ...) — node_modules is outside scan scope, so
+      these can never resolve. Python module/identifier names cannot
+      contain hyphens, and docs-site first-party imports are relative
+      (./), so a hyphenated bare name is always an external package.
+    severity: info
+    priority: 90
+    enabled: true
+    matchers:
+      entity_types:
+        - external_symbol
+      metadata_conditions:
+        - key: stub_resolution_state
+          operator: eq
+          value: pending
+      regex_patterns:
+        - pattern: '^[a-z0-9][a-z0-9._-]*-[a-z0-9._/-]*$'
+          target: name
+    actions:
+      metadata:
+        bsg.generated: true
+        bsg.gen.reason: "A4: hyphenated bare npm package import — node_modules outside scan scope, unresolvable"
+        bsg.quarantined: true
+      add_usn_tags:
+        - ExternalGhost

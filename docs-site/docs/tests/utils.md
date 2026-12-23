@@ -5,6 +5,13 @@ sidebar_label: Utilities
 
 # Utility Tests
 
+:::warning Historical reference
+This page describes the pre-restructure test layout and filenames. For the
+current `test-and-benchmark-suite/` layout and commands, see
+[Tests Overview](./index.md).
+:::
+
+
 ### `tests/utils/test_file_io.py`
 
 Unit tests for Batho's file input/output and inter-process locking utilities.

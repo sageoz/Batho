@@ -31,18 +31,6 @@ def register_patch_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Skip files exceeding this size in kilobytes during hash scan",
     )
     parser.add_argument(
-        "--graph-backend",
-        type=str,
-        choices=["auto", "in-memory", "arrow"],
-        default=None,
-        help=(
-            "Accepted for API symmetry with `build`. Patch always uses the "
-            "in-memory graph backend internally; a warning is logged if a "
-            "non-default backend is requested."
-        ),
-    )
-
-    parser.add_argument(
         "--no-progress",
         action="store_true",
         default=False,
@@ -60,7 +48,6 @@ def cmd_patch(args: argparse.Namespace) -> int:
         root=args.root,
         verbose=args.verbose,
         max_file_size_kb=args.max_file_size_kb,
-        graph_backend=args.graph_backend,
         no_progress=args.no_progress,
     )
 

@@ -91,25 +91,30 @@ def install_pack(
     # current targets plus every dir the previous receipt recorded.
     keep = set(pack_skills())
     extra_dirs = [
-        InstallTarget("receipt", Path(d))
-        for d in (old_receipt or {}).get("dirs", [])
+        InstallTarget("receipt", Path(d)) for d in (old_receipt or {}).get("dirs", [])
     ]
     records += remove_orphan_skills(targets + extra_dirs, keep, canonical)
 
     # SKL-05: only persist a receipt when at least one skill actually
     # landed — an all-skipped/missing install must not look "installed".
     landed = {
-        "copied", "linked", "link(ok)",
+        "copied",
+        "linked",
+        "link(ok)",
     }
     rp = (
         write_receipt(resolved, scope, [str(t.skills_dir) for t in targets])
         if any(r.status in landed for r in records)
         else None
     )
-    return InstallResult(version=resolved, scope=scope, records=records, receipt_path=rp)
+    return InstallResult(
+        version=resolved, scope=scope, records=records, receipt_path=rp
+    )
 
 
-def remove_pack(scope: str = "global", project_root: Path | None = None) -> list[InstallRecord]:
+def remove_pack(
+    scope: str = "global", project_root: Path | None = None
+) -> list[InstallRecord]:
     """Remove pack skills from the dirs recorded in the receipt (receipt-owned only)."""
     proot = (project_root or Path.cwd()).resolve()
     receipt = read_receipt()

@@ -1,0 +1,322 @@
+"""benchmarks/cli.py — unified benchmark runner (``python -m test-and-benchmark-suite.benchmarks``).
+
+Commands: ``list`` | ``run`` | ``gate`` | ``report``. Workloads run as
+subprocesses with hard timeouts from ``budgets.yaml``; results are emitted
+as a ``batho.benchmark.result.v1`` bundle (spec section 7.2/7.5).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import yaml
+
+from .lib.budget import evaluate
+from .lib.results import (
+    SCHEMA,
+    append_history,
+    environment_fingerprint,
+    validate_bundle,
+)
+from .lib.runner import python_cmd, run_once
+
+BENCHMARKS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = BENCHMARKS_DIR.parent.parent
+WORKLOADS = BENCHMARKS_DIR / "workloads"
+BUDGETS_PATH = BENCHMARKS_DIR / "budgets.yaml"
+HISTORY_PATH = REPO_ROOT / "reports" / "suite" / "benchmarks-history.jsonl"
+
+_BUILT_RE = re.compile(r"built in ([0-9.]+)s")
+_COLD_BUILD_RE = re.compile(r"cold build:\s*([0-9.]+)s")
+_I1_RE = re.compile(
+    r"I1 \(resolution rate\):\s*[0-9]+/[0-9]+\s*=\s*([0-9]+(?:\.[0-9]+)?)%"
+)
+
+
+def load_budgets(path: Path = BUDGETS_PATH) -> dict:
+    with path.open(encoding="utf-8") as fh:
+        return yaml.safe_load(fh)
+
+
+def _command_for(bench_id: str, spec: dict) -> tuple[list[str], Path | None]:
+    """Build the subprocess command for one workload; returns (cmd, json_out_path)."""
+    if bench_id == "cold_build":
+        budget = spec["budget"]["value"]
+        return (
+            python_cmd(
+                WORKLOADS / "cold_build.py",
+                ["--root", str(REPO_ROOT), "--budget", str(budget)],
+            ),
+            None,
+        )
+    if bench_id == "patch_fixed_cost":
+        out = Path(tempfile.mkdtemp(prefix="batho-bench-patch-")) / "patch-results.json"
+        return (
+            python_cmd(
+                WORKLOADS / "patch_fixed_cost.py",
+                [
+                    "--files",
+                    "500",
+                    "--files2",
+                    "1000",
+                    "--change-sets",
+                    "1,10",
+                    "--repeats",
+                    str(spec.get("repeats", 2)),
+                    "--out",
+                    str(out),
+                ],
+            ),
+            out,
+        )
+    if bench_id == "stdlib_resolution":
+        return python_cmd(WORKLOADS / "stdlib_resolution.py", []), None
+    if bench_id in ("cli_startup", "mcp_query_latency", "community_detection"):
+        return (
+            python_cmd(
+                WORKLOADS / f"{bench_id}.py", ["--repeats", str(spec.get("repeats", 5))]
+            ),
+            None,
+        )
+    return (
+        python_cmd(
+            WORKLOADS / f"{bench_id}.py", ["--repeats", str(spec.get("repeats", 3))]
+        ),
+        None,
+    )
+
+
+def _extract_metrics(
+    bench_id: str, stdout: str, json_out: Path | None
+) -> dict[str, float]:
+    metrics: dict[str, float] = {}
+    if bench_id == "cold_build":
+        match = _COLD_BUILD_RE.search(stdout) or _BUILT_RE.search(stdout)
+        if match:
+            metrics["engine_seconds"] = float(match.group(1))
+    elif bench_id == "patch_fixed_cost":
+        if json_out and json_out.exists():
+            payload = json.loads(json_out.read_text(encoding="utf-8"))
+            if isinstance(payload, list):
+                rows = payload
+            elif isinstance(payload, dict):
+                rows = payload.get("rows", [])
+            else:
+                rows = []
+            values = [
+                row["fixed_cost_ms"]
+                for row in rows
+                if isinstance(row, dict) and "fixed_cost_ms" in row
+            ]
+            if values:
+                metrics["fixed_cost_ms"] = max(values)
+    elif bench_id == "stdlib_resolution":
+        match = _I1_RE.search(stdout)
+        if match:
+            metrics["i1_resolution_rate"] = float(match.group(1))
+    else:
+        try:
+            payload = json.loads(stdout.strip().splitlines()[-1])
+            for key, value in payload.items():
+                if isinstance(value, (int, float)):
+                    metrics[key] = float(value)
+        except (ValueError, IndexError, KeyError):
+            pass
+    return metrics
+
+
+def run_benchmark(bench_id: str, spec: dict, *, root: Path) -> dict:
+    """Run one workload subprocess and evaluate its budget."""
+    if spec.get("implemented") is False or not (WORKLOADS / f"{bench_id}.py").exists():
+        return {
+            "id": bench_id,
+            "module": spec.get("module", ""),
+            "metric": spec.get("metric", ""),
+            "unit": spec.get("unit", ""),
+            "value": 0.0,
+            "budget": spec.get("budget", {}),
+            "status": "skip",
+            "timeout_s": spec.get("timeout_s", 0),
+            "duration_ms": 0.0,
+            "repeats": 0,
+            "detail": "workload not implemented",
+            "volatile": True,
+        }
+    command, json_out = _command_for(bench_id, spec)
+    timeout_s = float(spec.get("timeout_s", 300))
+    started = time.monotonic()
+    outcome = run_once(command, cwd=root, timeout_s=timeout_s)
+    duration_ms = round((time.monotonic() - started) * 1000, 1)
+    metrics = _extract_metrics(bench_id, outcome.stdout, json_out)
+    metric_name = spec.get("metric", "")
+    value = metrics.get(metric_name, 0.0)
+    budget = spec.get("budget", {})
+    op = budget.get("op", "<=")
+    limit = float(budget.get("value", 0.0))
+
+    if outcome.timed_out:
+        status = "timeout"
+    elif outcome.exit_code != 0 and not metrics:
+        status = "error"
+    elif not metrics:
+        status = "error"
+    else:
+        status = "pass" if evaluate(op, value, limit) else "fail"
+    detail = (
+        outcome.stdout.strip().splitlines()[-1][:200]
+        if outcome.stdout.strip()
+        else outcome.stderr.strip()[-200:]
+    )
+    return {
+        "id": bench_id,
+        "module": spec.get("module", ""),
+        "metric": metric_name,
+        "unit": spec.get("unit", ""),
+        "value": value,
+        "metrics": metrics,
+        "budget": budget,
+        "status": status,
+        "timeout_s": timeout_s,
+        "duration_ms": duration_ms,
+        "repeats": spec.get("repeats", 1),
+        "exit_code": outcome.exit_code,
+        "detail": detail,
+        "volatile": True,
+    }
+
+
+def select_benchmarks(budgets: dict, profile: str, ids: str | None) -> list[str]:
+    catalog = budgets.get("benchmarks", {})
+    if ids:
+        return [i.strip() for i in ids.split(",") if i.strip() in catalog]
+    return list(budgets.get("profiles", {}).get(profile, catalog.keys()))
+
+
+def execute(
+    budgets: dict, bench_ids: list[str], *, root: Path, generated_at: str, profile: str
+) -> dict:
+    results = []
+    for bench_id in bench_ids:
+        spec = budgets.get("benchmarks", {}).get(bench_id)
+        if spec is None:
+            continue
+        print(f"[bench] {bench_id} …", flush=True)
+        results.append(run_benchmark(bench_id, spec, root=root))
+        print(
+            f"[bench] {bench_id} -> {results[-1]['status']} ({results[-1].get('value')})",
+            flush=True,
+        )
+    enforce_failed = 0
+    for entry, bench_id in zip(results, bench_ids, strict=False):
+        spec = budgets.get("benchmarks", {}).get(bench_id, {})
+        if entry["status"] in ("fail", "timeout") and spec.get("enforce", False):
+            enforce_failed += 1
+    bundle = {
+        "schema": SCHEMA,
+        "run_id": generated_at,
+        "profile": profile,
+        "environment": environment_fingerprint(),
+        "results": sorted(results, key=lambda r: r["id"]),
+        "summary": {
+            "total": len(results),
+            "passed": sum(1 for r in results if r["status"] == "pass"),
+            "failed": sum(
+                1 for r in results if r["status"] in ("fail", "timeout", "error")
+            ),
+            "skipped": sum(1 for r in results if r["status"] == "skip"),
+            "budget_violations": sum(
+                1 for r in results if r["status"] in ("fail", "timeout")
+            ),
+            "timed_out": sum(1 for r in results if r["status"] == "timeout"),
+            "enforce_failed": enforce_failed,
+        },
+    }
+    return bundle
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="benchmarks")
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("list", "run", "gate", "report"):
+        cmd = sub.add_parser(name)
+        cmd.add_argument("--profile", default="ci")
+        cmd.add_argument("--ids", default=None)
+        cmd.add_argument("--out", default=None)
+        cmd.add_argument("--budgets", default=str(BUDGETS_PATH))
+        cmd.add_argument("--generated-at", default=None)
+        if name == "run":
+            cmd.add_argument(
+                "--enforce",
+                action="store_true",
+                help="exit non-zero when an enforced budget fails",
+            )
+    args = parser.parse_args(argv)
+
+    budgets = load_budgets(Path(args.budgets))
+
+    if args.command == "list":
+        catalog = budgets.get("benchmarks", {})
+        profiles = budgets.get("profiles", {})
+        for bench_id in sorted(catalog):
+            spec = catalog[bench_id]
+            impl = (
+                "yes"
+                if not spec.get("implemented") is False
+                and (WORKLOADS / f"{bench_id}.py").exists()
+                else "no"
+            )
+            in_profiles = ",".join(
+                p for p, members in sorted(profiles.items()) if bench_id in members
+            )
+            print(
+                f"{bench_id:24} module={spec.get('module', ''):14} metric={spec.get('metric', ''):20} impl={impl:3} profiles={in_profiles}"
+            )
+        return 0
+
+    generated_at = args.generated_at or time.strftime(
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime()
+    )
+    bench_ids = select_benchmarks(budgets, args.profile, args.ids)
+    bundle = execute(
+        budgets,
+        bench_ids,
+        root=REPO_ROOT,
+        generated_at=generated_at,
+        profile=args.profile,
+    )
+
+    out_path = (
+        Path(args.out)
+        if args.out
+        else REPO_ROOT / "reports" / "suite" / "benchmarks.json"
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(
+        json.dumps(bundle, indent=1, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    append_history(HISTORY_PATH, bundle)
+
+    problems = validate_bundle(bundle)
+    if problems:
+        print("bundle validation problems:", problems, file=sys.stderr)
+
+    if args.command == "report":
+        print(json.dumps(bundle["summary"], indent=1, sort_keys=True))
+        return 0
+
+    print(
+        f"benchmarks: {bundle['summary']['passed']}/{bundle['summary']['total']} passed; violations={bundle['summary']['budget_violations']}"
+    )
+    if args.command == "gate" or (args.command == "run" and args.enforce):
+        return 1 if bundle["summary"]["enforce_failed"] else 0
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

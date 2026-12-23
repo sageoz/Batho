@@ -1,0 +1,112 @@
+{
+  "entities": [
+    {
+      "type": "DOCUMENT",
+      "name": "document",
+      "start_line": 1,
+      "end_line": 5,
+      "start_byte": 0,
+      "end_byte": 56,
+      "raw_content": "resource \"aws_x\" \"y\" {\n  attr = 1\n  ami  = var.ami_id\n}\n",
+      "metadata": {
+        "language": "hcl",
+        "block_count": 1
+      }
+    },
+    {
+      "type": "SECTION",
+      "name": "resource.aws_x.y",
+      "start_line": 1,
+      "end_line": 4,
+      "start_byte": 0,
+      "end_byte": 55,
+      "raw_content": "resource \"aws_x\" \"y\" {\n  attr = 1\n  ami  = var.ami_id\n}",
+      "metadata": {
+        "language": "hcl",
+        "block_type": "resource",
+        "label1": "aws_x",
+        "label2": "y"
+      }
+    },
+    {
+      "type": "SETTING",
+      "name": "resource.aws_x.y.attr",
+      "start_line": 2,
+      "end_line": 2,
+      "start_byte": 25,
+      "end_byte": 33,
+      "raw_content": "attr = 1",
+      "metadata": {
+        "language": "hcl",
+        "key": "attr",
+        "value": "1"
+      }
+    },
+    {
+      "type": "SETTING",
+      "name": "resource.aws_x.y.ami",
+      "start_line": 3,
+      "end_line": 3,
+      "start_byte": 36,
+      "end_byte": 53,
+      "raw_content": "ami  = var.ami_id",
+      "metadata": {
+        "language": "hcl",
+        "key": "ami",
+        "value": "var.ami_id"
+      }
+    }
+  ],
+  "relationships": [
+    {
+      "type": "CONTAINS",
+      "source": "document",
+      "target": "resource.aws_x.y",
+      "line": 1,
+      "reference_start_byte": null,
+      "reference_end_byte": null,
+      "definition_start_byte": 0,
+      "definition_end_byte": 55
+    },
+    {
+      "type": "CONTAINS",
+      "source": "resource.aws_x.y",
+      "target": "resource.aws_x.y.attr",
+      "line": 2,
+      "reference_start_byte": null,
+      "reference_end_byte": null,
+      "definition_start_byte": 25,
+      "definition_end_byte": 33
+    },
+    {
+      "type": "CONTAINS",
+      "source": "resource.aws_x.y",
+      "target": "resource.aws_x.y.ami",
+      "line": 3,
+      "reference_start_byte": null,
+      "reference_end_byte": null,
+      "definition_start_byte": 36,
+      "definition_end_byte": 53
+    },
+    {
+      "type": "READS",
+      "source": "document",
+      "target": "resource:aws_x.y",
+      "line": 1,
+      "reference_start_byte": 0,
+      "reference_end_byte": 20,
+      "definition_start_byte": null,
+      "definition_end_byte": null
+    },
+    {
+      "type": "USES",
+      "source": "document",
+      "target": "variable:ami_id",
+      "line": 3,
+      "reference_start_byte": 43,
+      "reference_end_byte": 53,
+      "definition_start_byte": null,
+      "definition_end_byte": null
+    }
+  ]
+}

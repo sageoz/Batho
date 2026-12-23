@@ -21,6 +21,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
@@ -37,7 +38,81 @@ _TOKEN_SPLIT = re.compile(r"[^A-Za-z0-9]+")
 # bsg.* keys whose values are run-scoped nonces — excluded from card
 # dominant_metadata so card_input_hash stays stable across rebuilds.
 _CARD_VOLATILE_META_KEYS = frozenset({"bsg.index_id"})
+# bsg.* keys excluded as low-signal bulk: `bsg.rules` is rule provenance
+# (long rule-name strings shared by nearly every entity), not semantic
+# evidence — the tags those rules emit (domain/category/service_tag/…)
+# already appear as their own keys, and the provenance list crowded real
+# evidence (top entity names) out of the card token budget.
+_CARD_NOISY_META_KEYS = frozenset({"bsg.rules"})
+# Agent-facing paths (card dominant_dirs, candidate file_paths) keep only
+# their trailing segments after root-normalization — see display_path.
+_CARD_DIR_TAIL_SEGMENTS = 3
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_ROOT_DIR_LABEL: str = "Root"
+
+
+def _resolve_root(root: Path | None = None) -> Path | None:
+    """Resolve the root to normalize against: explicit → active → None.
+
+    Callers without an active root (direct ``detect_communities`` tests,
+    embedders) degrade gracefully instead of raising: relative paths stay
+    usable and absolute paths outside any known root are never treated as
+    repo-relative directory evidence.
+    """
+    if root is not None:
+        return Path(root)
+    from batho.core.config.loader import ConfigRootNotSetError, get_active_root
+
+    try:
+        return get_active_root()
+    except ConfigRootNotSetError:
+        return None
+
+
+def _root_relative_path(path: str, root: Path | None) -> str | None:
+    """Repo-relative path for paths under ``root`` or already relative.
+
+    Returns ``None`` for an absolute path that cannot be proven to live
+    under the root — callers degrade (skip directory evidence) rather than
+    leak machine-specific checkout segments.
+    """
+    if not path:
+        return ""
+    p = Path(path)
+    if not p.is_absolute():
+        return p.as_posix()
+    if root is None:
+        return None
+    try:
+        return p.relative_to(root).as_posix()
+    except ValueError:
+        pass
+    try:
+        return p.resolve().relative_to(root.resolve()).as_posix()
+    except (ValueError, OSError):
+        return None
+
+
+def display_path(path: str, root: Path | None = None) -> str:
+    """Root-relative, tail-truncated path for cards and agent-facing rows.
+
+    Community rows carry ABSOLUTE file paths (ingest-time ``ent.file`` —
+    community.py ``_build_community``). The checkout prefix is
+    machine-specific: leaking it into cards, ``card_input_hash``, or
+    ``candidates.jsonl`` breaks cross-machine label carry-forward and the
+    decisions staleness gate. Normalize against the active root
+    (``get_active_root()`` when no root is threaded through), then keep
+    only the trailing ``_CARD_DIR_TAIL_SEGMENTS`` segments — the
+    discriminative evidence anyway. Paths outside the root (or relative
+    already) keep their form before truncation: degrade gracefully,
+    never fail on a stray path.
+    """
+    rel = path
+    if path:
+        normalized = _root_relative_path(path, _resolve_root(root))
+        if normalized is not None:
+            rel = normalized
+    return "/".join(rel.split("/")[-_CARD_DIR_TAIL_SEGMENTS:])
 
 
 def _clean_name(name: str) -> str:
@@ -64,31 +139,61 @@ def _title_case(text: str) -> str:
     return " ".join(w.capitalize() for w in text.split() if w)
 
 
-def _dir_label(file_paths: list[str], blocklist: set[str]) -> str | None:
-    """Tier 1: plurality parent directory of member files, generic segments
-    dropped, remaining segments title-cased (`backend/app/services` →
-    "Backend Services")."""
+def _dir_label_from_relative(
+    relative_paths: list[str],
+    blocklist: set[str],
+    *,
+    include_root: bool = False,
+) -> str | None:
+    """Tier 1 over repo-relative paths: plurality parent directory of member
+    files, generic segments dropped, remaining segments title-cased
+    (`backend/app/services` → "Backend Services").
+
+    ``include_root`` counts checkout-rooted files (parent "") as directory
+    evidence and labels them with a stable root label — root-independent,
+    and unlike population-dependent c-TF-IDF it stays stable when unrelated
+    communities appear later (label carry-forward). Relative bare filenames
+    keep the legacy fallback order.
+    """
     dir_counts: Counter[str] = Counter()
-    for path in file_paths:
-        parent = path.rsplit("/", 1)[0] if "/" in path else ""
-        if parent:
+    for rel in relative_paths:
+        if not rel:  # None/empty from poisoned entities or old artifacts
+            continue
+        parent = rel.rsplit("/", 1)[0] if "/" in rel else ""
+        if parent or include_root:
             dir_counts[parent] += 1
     if not dir_counts:
         return None
     # Deterministic plurality: count desc, then path asc.
-    dominant = min(
-        dir_counts.items(), key=lambda kv: (-kv[1], kv[0])
-    )[0]
+    dominant = min(dir_counts.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+    if dominant == "":
+        return _ROOT_DIR_LABEL
     segments = [
-        seg
-        for seg in dominant.split("/")
-        if seg and seg.lower() not in blocklist
+        seg for seg in dominant.split("/") if seg and seg.lower() not in blocklist
     ]
     if not segments:
         return None
-    # Entity.file may be absolute — take the deepest non-generic segments so
-    # machine-specific prefixes never leak into labels.
     return _title_case(" ".join(segments[-2:]).replace("-", "_").replace("_", " "))
+
+
+def _dir_label(
+    file_paths: list[str],
+    blocklist: set[str],
+    root: Path | None = None,
+) -> str | None:
+    """Tier 1 over raw member file paths — normalized against ``root``
+    first so checkout prefixes never become directory evidence. Absolute
+    paths outside the root are skipped (tier 2–4 name evidence takes over)."""
+    resolved_root = _resolve_root(root)
+    relative: list[str] = []
+    for path in file_paths:
+        if not path:
+            continue
+        rel = _root_relative_path(path, resolved_root)
+        if rel is not None:
+            relative.append(rel)
+    include_root = any(Path(path).is_absolute() for path in file_paths if path)
+    return _dir_label_from_relative(relative, blocklist, include_root=include_root)
 
 
 def _ctfidf_label(
@@ -154,8 +259,16 @@ def label_communities(
     entities: dict[str, "Entity"],
     degree_of: Callable[[str], int],
     generic_dir_blocklist: set[str],
+    *,
+    root: Path | None = None,
 ) -> None:
-    """Assign `heuristic_label` on each community in place; dedup with (n)."""
+    """Assign `heuristic_label` on each community in place; dedup with (n).
+
+    All path inputs are normalized against ``root`` (explicit or active)
+    before tier-1 directory labeling — labels must be identical across
+    checkout prefixes.
+    """
+    resolved_root = _resolve_root(root)
     all_name_tokens = [
         {
             tok
@@ -169,11 +282,23 @@ def label_communities(
     labels: list[str] = []
     for i, comm in enumerate(communities):
         member_names = [
-            entities[eid].name
-            for eid in comm.member_entity_ids
-            if eid in entities
+            entities[eid].name for eid in comm.member_entity_ids if eid in entities
         ]
-        label = _dir_label(comm.file_paths, generic_dir_blocklist)
+        relative_paths = [
+            rel
+            for rel in (
+                _root_relative_path(path, resolved_root)
+                for path in comm.file_paths
+                if path
+            )
+            if rel is not None
+        ]
+        include_root = any(Path(path).is_absolute() for path in comm.file_paths if path)
+        label = _dir_label_from_relative(
+            relative_paths,
+            generic_dir_blocklist,
+            include_root=include_root,
+        )
         if label is None:
             label = _ctfidf_label(member_names, all_name_tokens)
         if label is None:
@@ -195,19 +320,7 @@ def label_communities(
     for i, label in enumerate(labels):
         count = seen.get(label, 0) + 1
         seen[label] = count
-        communities[i].heuristic_label = (
-            label if count == 1 else f"{label} ({count})"
-        )
-
-
-# ======================================================================
-# T16: `batho communities label` — post-build LLM labeling
-# ======================================================================
-
-_LABEL_STOPWORDS = frozenset({
-    "the", "and", "of", "for", "a", "an", "to", "in", "on", "with", "by",
-    "or", "at", "as", "is", "it",
-})
+        communities[i].heuristic_label = label if count == 1 else f"{label} ({count})"
 
 
 def community_edge_profiles(
@@ -245,6 +358,7 @@ def build_community_card(
     parent_label: str | None = None,
     max_card_tokens: int = 200,
     edge_profile: dict[str, float] | None = None,
+    root: Path | None = None,
 ) -> dict[str, Any]:
     """Deterministic community card — the only content the model sees.
 
@@ -270,22 +384,39 @@ def build_community_card(
         ent = entities.get(eid)
         if ent is None:
             continue
-        top_entries.append({
-            "name": getattr(ent, "name", ""),
-            "type": str(getattr(ent, "type", "")),
-            "signature": getattr(ent, "signature", None),
-        })
+        top_entries.append(
+            {
+                "name": getattr(ent, "name", ""),
+                "type": str(getattr(ent, "type", "")),
+                "signature": getattr(ent, "signature", None),
+            }
+        )
 
-    # dominant dirs / file names
+    # dominant dirs / file names. Each dir is normalized against the
+    # active root BEFORE tail-truncation (display_path): row file_paths
+    # are absolute (ingest-time ent.file), so truncating the absolute
+    # form retains the checkout directory name for any dir shallower
+    # than _CARD_DIR_TAIL_SEGMENTS repo-relative segments — leaking it
+    # into cards, card_input_hash, and therefore label carry-forward +
+    # decisions staleness, all of which must be machine-independent.
+    # The tail segments are the discriminative evidence for labeling
+    # anyway. Counts are keyed on FULL paths before truncation so
+    # same-tail dirs in different trees don't merge.
     file_paths = row.get("file_paths") or []
+    resolved_root = _resolve_root(root)
     dir_counts: dict[str, int] = {}
     file_names: list[str] = []
     for fp in file_paths:
-        if "/" in fp:
-            d = fp.rsplit("/", 1)[0]
+        rel = _root_relative_path(fp, resolved_root)
+        evidence = rel if rel is not None else fp
+        if "/" in evidence:
+            d = evidence.rsplit("/", 1)[0]
             dir_counts[d] = dir_counts.get(d, 0) + 1
-        file_names.append(fp.rsplit("/", 1)[-1])
-    dominant_dirs = sorted(dir_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+        file_names.append(evidence.rsplit("/", 1)[-1])
+    dominant_dirs = [
+        (display_path(d, resolved_root), n)
+        for d, n in sorted(dir_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+    ]
 
     # dominant bsg.* metadata across members — run-scoped keys like
     # bsg.index_id carry per-run nonces: including them makes the card (and
@@ -298,7 +429,7 @@ def build_community_card(
         for key, val in md.items():
             if not str(key).startswith("bsg."):
                 continue
-            if str(key) in _CARD_VOLATILE_META_KEYS:
+            if str(key) in (_CARD_VOLATILE_META_KEYS | _CARD_NOISY_META_KEYS):
                 continue
             vals = val if isinstance(val, (list, tuple)) else [val]
             for v in vals:
@@ -337,51 +468,42 @@ def build_community_card(
         "edge_profile": {"intra": intra, "inter": inter},
         "heuristic_label": row.get("heuristic_label") or row.get("name") or "",
     }
-    # Enforce the token budget by shrinking the biggest lists first.
+    # Enforce the token budget — shrink lowest-value bulk first so member
+    # evidence survives: trailing (lowest-count) dominant_metadata values,
+    # then file_names beyond 5, then top_entities down to a floor of 3.
+    # The pre-fix order popped every top_entities entry before touching
+    # metadata, so real cards (heavy bsg metadata) shipped with no member
+    # evidence at all.
     import json as _json
+
+    def _trim_metadata(md: dict) -> bool:
+        """Drop one trailing low-count value from the widest metadata key
+        (the key itself when only one value remains). Returns False when
+        nothing is left to trim. Deterministic: widest serialized key,
+        ties broken by ascending key name."""
+        if not md:
+            return False
+        widest = max(
+            sorted(md),
+            key=lambda k: len(_json.dumps(md[k], default=str)),
+        )
+        vals = md[widest]
+        if len(vals) > 1:
+            vals.pop()
+        else:
+            del md[widest]
+        return True
+
     while len(_json.dumps(card, default=str)) > max_card_tokens * 4:
-        if card["top_entities"]:
-            card["top_entities"].pop()
-        elif len(card["file_names"]) > 5:
+        if _trim_metadata(card["dominant_metadata"]):
+            continue
+        if len(card["file_names"]) > 5:
             card["file_names"].pop()
+        elif len(card["top_entities"]) > 3:
+            card["top_entities"].pop()
         else:
             break
     return card
-
-
-def _card_terms(card: dict[str, Any]) -> set[str]:
-    """Normalized token set the label is allowed to draw from."""
-    import json as _json
-    text = _json.dumps(card, default=str).lower()
-    return {
-        tok for tok in re.split(r"[^a-z0-9]+", text)
-        if len(tok) >= 3 and tok not in _LABEL_STOPWORDS
-    }
-
-
-def label_terms_in_card(
-    label: str,
-    card: dict[str, Any],
-    key_terms: list[str] | None = None,
-) -> bool:
-    """Anti-hallucination check (T16): every meaningful label token must be
-    present in the card, or appear in the model's declared key_terms that are
-    themselves grounded in the card."""
-    card_terms = _card_terms(card)
-    kt_terms = set()
-    for kt in key_terms or []:
-        kt_norm = re.sub(r"[^a-z0-9]+", " ", str(kt).lower()).split()
-        # a declared key_term is trusted only if it appears in the card
-        if all(t in card_terms for t in kt_norm if t not in _LABEL_STOPWORDS):
-            kt_terms.update(kt_norm)
-    allowed = card_terms | kt_terms
-    label_toks = [
-        t for t in re.split(r"[^a-z0-9]+", str(label).lower())
-        if t and t not in _LABEL_STOPWORDS
-    ]
-    if not label_toks:
-        return False
-    return all(t in allowed for t in label_toks)
 
 
 def card_input_hash(card: dict[str, Any]) -> str:
@@ -394,151 +516,14 @@ def card_input_hash(card: dict[str, Any]) -> str:
     """
     import hashlib
     import json as _json
+
     return hashlib.sha256(
         _json.dumps(
             {k: v for k, v in card.items() if k != "community_id"},
-            sort_keys=True, default=str,
+            sort_keys=True,
+            default=str,
         ).encode()
     ).hexdigest()[:16]
-
-
-def _default_llm_labeler(
-    provider: str, model: str, api_key: str | None
-):
-    """Thin provider call — {label, description, key_terms} JSON out.
-
-    Anthropic + OpenAI-compatible shapes via stdlib urllib. Timeout raises —
-    callers fall back to heuristic. Injected `labeler` fakes bypass this in
-    tests, so the surface stays pluggable for local providers later.
-    """
-    import json as _json
-    import urllib.request
-
-    def _label_card(card: dict[str, Any]) -> dict[str, Any]:
-        prompt = (
-            "Name this code community. Respond ONLY with JSON: "
-            '{"label": "<2-5 word name>", "description": "<one line>", '
-            '"key_terms": ["<terms from the card that justify the name>"]}.\n'
-            "Card:\n" + _json.dumps(card, default=str)
-        )
-        if provider == "anthropic":
-            req = urllib.request.Request(
-                "https://api.anthropic.com/v1/messages",
-                data=_json.dumps({
-                    "model": model,
-                    "max_tokens": 256,
-                    "messages": [{"role": "user", "content": prompt}],
-                }).encode(),
-                headers={
-                    "content-type": "application/json",
-                    "x-api-key": api_key or "",
-                    "anthropic-version": "2023-06-01",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                body = _json.loads(resp.read())
-            text = body["content"][0]["text"]
-        else:  # openai-compatible
-            req = urllib.request.Request(
-                "https://api.openai.com/v1/chat/completions",
-                data=_json.dumps({
-                    "model": model,
-                    "response_format": {"type": "json_object"},
-                    "messages": [{"role": "user", "content": prompt}],
-                }).encode(),
-                headers={
-                    "content-type": "application/json",
-                    "authorization": f"Bearer {api_key or ''}",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                body = _json.loads(resp.read())
-            text = body["choices"][0]["message"]["content"]
-        parsed = _json.loads(text)
-        return {
-            "label": str(parsed.get("label", "")),
-            "description": str(parsed.get("description", "")),
-            "key_terms": list(parsed.get("key_terms") or []),
-        }
-
-    return _label_card
-
-
-def llm_label_communities(
-    rows: list[dict[str, Any]],
-    graph: Any,
-    llm_cfg: dict[str, Any],
-    labeler=None,
-    logger=None,
-) -> dict[str, Any]:
-    """Label community rows in place; returns stats.
-
-    Incremental: `label_input_hash` unchanged → skip (no labeler call).
-    Per-community failure → heuristic fallback (label_source='heuristic');
-    never raises — labeling is best-effort, exit-0 semantics live in the CLI.
-    """
-    import os
-
-    stats = {"labeled": 0, "skipped_unchanged": 0, "fallback": 0}
-    if not llm_cfg.get("enabled"):
-        stats["disabled"] = True
-        return stats
-    api_key = os.getenv("BATHO_LLM_API_KEY")
-    if not api_key:
-        stats["disabled"] = True
-        stats["reason"] = "BATHO_LLM_API_KEY not set"
-        return stats
-    if labeler is None:
-        labeler = _default_llm_labeler(
-            llm_cfg.get("provider", "anthropic"),
-            llm_cfg.get("model", "claude-haiku-4-5-20251001"),
-            api_key,
-        )
-    provider_model = f"{llm_cfg.get('provider', 'anthropic')}:{llm_cfg.get('model', '')}"
-    max_tokens = int(llm_cfg.get("max_card_tokens", 200))
-
-    by_id = {r.get("community_id"): r for r in rows}
-    # One edge scan for all cards instead of O(#communities × #relationships).
-    edge_profiles = community_edge_profiles(graph, rows)
-    for row in sorted(rows, key=lambda r: r.get("community_id", 0)):
-        parent = by_id.get(row.get("parent_id"))
-        parent_label = (
-            (parent or {}).get("llm_label")
-            or (parent or {}).get("heuristic_label")
-        )
-        card = build_community_card(
-            row, graph, parent_label, max_tokens,
-            edge_profile=edge_profiles.get(row.get("community_id")),
-        )
-        digest = card_input_hash(card)
-        if row.get("label_input_hash") == digest and row.get("label_source"):
-            stats["skipped_unchanged"] += 1
-            continue
-        try:
-            result = labeler(card)
-            label = str(result.get("label", "")).strip()
-            key_terms = list(result.get("key_terms") or [])
-            if label and label_terms_in_card(label, card, key_terms):
-                row["llm_label"] = label
-                row["label_source"] = "llm"
-                row["label_model"] = provider_model
-                stats["labeled"] += 1
-            else:
-                row["label_source"] = "heuristic"
-                stats["fallback"] += 1
-            # deterministic outcomes stamp the hash; exceptions don't (retry
-            # next run even with unchanged input)
-            row["label_input_hash"] = digest
-        except Exception as exc:
-            row["label_source"] = "heuristic"
-            stats["fallback"] += 1
-            if logger:
-                logger.warning(
-                    "community_label_llm_failed",
-                    community_id=row.get("community_id"),
-                    error=str(exc),
-                )
-    return stats
 
 
 def carry_forward_labels(
@@ -552,8 +537,8 @@ def carry_forward_labels(
 
     Build/patch community rebuilds serialize new ``Community`` objects whose
     ``llm_*`` columns are empty — without this pass every rebuild erases all
-    LLM labels AND the ``label_input_hash`` values the incremental skip in
-    ``llm_label_communities`` needs. Carry-forward keys on the recomputed
+    applied labels AND the ``label_input_hash`` digests the carry-forward
+    match keys on. Carry-forward keys on the recomputed
     ``card_input_hash`` (card content), never ``community_id`` — ids are
     detection-order dependent and shift when membership changes.
 
@@ -579,12 +564,14 @@ def carry_forward_labels(
     edge_profiles = community_edge_profiles(graph, rows)
     for row in ordered:
         parent = by_id.get(row.get("parent_id"))
-        parent_label = (
-            (parent or {}).get("llm_label")
-            or (parent or {}).get("heuristic_label")
+        parent_label = (parent or {}).get("llm_label") or (parent or {}).get(
+            "heuristic_label"
         )
         card = build_community_card(
-            row, graph, parent_label, max_card_tokens,
+            row,
+            graph,
+            parent_label,
+            max_card_tokens,
             edge_profile=edge_profiles.get(row.get("community_id")),
         )
         digest = card_input_hash(card)

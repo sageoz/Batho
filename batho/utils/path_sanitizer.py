@@ -1,13 +1,12 @@
-"""
-Path sanitization utilities to prevent security issues.
+"""batho/utils/path_sanitizer.py — path sanitization utilities against traversal attacks.
 
 Provides functions to safely handle file paths and prevent path traversal attacks.
 """
 
-import os
+from __future__ import annotations
+
 import unicodedata
 from pathlib import Path
-from typing import Optional, Union
 from urllib.parse import unquote, urlsplit
 
 from batho.utils.logging import get_logger
@@ -26,7 +25,7 @@ _MAX_PERCENT_DECODE_ROUNDS = 5
 
 
 def _canonicalize_untrusted_path(
-    value: Union[str, Path], allow_absolute: bool = False
+    value: str | Path, allow_absolute: bool = False
 ) -> str:
     """Canonicalize an untrusted path string before Path construction.
 
@@ -124,8 +123,8 @@ def _canonicalize_untrusted_path(
 
 
 def sanitize_path(
-    path: Union[str, Path],
-    base_dir: Optional[Union[str, Path]] = None,
+    path: str | Path,
+    base_dir: str | Path | None = None,
     allow_absolute: bool = False,
 ) -> Path:
     """
@@ -185,7 +184,7 @@ def _is_path_safe(path: Path, base_dir: Path) -> bool:
         return False
 
 
-def safe_join(base_dir: Union[str, Path], *paths: Union[str, Path]) -> Path:
+def safe_join(base_dir: str | Path, *paths: str | Path) -> Path:
     """
     Safely join paths, preventing path traversal.
 
@@ -228,57 +227,6 @@ def safe_join(base_dir: Union[str, Path], *paths: Union[str, Path]) -> Path:
         raise PathSecurityError(f"Path traversal in safe_join: {paths} -> {final_path}")
 
     return final_path
-
-
-def sanitize_diff_path(diff_path: str, base_dir: Union[str, Path]) -> Path:
-    """
-    Sanitize a path from a git diff output.
-
-    Git diff paths can be malicious and include path traversal attempts.
-
-    Args:
-        diff_path: Path from git diff (e.g., "b/src/main.py" or "a/../../../etc/passwd")
-        base_dir: Base directory to resolve against
-
-    Returns:
-        Sanitized absolute path
-
-    Raises:
-        PathSecurityError: If the path is determined to be unsafe
-    """
-    # Remove git diff prefixes
-    clean_path = diff_path
-    for prefix in ["b/", "a/"]:
-        if clean_path.startswith(prefix):
-            clean_path = clean_path[len(prefix) :]
-            break
-
-    # Skip /dev/null which represents deleted files
-    if clean_path == "/dev/null" or clean_path == "dev/null":
-        raise PathSecurityError("Cannot process /dev/null paths")
-
-    # Reject absolute paths in diffs (they should always be relative)
-    if clean_path.startswith("/"):
-        raise PathSecurityError(f"Absolute path not allowed in diff: {diff_path}")
-
-    # Check for other dangerous patterns
-    dangerous_patterns = [
-        "\0",  # Null bytes
-    ]
-
-    for pattern in dangerous_patterns:
-        if pattern in clean_path:
-            raise PathSecurityError(
-                f"Dangerous pattern '{pattern}' in diff path: {diff_path}"
-            )
-
-    # Use proper path resolution instead of string-based detection
-    try:
-        resolved_path = sanitize_path(clean_path, base_dir, allow_absolute=False)
-        return resolved_path
-    except PathSecurityError:
-        # Re-raise with more context
-        raise PathSecurityError(f"Path traversal detected in diff path: {diff_path}")
 
 
 def is_safe_filename(filename: str) -> bool:
@@ -344,40 +292,27 @@ def is_safe_filename(filename: str) -> bool:
     return True
 
 
-def validate_path_list(
-    paths: list[Union[str, Path]], base_dir: Union[str, Path]
-) -> list[Path]:
-    """
-    Validate and sanitize a list of paths.
-
-    Args:
-        paths: List of paths to validate
-        base_dir: Base directory for resolution
-
-    Returns:
-        List of sanitized paths
-
-    Raises:
-        PathSecurityError: If any path is unsafe
-    """
-    sanitized = []
-    for path in paths:
-        sanitized.append(sanitize_path(path, base_dir, allow_absolute=False))
-    return sanitized
-
-
 def is_filesystem_case_insensitive(dir_path: Path) -> bool:
     """
     Check if the filesystem at the given directory path is case-insensitive.
     """
     try:
         import tempfile
+
         dir_path_resolved = Path(dir_path).resolve()
         dir_path_resolved.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=str(dir_path_resolved), prefix="batho_case_test_") as f:
+        with tempfile.NamedTemporaryFile(
+            dir=str(dir_path_resolved), prefix="batho_case_test_"
+        ) as f:
             p = Path(f.name)
             alt_p = Path(str(p).upper() if str(p).islower() else str(p).lower())
             return alt_p.exists()
-    except Exception:
+    except Exception as exc:
+        logger.debug(
+            "filesystem_case_probe_failed",
+            dir_path=str(dir_path),
+            error=str(exc),
+        )
         import sys
+
         return sys.platform in ("win32", "darwin")

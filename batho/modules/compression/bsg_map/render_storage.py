@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import defaultdict, Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from batho.core.config import SCHEMA_VERSIONS
 from batho.core.schemas import BSGViewType, build_relationship_id
+
 from .relativizer import PathRelativizer
 
 BSG_SCHEMA_VERSION = SCHEMA_VERSIONS["bsg"]
@@ -62,9 +63,7 @@ def _build_render_components(
     """Build reusable render components for JSON outputs."""
     resolved_default_index = (default_index_id or "").strip() or None
     resolved_default_service = (
-        (default_service_tag or "").strip()
-        if default_service_tag is not None
-        else ""
+        (default_service_tag or "").strip() if default_service_tag is not None else ""
     )
     if not resolved_default_service:
         resolved_default_service = Path(bsg._root).name or "root"
@@ -220,11 +219,7 @@ def _build_render_components(
         key=lambda rel: (
             str(getattr(rel, "source_id", "")),
             str(getattr(rel, "target_id", "")),
-            str(
-                getattr(
-                    getattr(rel, "type", None), "name", getattr(rel, "type", "")
-                )
-            ),
+            str(getattr(getattr(rel, "type", None), "name", getattr(rel, "type", ""))),
         ),
     )
 
@@ -280,6 +275,8 @@ def _build_render_components(
 
     for edge in list(edges):
         if edge["type"] == "STACK_BOUNDARY":
+            continue
+        if edge["metadata"].get("derived"):
             continue
 
         source_node = node_by_id[edge["source_id"]]
@@ -338,17 +335,12 @@ def _build_render_components(
         key: sorted(value) for key, value in sorted(inbound_edge_map.items())
     }
 
-    edges.sort(
-        key=lambda edge: (edge["type"], edge["source_id"], edge["target_id"])
-    )
+    edges.sort(key=lambda edge: (edge["type"], edge["source_id"], edge["target_id"]))
     nodes.sort(key=lambda node: node["id"])
     cross_boundaries.sort(key=lambda item: item["edge_id"])
 
     files_ranked = sorted(
-        (
-            (file_path, len(node_ids))
-            for file_path, node_ids in nodes_by_file.items()
-        ),
+        ((file_path, len(node_ids)) for file_path, node_ids in nodes_by_file.items()),
         key=lambda item: (-item[1], item[0]),
     )
     rules_applied = sum(
@@ -485,18 +477,18 @@ def render_overview_json(
     Render a high-level summary of the codebase for dashboard overview.
     """
     components = _build_render_components(bsg=bsg)
-    
+
     # 1. Summary totals
     total_rels = components["stats"]["total_relationships"]
     if total_rels == 0 and bsg._dependencies:
         total_rels = sum(len(deps) for deps in bsg._dependencies.values())
-        
+
     summary = {
         "total_files": components["stats"]["total_files"],
         "total_entities": components["stats"]["total_entities"],
         "total_relationships": total_rels,
     }
-    
+
     # 2. File distribution by category
     cat_counts = defaultdict(lambda: {"files": 0, "entities": 0})
     for node in components["nodes"]:
@@ -509,9 +501,9 @@ def render_overview_json(
             "TEST": "Tests",
             "INFRA": "Infrastructure",
         }.get(cat, cat.capitalize())
-        
+
         cat_counts[display_cat]["entities"] += 1
-        
+
     # Count files per category
     file_cats = {}
     for file_path, entities in bsg._by_file.items():
@@ -527,36 +519,40 @@ def render_overview_json(
             }.get(cat, cat.capitalize())
             file_cats[file_path] = display_cat
             cat_counts[display_cat]["files"] += 1
-            
+
     file_distribution = [
         {"category": cat, "files": data["files"], "entities": data["entities"]}
         for cat, data in sorted(cat_counts.items())
     ]
-    
+
     # 3. Language breakdown
     lang_counts = defaultdict(lambda: {"files": 0, "entities": 0})
     for node in components["nodes"]:
         lang = node["language"]
         display_lang = lang.capitalize() if lang != "unknown" else "Unknown"
         lang_counts[display_lang]["entities"] += 1
-        
+
     file_langs = defaultdict(set)
     for node in components["nodes"]:
         lang = node["language"]
         display_lang = lang.capitalize() if lang != "unknown" else "Unknown"
         file_langs[display_lang].add(node["file"])
-        
+
     language_breakdown = []
     for lang, files in lang_counts.items():
-        language_breakdown.append({
-            "language": lang,
-            "files": len(file_langs[lang]),
-            "entities": files["entities"]
-        })
+        language_breakdown.append(
+            {
+                "language": lang,
+                "files": len(file_langs[lang]),
+                "entities": files["entities"],
+            }
+        )
     language_breakdown.sort(key=lambda x: x["entities"], reverse=True)
-    
-    primary_language = language_breakdown[0]["language"] if language_breakdown else "Unknown"
-    
+
+    primary_language = (
+        language_breakdown[0]["language"] if language_breakdown else "Unknown"
+    )
+
     # 4. Technology stack
     technology_stack = {
         "languages": [],
@@ -568,7 +564,7 @@ def render_overview_json(
     }
     if stack_info:
         technology_stack.update(stack_info)
-        
+
     # 5. Directory structure (tree)
     def build_tree(paths: list[str]) -> dict[str, Any]:
         tree: dict[str, Any] = {"name": "root", "type": "directory", "children": []}
@@ -578,7 +574,7 @@ def render_overview_json(
             parts = path.split("/")
             current = tree
             for i, part in enumerate(parts):
-                is_file = (i == len(parts) - 1)
+                is_file = i == len(parts) - 1
                 child_map = _idx[id(current)]
                 found = child_map.get(part)
                 if not found:
@@ -588,7 +584,7 @@ def render_overview_json(
                     }
                     if not is_file:
                         new_node["children"] = []
-                        dir_path = "/".join(parts[:i + 1])
+                        dir_path = "/".join(parts[: i + 1])
                         label = bsg._get_directory_label(dir_path)
                         if label:
                             new_node["label"] = label
@@ -598,27 +594,27 @@ def render_overview_json(
                     found = new_node
                 current = found
         return tree
-    
+
     directory_structure = build_tree(list(bsg._by_file.keys()))
-    
+
     # 6. Entity statistics
     type_counts = Counter(node["type"].lower() for node in components["nodes"])
     entity_statistics = [
         {"type": t, "count": c} for t, c in sorted(type_counts.items())
     ]
-    
+
     # 7. Top dependencies
     # Collect all dependencies across all files
     all_deps = Counter()
     for deps in bsg._dependencies.values():
         for dep in deps:
             all_deps[dep] += 1
-            
+
     top_dependencies = [
         {"dependency": dep, "references": count}
         for dep, count in all_deps.most_common()
     ]
-    
+
     # 8. Evolution rules
     payload = {
         "schema_version": "context-overview.v1",
@@ -633,19 +629,21 @@ def render_overview_json(
         "entity_statistics": entity_statistics,
         "top_dependencies": top_dependencies,
     }
-    
+
     if evolution_rules:
         filtered_rules = []
         for r in evolution_rules:
             if r.get("dont_rule") and r.get("source"):
-                filtered_rules.append({
-                    "rule": r["dont_rule"],
-                    "source": r["source"],
-                    "timestamp": r.get("timestamp")
-                })
+                filtered_rules.append(
+                    {
+                        "rule": r["dont_rule"],
+                        "source": r["source"],
+                        "timestamp": r.get("timestamp"),
+                    }
+                )
         if filtered_rules:
             payload["evolution_rules"] = filtered_rules
-            
+
     return payload
 
 
@@ -658,15 +656,15 @@ def render_files_json(
     Render detailed file-level statistics and dependencies for dashboard navigation.
     """
     components = _build_render_components(bsg=bsg)
-    
+
     # Group nodes by file
     file_nodes = defaultdict(list)
     for node in components["nodes"]:
         file_nodes[node["file"]].append(node)
-        
+
     # Categorize by human-readable names
     categories_map = defaultdict(lambda: {"files": []})
-    
+
     for file_path in sorted(file_nodes.keys()):
         nodes = file_nodes[file_path]
         cat = _derive_category(file_path)
@@ -677,30 +675,29 @@ def render_files_json(
             "TEST": "Tests",
             "INFRA": "Infrastructure",
         }.get(cat, cat.capitalize())
-        
+
         # Build file entry
         # breakdown of entity types
         type_counts = Counter(n["type"].lower() for n in nodes)
         fp_normalized = file_path.replace("\\", "/")
-        fp_name = fp_normalized.rsplit("/", 1)[-1] if "/" in fp_normalized else fp_normalized
+        fp_name = (
+            fp_normalized.rsplit("/", 1)[-1] if "/" in fp_normalized else fp_normalized
+        )
         file_entry = {
             "name": fp_name,
             "path": file_path,
             "entities": nodes,
-            "entity_summary": {
-                "total": len(nodes),
-                "breakdown": dict(type_counts)
-            }
+            "entity_summary": {"total": len(nodes), "breakdown": dict(type_counts)},
         }
-        
+
         # Add dependencies only if it's a SOURCE file and has deps
         if cat == "SOURCE":
             deps = bsg._dependencies.get(file_path, [])
             if deps:
                 file_entry["dependencies"] = deps
-        
+
         categories_map[display_cat]["files"].append(file_entry)
-        
+
     # Final categories payload
     categories_payload = []
     for cat_name, data in sorted(categories_map.items()):
@@ -715,23 +712,22 @@ def render_files_json(
                 dir_path = "(root)"
             dirs_map[dir_path].append(f)
             total_entities += f["entity_summary"]["total"]
-            
+
         directories = []
         for d_path, d_files in sorted(dirs_map.items()):
             # Path should end with / as per tests
             path_fixed = d_path if d_path.endswith("/") else f"{d_path}/"
-            directories.append({
-                "path": path_fixed,
-                "files": d_files
-            })
-            
-        categories_payload.append({
-            "name": cat_name,
-            "file_count": len(data["files"]),
-            "entity_count": total_entities,
-            "directories": directories
-        })
-        
+            directories.append({"path": path_fixed, "files": d_files})
+
+        categories_payload.append(
+            {
+                "name": cat_name,
+                "file_count": len(data["files"]),
+                "entity_count": total_entities,
+                "directories": directories,
+            }
+        )
+
     return {
         "schema_version": "context-files.v1",
         "repo": repo_name or Path(bsg._root).name or "unknown",
@@ -740,7 +736,7 @@ def render_files_json(
             "total_files": components["stats"]["total_files"],
             "total_entities": components["stats"]["total_entities"],
         },
-        "categories": categories_payload
+        "categories": categories_payload,
     }
 
 
@@ -781,15 +777,20 @@ def render_json_streaming(
         ("quality_warnings", components["quality_warnings"]),
         ("indexes", components["indexes"]),
         ("views", components["views"]),
-        ("opaque_files", [
-            {
-                "file_path": PathRelativizer(bsg._root)(snap.file_path),
-                "file_hash": snap.file_hash,
-                "file_size": snap.file_size,
-                "encoding": snap.encoding,
-            }
-            for snap in sorted(bsg._opaque_snapshots.values(), key=lambda s: s.file_path)
-        ]),
+        (
+            "opaque_files",
+            [
+                {
+                    "file_path": PathRelativizer(bsg._root)(snap.file_path),
+                    "file_hash": snap.file_hash,
+                    "file_size": snap.file_size,
+                    "encoding": snap.encoding,
+                }
+                for snap in sorted(
+                    bsg._opaque_snapshots.values(), key=lambda s: s.file_path
+                )
+            ],
+        ),
     ]
 
     overrides: dict[str, Any] = {}
@@ -828,22 +829,49 @@ def render_json_streaming(
     yield "}"
 
 
+def _relationship_sort_key(rel: Any) -> tuple[str, str, str, str]:
+    if isinstance(rel, dict):
+        rel_type = str(rel.get("type", ""))
+        return (
+            rel_type,
+            str(rel.get("source_id", "")),
+            str(rel.get("target_id", "")),
+            str(rel.get("id", "")),
+        )
+    rel_type_value = getattr(rel, "type", "")
+    rel_type = (
+        rel_type_value.name if hasattr(rel_type_value, "name") else str(rel_type_value)
+    )
+    return (
+        rel_type,
+        str(getattr(rel, "source_id", "")),
+        str(getattr(rel, "target_id", "")),
+        str(getattr(rel, "id", "")),
+    )
+
+
 def to_dict(bsg: BSGMap, *, view: str = "storage") -> dict[str, Any]:
     """
-    Serialize the graph to a nested dictionary for JSON persistence.
+    Serialize the graph to a nested deterministic dictionary for persistence.
+
+    File paths, per-file entities and relationships are explicitly sorted with
+    stable tie-breaks; no wall-clock timestamp is emitted so identical inputs
+    produce byte-identical output.
     """
-    # This matches the legacy to_dict behavior
     if view == "bsg":
         return bsg.render_json()
 
-    # Storage view rendering logic
     nodes = []
-    for file_path, entities in bsg._by_file.items():
+    for file_path in sorted(bsg._by_file.keys()):
+        entities = sorted(
+            bsg._by_file[file_path],
+            key=lambda entity: (entity.start_line, entity.id),
+        )
         for entity in entities:
             nodes.append(entity.to_dict(view=view))
 
     edges = []
-    for rel in bsg._relationships:
+    for rel in sorted(bsg._relationships, key=_relationship_sort_key):
         if hasattr(rel, "to_dict"):
             edges.append(rel.to_dict())
         else:
@@ -851,7 +879,6 @@ def to_dict(bsg: BSGMap, *, view: str = "storage") -> dict[str, Any]:
 
     return {
         "schema_version": BSG_SCHEMA_VERSION,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
         "root": bsg._root,
         "entities": nodes,
         "relationships": edges,

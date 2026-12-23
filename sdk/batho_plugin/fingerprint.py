@@ -53,14 +53,10 @@ def canonicalize(value: Any) -> Any:
 def data_hash(data: PluginData) -> str:
     """SHA-256 hex of the canonical serialization of a PluginData tree."""
     payload = {
-        "sets": {
-            key: sorted(canon) for key, canon in
-            ((k, canonicalize(v)) for k, v in data.sets.items())
-        },
+        "sets": {key: canonicalize(value) for key, value in data.sets.items()},
         "maps": {key: canonicalize(v) for key, v in data.maps.items()},
         "per_language": {
-            lang: data_hash(sub)
-            for lang, sub in sorted(data.per_language.items())
+            lang: data_hash(sub) for lang, sub in sorted(data.per_language.items())
         },
     }
     blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
@@ -84,23 +80,26 @@ def fingerprint_from_host(host: "PluginHost") -> str:
     Data plugins contribute their compiled-data hash; hook plugins contribute
     a hash over their stage set and dispatch priority (behavior-affecting
     configuration with no data payload). Rule plugins registered through
-    pack ``get_plugins()`` exports contribute a hash of their rule ids — the
-    rule engine's own ``rules_fingerprint_for_config`` remains the
-    authoritative rule-set fingerprint; this covers the SDK-registered
-    wrapper.
+    pack ``get_plugins()`` exports (both core and external) contribute a hash
+    of their rule ids and source-file hash — the rule engine's own
+    ``rules_fingerprint_for_config`` remains the authoritative rule-set
+    fingerprint; this covers the SDK-registered wrappers symmetrically.
     """
     entries: list[str] = []
     for reg in host.data_registrations():
         entries.append(entry(reg.plugin_id, reg.version, data_hash(reg.data)))
     for reg in host.hook_registrations():
-        stages = ",".join(s.value for s in sorted(reg.plugin.stages, key=lambda s: s.value))
+        stages = ",".join(
+            s.value for s in sorted(reg.plugin.stages, key=lambda s: s.value)
+        )
         dhash = hashlib.sha256(
             f"hooks:{stages}|prio:{reg.priority}".encode("utf-8")
         ).hexdigest()
         entries.append(entry(reg.plugin.plugin_id, reg.plugin.version, dhash))
     for reg in host.rule_registrations():
-        dhash = hashlib.sha256(
-            "\n".join(sorted(reg.rule_ids)).encode("utf-8")
-        ).hexdigest()
+        fingerprint_body = "\n".join(
+            [*sorted(reg.rule_ids), f"source:{reg.source_hash}"]
+        )
+        dhash = hashlib.sha256(fingerprint_body.encode("utf-8")).hexdigest()
         entries.append(entry(reg.plugin_id, reg.version, dhash))
     return compute_fingerprint(entries)

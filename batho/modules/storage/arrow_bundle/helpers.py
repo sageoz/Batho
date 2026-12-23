@@ -8,10 +8,10 @@ from __future__ import annotations
 
 from typing import Any
 
-
 # ---------------------------------------------------------------------------
 # Key minification / expansion (msgpack-compact keys, v4)
 # ---------------------------------------------------------------------------
+
 
 def _minify_entity(e: dict[str, Any]) -> dict[str, Any]:
     mini = {}
@@ -166,7 +166,7 @@ def _minify_graph_payload(graph_data: dict[str, Any]) -> dict[str, Any]:
     return mini
 
 
-def _expand_graph_payload(minified: dict[str, Any]) -> dict[str, Any]:
+def expand_graph_payload(minified: dict[str, Any]) -> dict[str, Any]:
     expanded = {}
     if "e" in minified:
         expanded["entities"] = [_expand_entity(e) for e in minified["e"]]
@@ -183,6 +183,7 @@ def _expand_graph_payload(minified: dict[str, Any]) -> dict[str, Any]:
 # Scratch-store helpers
 # ---------------------------------------------------------------------------
 
+
 def _extract_name_from_entity_id(entity_id: str) -> str:
     """Extract the human-readable symbol name from an opaque entity ID."""
     if "#" in entity_id:
@@ -194,13 +195,21 @@ def _extract_name_from_entity_id(entity_id: str) -> str:
     return entity_id
 
 
-_PSEUDO_TARGET_PREFIXES = (
-    "external:", "file:", "anchor:", "unresolved:", "symbol:",
-    "image:", "import:", "stylesheet:", "resource:", "variable:",
+PSEUDO_TARGET_PREFIXES: tuple[str, ...] = (
+    "external:",
+    "file:",
+    "anchor:",
+    "unresolved:",
+    "symbol:",
+    "image:",
+    "import:",
+    "stylesheet:",
+    "resource:",
+    "variable:",
 )
 
 
-def _accumulate_scratch_rows(
+def accumulate_scratch_rows(
     *,
     store: Any,
     run_internal_id: int,
@@ -243,17 +252,19 @@ def _accumulate_scratch_rows(
             unresolved_ids[eid] = ename
         ekey = entity_keys.get(eid)
         if ekey is not None:
-            entity_rows.append((
-                ekey,
-                run_internal_id,
-                ename,
-                etype,
-                e.get("fqn"),
-                file_path,
-                e.get("start_line") or e.get("line") or 1,
-                e.get("signature"),
-                bool(e.get("is_exported", False)),
-            ))
+            entity_rows.append(
+                (
+                    ekey,
+                    run_internal_id,
+                    ename,
+                    etype,
+                    e.get("fqn"),
+                    file_path,
+                    e.get("start_line") or e.get("line") or 1,
+                    e.get("signature"),
+                    bool(e.get("is_exported", False)),
+                )
+            )
 
     rel_rows: list[tuple] = []
     dangling_rows: list[tuple] = []
@@ -269,14 +280,16 @@ def _accumulate_scratch_rows(
             continue
 
         meta = _json.dumps(r.get("metadata") or {})
-        is_pseudo = any(tgt_id.startswith(p) for p in _PSEUDO_TARGET_PREFIXES)
+        is_pseudo = any(tgt_id.startswith(p) for p in PSEUDO_TARGET_PREFIXES)
 
         if is_pseudo:
             tgt_key = entity_keys.get(tgt_id)
             if tgt_key is not None:
                 rel_rows.append((src_key, tgt_key, r_type, run_internal_id, meta))
         elif tgt_id in unresolved_ids:
-            dangling_rows.append((src_key, unresolved_ids[tgt_id], r_type, run_internal_id))
+            dangling_rows.append(
+                (src_key, unresolved_ids[tgt_id], r_type, run_internal_id)
+            )
         elif tgt_id not in entity_ids_in_batch:
             target_name = _extract_name_from_entity_id(tgt_id)
             dangling_rows.append((src_key, target_name, r_type, run_internal_id))

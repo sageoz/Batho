@@ -7,5 +7,6 @@ Public API:
 """
 
 from .bundle import BathoBundle, get_bundle, resolve_bundle_dir
+from .reader import BundleReadError
 
-__all__ = ["BathoBundle", "get_bundle", "resolve_bundle_dir"]
+__all__ = ["BathoBundle", "BundleReadError", "get_bundle", "resolve_bundle_dir"]

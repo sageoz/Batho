@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<!DOCTYPE csproj [<!ENTITY xxe "boom">]>
+<Project>
+  <PropertyGroup>
+    <AssemblyName>&xxe;</AssemblyName>
+    <Version>1.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Evil.Package" Version="1.0" />
+  </ItemGroup>
+</Project>

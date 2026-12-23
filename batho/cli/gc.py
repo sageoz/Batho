@@ -20,48 +20,46 @@ def register_gc_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Garbage collection and database maintenance commands",
         description="Clean up old runs and orphaned Arrow IPC generations.",
     )
-    
+
     gc_subparsers = gc_parser.add_subparsers(dest="gc_command", required=True)
 
     # gc run
     run_parser = gc_subparsers.add_parser(
-        "run", 
-        help="Delete specific run and all artifacts"
+        "run",
+        parents=[create_base_parser(suppress_defaults=True)],
+        help="Delete specific run and all artifacts",
     )
-    run_parser.add_argument(
-        "run_uuid", 
-        type=str, 
-        help="UUID of the run to delete"
-    )
+    run_parser.add_argument("run_uuid", type=str, help="UUID of the run to delete")
 
     # gc runs
     runs_parser = gc_subparsers.add_parser(
-        "runs", 
-        help="Delete runs older than N days"
+        "runs",
+        parents=[create_base_parser(suppress_defaults=True)],
+        help="Delete runs older than N days",
     )
     runs_parser.add_argument(
-        "--older-than", 
-        type=int, 
-        required=True, 
-        help="Delete runs older than N days"
+        "--older-than", type=int, required=True, help="Delete runs older than N days"
     )
 
     # gc vacuum
     gc_subparsers.add_parser(
         "vacuum",
-        help="Sweep orphaned Arrow IPC generations"
+        parents=[create_base_parser(suppress_defaults=True)],
+        help="Sweep orphaned Arrow IPC generations",
     )
 
     # gc orphans
     gc_subparsers.add_parser(
         "orphans",
-        help="Remove stale IPC files not referenced by active generation"
+        parents=[create_base_parser(suppress_defaults=True)],
+        help="Alias for `vacuum` — remove stale IPC files not referenced by the active generation",
     )
 
     # gc status
     gc_subparsers.add_parser(
         "status",
-        help="Show storage stats (bundle size, generation, run count)"
+        parents=[create_base_parser(suppress_defaults=True)],
+        help="Show storage stats (bundle size, generation, run count)",
     )
 
     gc_parser.set_defaults(func=cmd_gc)

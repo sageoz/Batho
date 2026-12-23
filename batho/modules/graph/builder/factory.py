@@ -10,42 +10,49 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from batho.utils.logging import get_logger
+from batho.core.config.models import GraphBackendConfig
 
 if TYPE_CHECKING:
     from batho.modules.graph.builder.arrow_graph import ArrowGraph
     from batho.modules.graph.builder.codegraph import InMemoryGraph
 
-LOGGER = get_logger(__name__, component="graph_factory")
-
 # Heuristic: average entities produced per indexed file, used by the "auto"
 # backend selection to estimate entity counts from candidate file counts.
-AVG_ENTITIES_PER_FILE = 65
+AVG_ENTITIES_PER_FILE: int = 65
 
-VALID_BACKENDS = ("in-memory", "arrow")
+VALID_BACKENDS: tuple[str, ...] = ("in-memory", "arrow")
+
+_DEFAULT_BACKEND_CONFIG = GraphBackendConfig()
 
 
 def resolve_graph_backend(
     config_backend: str,
     candidate_count: int,
     estimated_entities: int,
-    auto_threshold_files: int = 500,
-    auto_threshold_entities: int = 30_000,
+    auto_threshold_files: int = _DEFAULT_BACKEND_CONFIG.auto_threshold_files,
+    auto_threshold_entities: int = _DEFAULT_BACKEND_CONFIG.auto_threshold_entities,
 ) -> str:
     """Resolve an effective backend from configuration and workload size.
 
     Explicit selections (``"in-memory"`` / ``"arrow"``) pass through. ``"auto"``
     selects ``"arrow"`` when the candidate file count *or* the estimated entity
     count meets/exceeds the configured thresholds, otherwise ``"in-memory"``.
+    Any other value fails fast with ``ValueError`` — there is no silent
+    fallthrough to auto-selection (ARCH-GRAPH-008).
     """
     if config_backend in VALID_BACKENDS:
         return config_backend
-    if (
-        candidate_count >= auto_threshold_files
-        or estimated_entities >= auto_threshold_entities
-    ):
-        return "arrow"
-    return "in-memory"
+    if config_backend == "auto":
+        if (
+            candidate_count >= auto_threshold_files
+            or estimated_entities >= auto_threshold_entities
+        ):
+            return "arrow"
+        return "in-memory"
+    raise ValueError(
+        f"Unknown graph backend: {config_backend!r}. "
+        f"Expected one of {(*VALID_BACKENDS, 'auto')}."
+    )
 
 
 def create_graph(
@@ -81,8 +88,14 @@ def create_graph(
         return ArrowGraph(
             staging_dir=staging_dir,
             flush_rows=int(cfg.get("arrow_flush_rows", defaults.arrow_flush_rows)),
-            flush_bytes_mb=float(cfg.get("arrow_flush_bytes_mb", defaults.arrow_flush_bytes_mb)),
-            recompact_delta_ratio=float(cfg.get("arrow_recompact_delta_ratio", defaults.arrow_recompact_delta_ratio)),
+            flush_bytes_mb=float(
+                cfg.get("arrow_flush_bytes_mb", defaults.arrow_flush_bytes_mb)
+            ),
+            recompact_delta_ratio=float(
+                cfg.get(
+                    "arrow_recompact_delta_ratio", defaults.arrow_recompact_delta_ratio
+                )
+            ),
         )
     raise ValueError(
         f"Unknown graph backend: {backend!r}. "

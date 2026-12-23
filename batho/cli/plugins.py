@@ -4,17 +4,19 @@ Verb group for BSG rule plugins:
   validate — strict schema check + fixture gate for plugin YAML files
   list     — show discovered builtin + custom plugin files
   apply    — re-enrich the built artifact's graph with rules (no re-extraction)
+  retire   — mark a plugin file retired (superseded by migration)
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import re
 import sys
 from pathlib import Path
 
-from batho.cli._utils import create_base_parser
+from batho.cli._utils import add_dry_run_flag, add_json_flag, create_base_parser
 from batho.utils.logging import get_logger
 
 LOGGER = get_logger("cli.plugins")
@@ -49,7 +51,7 @@ def register_plugins_parser(subparsers: argparse._SubParsersAction) -> None:
             "from the built artifact and verifies each rule hits ≥1 entity "
             "with a non-empty metadata delta. With no PATH, every "
             "*.yaml/*.yml file in the plugins dir (rules.custom_rules_dir, "
-            "default .batho/plugins) is validated; PATH may also be a "
+            "default batho-plugins) is validated; PATH may also be a "
             "single file or a directory of plugin files."
         ),
     )
@@ -60,15 +62,10 @@ def register_plugins_parser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help=(
             "Plugin YAML file or directory to validate (default: every "
-            "*.yaml/*.yml in the plugins dir, .batho/plugins)"
+            "*.yaml/*.yml in the plugins dir, batho-plugins)"
         ),
     )
-    validate.add_argument(
-        "--json",
-        action="store_true",
-        default=False,
-        help="Emit machine-readable JSON result",
-    )
+    add_json_flag(validate)
     validate.add_argument(
         "--entities-sample",
         type=int,
@@ -94,12 +91,6 @@ def register_plugins_parser(subparsers: argparse._SubParsersAction) -> None:
         parents=[create_base_parser()],
     )
 
-    plugins_sub.add_parser(
-        "doctor",
-        help="Report plugin-host status, worker preload health, and drift vs the artifact",
-        parents=[create_base_parser()],
-    )
-
     apply = plugins_sub.add_parser(
         "apply",
         help="Re-enrich the built artifact's graph with rules (no re-extraction)",
@@ -116,7 +107,7 @@ def register_plugins_parser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help=(
             "Apply only rules from this plugin file (implies --plugins-only); "
-            "omit to apply every plugin in the plugins dir (.batho/plugins)"
+            "omit to apply every plugin in the plugins dir (batho-plugins)"
         ),
     )
     apply.add_argument(
@@ -125,25 +116,42 @@ def register_plugins_parser(subparsers: argparse._SubParsersAction) -> None:
         default=False,
         help="Skip builtin plugins — apply custom rules only",
     )
-    apply.add_argument(
-        "--dry-run",
-        action="store_true",
-        default=False,
-        help="Report the delta without writing blobs",
+    add_dry_run_flag(apply, help="Report the delta without writing blobs")
+    add_json_flag(apply)
+
+    retire = plugins_sub.add_parser(
+        "retire",
+        help="Mark a plugin file retired (superseded by migration)",
+        parents=[create_base_parser()],
+        description=(
+            "Flip a plugin file's lifecycle state to `retired`. Retired "
+            "files never load, never shadow, and never validate as trial "
+            "candidates — they stay on disk as the audit trail. The "
+            "migration procedure: copy the file's LIVE rules verbatim "
+            "(same rule_ids) into a replacement file, retire this file, "
+            "THEN publish once — the single apply unloads the retired file "
+            "and re-finds the same rule_ids in the replacement: zero stamp "
+            "churn, no duplicate-id shadow window."
+        ),
     )
-    apply.add_argument(
-        "--json",
-        action="store_true",
-        default=False,
-        help="Emit machine-readable JSON result",
+    retire.add_argument(
+        "path",
+        type=Path,
+        help="Plugin YAML file to retire",
     )
+    retire.add_argument(
+        "--reason",
+        type=str,
+        default="",
+        help="Migration note recorded in state_reason (default: generic)",
+    )
+    add_json_flag(retire)
 
     parser.set_defaults(func=cmd_plugins)
 
 
 def register_doctor_parser(subparsers) -> None:
-    """Top-level ``batho doctor`` mount (spec §8.1 names it at the root).
-    ``batho plugins doctor`` remains; both run the same check."""
+    """Top-level ``batho doctor`` mount (spec §8.1 names it at the root)."""
     doctor = subparsers.add_parser(
         "doctor",
         help="Report plugin-host status, worker preload health, and drift vs the artifact",
@@ -163,8 +171,8 @@ def cmd_plugins(args: argparse.Namespace) -> int:
         return _cmd_apply(args)
     if cmd == "fingerprint":
         return _cmd_fingerprint(args)
-    if cmd == "doctor":
-        return _cmd_doctor(args)
+    if cmd == "retire":
+        return _cmd_retire(args)
     return 1
 
 
@@ -174,10 +182,9 @@ def _cmd_fingerprint(args: argparse.Namespace) -> int:
     from batho_plugin.fingerprint import fingerprint_from_host
 
     root = getattr(args, "root", None) or Path(".")
-    from batho.core.config.loader import get_config_cached, set_active_root
+    from batho.core.config.loader import get_config_for_root
 
-    set_active_root(root)
-    cfg = get_config_cached()
+    cfg = get_config_for_root(root)
     plugins_cfg = cfg.get("plugins", {}) or {}
     try:
         host = load_host(config={"plugins": plugins_cfg})
@@ -198,10 +205,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     from batho_plugin.fingerprint import fingerprint_from_host
 
     root = getattr(args, "root", None) or Path(".")
-    from batho.core.config.loader import get_config_cached, set_active_root
+    from batho.core.config.loader import get_config_for_root
 
-    set_active_root(root)
-    cfg = get_config_cached()
+    cfg = get_config_for_root(root)
     plugins_cfg = cfg.get("plugins", {}) or {}
 
     report: dict = {"root": str(Path(root).resolve())}
@@ -219,9 +225,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     report["external_enabled"] = bool(
         (plugins_cfg.get("external") or {}).get("enabled", False)
     )
-    report["fingerprint_in_cache"] = bool(
-        plugins_cfg.get("fingerprint_in_cache", True)
-    )
+    report["fingerprint_in_cache"] = bool(plugins_cfg.get("fingerprint_in_cache", True))
 
     # Drift vs the last recorded fingerprint (T23 contract): scan runs
     # newest→oldest — patch runs may lack a fingerprint; use the most recent
@@ -232,7 +236,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         from batho.modules.storage.arrow_bundle.bundle import BathoBundle
 
         db = BathoBundle(Path(root))
-        runs = db._reader.get_all_runs()
+        runs = db.list_runs()
         runs.sort(key=lambda r: str(r.get("started_at") or ""), reverse=True)
         for run in runs[:16]:
             try:
@@ -244,9 +248,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     error=str(exc),
                 )
                 continue
-            fp = (artifacts.get("telemetry_metrics") or {}).get(
-                "plugin_fingerprint"
-            )
+            fp = (artifacts.get("telemetry_metrics") or {}).get("plugin_fingerprint")
             if fp:
                 artifact_fp = fp
                 report["artifact_run"] = run.get("run_uuid")
@@ -270,51 +272,23 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def _default_plugins_dir(root: Path) -> Path:
-    """Configured plugins dir (rules.custom_rules_dir; default .batho/plugins)."""
-    from batho.core.config.loader import get_config_cached, set_active_root
-    from batho_plugin.rule_engine import _resolve_custom_rules_path
+    """Configured plugins dir (rules.custom_rules_dir)."""
+    from batho.orchestrator.plugin_service import default_plugins_dir
 
-    set_active_root(root)
-    cfg = get_config_cached()
-    dir_value = (cfg.get("rules", {}) or {}).get("custom_rules_dir")
-    if dir_value:
-        try:
-            return _resolve_custom_rules_path(str(dir_value), root)
-        except Exception as exc:
-            LOGGER.warning(
-                "invalid rules.custom_rules_dir",
-                value=str(dir_value),
-                error=str(exc),
-                fallback=str(root / ".batho" / "plugins"),
-            )
-    return root / ".batho" / "plugins"
+    return default_plugins_dir(root)
 
 
 def _plugin_files_in_dir(directory: Path) -> list[Path]:
-    return sorted(
-        p
-        for p in list(directory.glob("*.yaml")) + list(directory.glob("*.yml"))
-        if p.is_file()
-    )
+    from batho.orchestrator.plugin_service import plugin_files_in_dir
+
+    return plugin_files_in_dir(directory)
 
 
 def _validate_schema(path: Path) -> tuple[dict, bool]:
-    """Stage 1: strict schema validation for one plugin file.
+    """Stage 1: strict schema validation for one plugin file (delegates)."""
+    from batho.modules.enrich.plugin_validation import validate_plugin_schema
 
-    Returns ``(result, gate_eligible)``. Gate eligibility is lenient
-    validity, not strict validity — warnings (e.g. intra-plugin overlap
-    hints) shouldn't block fixture testing; the gate's own checks decide
-    acceptance. Re-validate non-strictly only when strict already failed.
-    """
-    from batho_plugin.rule_engine import validate_plugin_file
-
-    result = validate_plugin_file(path, strict=True)
-    lenient = (
-        result
-        if result.get("valid")
-        else validate_plugin_file(path, strict=False)
-    )
-    return result, bool(lenient.get("valid"))
+    return validate_plugin_schema(path)
 
 
 def _run_fixture_gates(
@@ -322,63 +296,19 @@ def _run_fixture_gates(
     root: Path,
     sample_size: int,
     selectivity_pct: float,
+    *,
+    write_cache: bool = False,
 ) -> None:
-    """Stage 2: run the fixture gate for each gate-eligible result.
+    """Stage 2: run the fixture gate for each gate-eligible result (delegates)."""
+    from batho.modules.enrich.plugin_validation import run_fixture_gates
 
-    The entity sample and builtin rule set are built once and shared across
-    files — loading the artifact is the expensive step. Loader failures and
-    per-file gate exceptions become gate errors instead of crashing the CLI.
-    """
-    from batho.modules.enrich import fixture_gate
-    from batho.modules.enrich.fixture_gate import (
-        load_gate_builtins,
-        load_gate_sample_graph,
+    run_fixture_gates(
+        pending,
+        root,
+        sample_size,
+        selectivity_pct,
+        write_cache=write_cache,
     )
-
-    try:
-        sample_graph, load_err = load_gate_sample_graph(root, sample_size)
-    except Exception as exc:
-        sample_graph, load_err = None, f"artifact load failed: {exc}"
-    gate_builtins = load_gate_builtins(root) if load_err is None else None
-
-    # ENR-06: compile every candidate's rules once so each file's gate also
-    # checks conflicts against sibling candidates — not just builtins/self.
-    sibling_rules: dict[Path, list] = {}
-    if len(pending) > 1 and load_err is None:
-        from batho.modules.enrich.fixture_gate import _candidate_rules_config
-        from batho_plugin.rule_engine import load_effective_rules
-
-        for path, _result in pending:
-            try:
-                cand_rules, _ = load_effective_rules(
-                    _candidate_rules_config(path), root
-                )
-                sibling_rules[path] = cand_rules
-            except Exception:
-                sibling_rules[path] = []
-
-    for path, result in pending:
-        if load_err is not None:
-            result["gate"] = {"passed": False, "errors": [load_err]}
-            continue
-        try:
-            others = [
-                r for p, rs in sibling_rules.items() if p != path for r in rs
-            ]
-            result["gate"] = fixture_gate(
-                path,
-                root,
-                sample_size=sample_size,
-                selectivity_pct=selectivity_pct,
-                sample_graph=sample_graph,
-                builtin_rules=gate_builtins,
-                extra_candidate_rules=others,
-            )
-        except Exception as exc:
-            result["gate"] = {
-                "passed": False,
-                "errors": [f"fixture gate error: {exc}"],
-            }
 
 
 def _print_validate_result(result: dict) -> None:
@@ -398,12 +328,9 @@ def _print_validate_result(result: dict) -> None:
 
 
 def _validate_result_ok(result: dict) -> bool:
-    if not result.get("valid"):
-        return False
-    gate = result.get("gate")
-    if gate is not None and not gate.get("passed"):
-        return False
-    return True
+    from batho.modules.enrich.plugin_validation import validate_result_ok
+
+    return validate_result_ok(result)
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
@@ -413,9 +340,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
 
     if raw_path is None:
         plugin_dir = _default_plugins_dir(root)
-        targets = (
-            _plugin_files_in_dir(plugin_dir) if plugin_dir.is_dir() else []
-        )
+        targets = _plugin_files_in_dir(plugin_dir) if plugin_dir.is_dir() else []
         err = (
             None
             if targets
@@ -443,21 +368,20 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     sample_size = getattr(args, "entities_sample", 2000)
     selectivity = getattr(args, "selectivity", 10.0)
 
-    # Stage 1 — strict schema validation for every file up front.
-    # (`strict=True` already promotes warnings/conflicts to errors, so there
-    # is no separate warnings-tolerant mode to gate behind a flag.)
-    results: list[dict] = []
-    pending_gate: list[tuple[Path, dict]] = []
-    for target in targets:
-        result, gate_eligible = _validate_schema(target)
-        results.append(result)
-        if gate_eligible:
-            pending_gate.append((target, result))
+    from batho.modules.enrich.plugin_validation import validate_plugin_paths
 
-    # Stage 2 — fixture gate, sharing one entity sample + builtin rule set.
-    if pending_gate:
-        _run_fixture_gates(pending_gate, root, sample_size, selectivity)
-
+    stdout_guard = (
+        contextlib.redirect_stdout(sys.stderr)
+        if getattr(args, "json", False)
+        else contextlib.nullcontext()
+    )
+    with stdout_guard:
+        results = validate_plugin_paths(
+            targets,
+            root,
+            selectivity_pct=selectivity,
+            sample_size=sample_size,
+        )
     all_ok = all(_validate_result_ok(r) for r in results)
 
     if getattr(args, "json", False):
@@ -485,7 +409,7 @@ def _print_gate(gate: dict) -> None:
         f"selectivity<{gate.get('selectivity_pct', '?')}%)"
     )
     for r in gate.get("rules", []):
-        mark = "ok" if r["verdict"] == "pass" else "FAIL"
+        mark = {"pass": "ok", "warn": "warn"}.get(r["verdict"], "FAIL")
         print(
             f"  [{mark}] {r['rule']}  hits={r['hits']} "
             f"({r['hit_pct']}%)  delta={r['delta_nonempty']}"
@@ -514,24 +438,23 @@ def _yaml_head_meta(path: Path) -> dict[str, str]:
 
 def _cmd_list(args: argparse.Namespace) -> int:
     """§8.1: show plugin class, type, stages, and version."""
-    from batho.core.config.loader import get_config_cached, set_active_root
-    from batho_plugin.rule_engine import (
-        _discover_packaged_plugins,
-        _plugin_alias,
-        _resolve_custom_rules_path,
+    from batho.core.config.loader import get_config_for_root
+    from batho.orchestrator.plugin_service import (
+        discover_packaged_plugins,
+        plugin_alias,
+        resolve_custom_rules_path,
     )
 
     root = Path(args.root).resolve()
-    set_active_root(root)
-    cfg = get_config_cached()
+    cfg = get_config_for_root(root)
     rules_cfg = cfg.get("rules", {}) or {}
     plugins_cfg = cfg.get("plugins", {}) or {}
-    external_cfg = rules_cfg.get("plugins_external") or plugins_cfg.get(
-        "external"
-    ) or {}
+    external_cfg = (
+        rules_cfg.get("plugins_external") or plugins_cfg.get("external") or {}
+    )
     auto = rules_cfg.get("auto_load_all_plugins", True)
     builtins_cfg = {
-        _plugin_alias(str(n).strip())
+        plugin_alias(str(n).strip())
         for n in (rules_cfg.get("builtin_plugins", []) or [])
         if str(n).strip()
     }
@@ -562,9 +485,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
         print(f"  [host load failed: {exc}]")
 
     print("builtin plugins:")
-    for plugin_name, path in sorted(
-        _discover_packaged_plugins(external_cfg).items()
-    ):
+    for plugin_name, path in sorted(discover_packaged_plugins(external_cfg).items()):
         loaded = auto or plugin_name in builtins_cfg
         meta = _yaml_head_meta(path)
         cls = meta.get("class", "standard")
@@ -579,16 +500,20 @@ def _cmd_list(args: argparse.Namespace) -> int:
     custom_path_value = rules_cfg.get("custom_rules_path")
     if custom_path_value:
         try:
-            custom_path = _resolve_custom_rules_path(str(custom_path_value), root)
+            custom_path = resolve_custom_rules_path(str(custom_path_value), root)
             print(f"  custom_file              {custom_path.as_posix()}")
         except Exception as exc:
-            print(f"  custom_file              {custom_path_value}  [unresolvable: {exc}]")
+            print(
+                f"  custom_file              {custom_path_value}  [unresolvable: {exc}]"
+            )
     custom_dir_value = rules_cfg.get("custom_rules_dir")
     if custom_dir_value:
         try:
-            custom_dir = _resolve_custom_rules_path(str(custom_dir_value), root)
+            custom_dir = resolve_custom_rules_path(str(custom_dir_value), root)
         except Exception as exc:
-            print(f"  custom_dir               {custom_dir_value}  [unresolvable: {exc}]")
+            print(
+                f"  custom_dir               {custom_dir_value}  [unresolvable: {exc}]"
+            )
         else:
             if custom_dir.is_dir():
                 for p in sorted(custom_dir.glob("*.yaml")) + sorted(
@@ -631,6 +556,7 @@ def _cmd_apply(args: argparse.Namespace) -> int:
                     "interception_totals": result.interception_totals,
                     "semantic_edges_added": result.semantic_edges_added,
                     "errors": result.errors,
+                    "warnings": result.warnings,
                 },
                 indent=2,
                 default=str,
@@ -653,9 +579,91 @@ def _cmd_apply(args: argparse.Namespace) -> int:
         print(f"{prefix}rule hits:         {', '.join(f'{n}={c}' for n, c in top)}")
     if result.run_uuid:
         print(f"run: {result.run_uuid}")
+    for warning in result.warnings:
+        print(f"warning: {warning}")
     if result.message:
         print(result.message)
     return 0
 
 
-__all__ = ["register_plugins_parser", "cmd_plugins"]
+def _cmd_retire(args: argparse.Namespace) -> int:
+    """Flip a plugin file's lifecycle state to ``retired``.
+
+    The migration escape hatch: a frozen file whose live rules were copied
+    verbatim (same rule_ids) into a replacement can leave the effective
+    ruleset without stripping stamps — the subtractive re-derive re-finds
+    the same rule_ids in the replacement and produces zero churn.
+    """
+    import yaml
+
+    from batho.orchestrator.plugin_service import plugin_file_state
+    from batho.orchestrator.refine_loop import set_plugin_state
+    from batho_plugin.rule_discovery import INACTIVE_PLUGIN_STATES
+
+    path = Path(args.path).expanduser()
+    if not path.is_absolute():
+        path = (Path(args.root).resolve() / path).resolve()
+    if not path.is_file():
+        print(f"error: no such file: {path}", file=sys.stderr)
+        return 1
+    if path.suffix.lower() not in (".yaml", ".yml"):
+        print(f"error: not a plugin YAML file: {path}", file=sys.stderr)
+        return 1
+
+    state = plugin_file_state(path)
+    if state == "retired":
+        print(f"already retired: {path.name} — no change")
+        return 0
+    if state in INACTIVE_PLUGIN_STATES:
+        print(
+            f"error: {path.name} is already '{state}' — retiring a "
+            "rejected file is meaningless (it never re-enters the ruleset)",
+            file=sys.stderr,
+        )
+        return 1
+
+    rule_ids: list[str] = []
+    plugin_id = ""
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if isinstance(doc, dict):
+            plugin_id = str(doc.get("plugin_id") or "")
+            rule_ids = [
+                str(r.get("rule_id"))
+                for r in (doc.get("rules") or [])
+                if isinstance(r, dict) and r.get("rule_id")
+            ]
+    except Exception as exc:
+        print(f"error: cannot parse {path}: {exc}", file=sys.stderr)
+        return 1
+
+    reason = str(args.reason or "").strip() or "superseded by migration"
+    set_plugin_state(path, "retired", reason)
+
+    if plugin_file_state(path) != "retired":
+        print(f"error: state flip did not take effect on {path}", file=sys.stderr)
+        return 1
+
+    result = {
+        "retired": path.as_posix(),
+        "plugin_id": plugin_id,
+        "rules_unloaded": len(rule_ids),
+        "rule_ids": sorted(rule_ids),
+        "reason": reason,
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(result, indent=2))
+        return 0
+
+    print(f"retired: {path.name} (plugin_id={plugin_id or '?'}, "
+          f"{len(rule_ids)} rules unloaded)")
+    print(f"reason:  {reason}")
+    print(
+        "next:    run `batho plugins apply` (or refine apply) — the "
+        "subtractive re-derive unloads the retired file's rules; rule_ids "
+        "copied verbatim into a replacement file produce zero stamp churn."
+    )
+    return 0
+
+
+__all__ = ["register_doctor_parser", "register_plugins_parser", "cmd_plugins"]

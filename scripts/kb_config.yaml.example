@@ -1,0 +1,54 @@
+# Knowledge Base Ingestion Configuration
+# Copy to scripts/kb_config.yaml and fill in your values.
+# All secrets can also be passed as environment variables (see comments).
+
+# ── Batho artifact loader ─────────────────────────────────────────────────────
+batho:
+  force_reload: false           # Overwrite existing .batho/artifact/ bundle
+
+# ── Graph Database (TerminusDB / Graph Gateway) ───────────────────────────────
+# Endpoint contract:
+#   POST /admin/database          — ensure database exists
+#   POST /{database}/nodes/batch  — {"nodes": [{id, labels, properties}]}
+#   POST /{database}/edges/batch  — {"edges": [{source_id, target_id, type, properties}]}
+graph_db:
+  enabled: true
+  endpoint: "http://localhost:6363"
+  api_key: ""                      # Or: export GRAPH_DB_API_KEY=<your_key>
+  database: "knowledge_base"
+  batch_size: 500                  # Nodes/edges per HTTP request
+  max_retries: 3
+  timeout_seconds: 30
+
+# ── Vector Database (NVIDIA NIM / Milvus / Qdrant) ───────────────────────────
+# Embedding endpoint must be OpenAI-compatible (/v1/embeddings).
+# Vector store endpoint must support:
+#   POST /collections              — create collection
+#   POST /collections/{name}/upsert — {"data": [{id, vector, metadata}]}
+vector_db:
+  enabled: true
+  endpoint: "http://localhost:8080"
+  api_key: ""                              # Or: export VECTOR_DB_API_KEY=<your_key>
+  collection: "code_entities"
+  embedding_endpoint: "http://localhost:8001/v1/embeddings"
+  embedding_model: "nvidia/nv-embedqa-e5-v5"
+  embedding_dim: 1024
+  batch_size: 100                          # Entities per embedding call
+  max_retries: 3
+  timeout_seconds: 60
+
+# ── Object Store (MinIO / AWS S3) ─────────────────────────────────────────────
+object_store:
+  enabled: true
+  endpoint: "http://localhost:9000"
+  access_key: ""                    # Or: export MINIO_ACCESS_KEY=<your_key>
+  secret_key: ""                    # Or: export MINIO_SECRET_KEY=<your_key>
+  bucket: "batho-artifacts"
+  prefix: "repos/"                  # Key prefix: repos/{repo_label}/{run_uuid}/
+  secure: false                     # Set true for HTTPS endpoints
+
+# ── Ingest options ────────────────────────────────────────────────────────────
+ingest:
+  dry_run: false
+  include_storage_view: false   # true = include raw_content in graph nodes (large)
+  repo_label: ""                # Override repo label (default: repo_root dirname)

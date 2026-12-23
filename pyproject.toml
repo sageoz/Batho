@@ -9,7 +9,7 @@ members = ["sdk"]
 
 [project]
 name = "batho"
-version = "2.0.0"
+version = "2.1.0"
 description = "Enterprise-grade multi-language source code indexer and semantic code intelligence engine powered by tree-sitter AST parsing, BSG compression, and relational code graph snapshots."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -82,6 +82,14 @@ test = [
     "pytest-timeout==2.4.0",
     "httpx==0.28.1",
 ]
+# Level-1 v2: `community` extra — seeded Leiden clustering via
+# graspologic-native (MIT, GraphRAG's exact Rust Leiden). Without it the
+# engine degrades to the zero-dependency Louvain path (networkx core,
+# BSD) with a warning event. numpy is already a core dependency.
+community = [
+    "graspologic-native==1.3.1",
+    "scipy==1.18.1",
+]
 
 [project.scripts]
 batho = "batho_cli:main"
@@ -94,10 +102,9 @@ packages = ["batho", "sdk/batho_plugin"]
 
 [tool.hatch.build.targets.sdist]
 exclude = [
-    "tests/",
+    "test-and-benchmark-suite/",
     "docs-site/",
     "docs/",
-    "benchmarks/",
     "cicd/",
     "assets/",
     ".github/",
@@ -111,7 +118,12 @@ exclude = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = [
+    "test-and-benchmark-suite/tests",
+    "test-and-benchmark-suite/benchmarks/tests",
+]
+pythonpath = ["test-and-benchmark-suite"]
+asyncio_default_fixture_loop_scope = "function"
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
@@ -119,17 +131,28 @@ addopts = "-v --tb=short"
 markers = [
     "unit: Unit tests (fast, isolated)",
     "integration: Integration tests (may use disk/subprocess)",
+    "benchmark: Benchmark contract tests (fast fidelity checks for benchmarks/)",
     "slow: Slow tests (large repos, performance benchmarks)",
+    "architecture: Architecture invariant tests",
+    "determinism: Byte-identical determinism tests",
+    "golden: Golden-output tests",
+    "contract: Contract tests",
+    "security: Security tests",
+    "schema: Schema tests",
+    "e2e: End-to-end tests",
+    "quarantine(reason, expires): Quarantined flaky tests (excluded from default CI)",
+    "finding(id): Regression test for an architecture finding id",
 ]
 
 [tool.coverage.run]
 source = ["batho", "batho_cli"]
 omit = [
-    "tests/*",
+    "test-and-benchmark-suite/tests/*",
+    "test-and-benchmark-suite/benchmarks/tests/*",
     ".venv/*",
     "adaptors/*",
     "batho/adaptors/*",
-    "tests/bridge/*"
+    "test-and-benchmark-suite/tests/bridge/*"
 ]
 
 [tool.coverage.report]
@@ -148,3 +171,15 @@ dev = [
     "vulture==2.16",
     "pre-commit==4.6.0",
 ]
+
+[tool.black]
+line-length = 88
+target-version = ["py312"]
+extend-exclude = "test-and-benchmark-suite/tools/suite/legacy"
+
+[tool.isort]
+profile = "black"
+skip_glob = ["test-and-benchmark-suite/tools/suite/legacy/*"]
+
+[tool.vulture]
+exclude = ["*test-and-benchmark-suite/tools/suite/legacy/*", "*test-and-benchmark-suite/tools/suite/contracts.py"]

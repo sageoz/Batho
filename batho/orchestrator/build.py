@@ -7,91 +7,45 @@ exits early directing the user to `batho patch`.
 
 from __future__ import annotations
 
-import gc
-import json
 import time
-import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
+
 from batho.core.config import get_config_cached, set_active_root
 from batho.core.schemas import EntityType
-from batho.utils.hash import _is_binary, compute_file_hash
+from batho.orchestrator.lifecycle import (
+    apply_bsg_runtime_overrides,
+    cleanup_run_resources,
+    create_run_handle,
+    emit_workspace_manifests,
+    estimate_batch_size_bytes,
+    finalize_run_enrich,
+    flush_batch_with_rss_guard,
+    generate_run_id,
+    log_dependency_gate_and_skips,
+    log_effective_community_detection_config,
+    log_effective_memory_config,
+    mark_run_failed,
+    merge_completion_hits,
+    open_repo_lock,
+    project_agent_entities,
+    project_storage_delta_entities,
+    refresh_communities,
+    resolve_ast_cache_dir,
+)
+from batho.orchestrator.shared import (
+    apply_no_plugins_env,
+    clear_communities_ipc,
+    compute_run_metrics,
+    decode_precompiled_batch,
+)
+from batho.utils.hash import compute_file_hash, is_binary
 from batho.utils.logging import get_logger
-from batho.utils.memory_monitor import get_rss_mb, should_flush_for_memory
-from batho.modules.graph.incremental import get_head_commit, get_current_branch, is_git_repo
 
 LOGGER = get_logger(__name__, component="orchestrator.build")
-
-
-def _decode_precompiled_batch(batch: list[dict]) -> list[dict]:
-    """Decode msgpack+zstd blobs into agent/storage/rels dicts for BathoBundleWriter."""
-    import msgpack
-    import zstandard as zstd
-    from batho.modules.storage.arrow_bundle.helpers import _expand_graph_payload
-
-    dctx = zstd.ZstdDecompressor()
-    result = []
-    for b in batch:
-        try:
-            agent_view = _expand_graph_payload(msgpack.unpackb(dctx.decompress(b["agent_blob"])))
-        except Exception as exc:
-            LOGGER.error("decode_precompiled_agent_blob_failed", file_path=b["file_path"], error=str(exc))
-            raise
-        try:
-            storage_view = _expand_graph_payload(msgpack.unpackb(dctx.decompress(b["storage_blob"])))
-            for ent in storage_view.get("entities", []):
-                ent.setdefault("leading_whitespace", "")
-                ent.setdefault("trailing_whitespace", "")
-        except Exception as exc:
-            LOGGER.error("decode_precompiled_storage_blob_failed", file_path=b["file_path"], error=str(exc))
-            raise
-        try:
-            rels_raw = msgpack.unpackb(dctx.decompress(b["rels_blob"]))
-            rels = rels_raw if isinstance(rels_raw, list) else []
-        except Exception as exc:
-            LOGGER.error("decode_precompiled_rels_blob_failed", file_path=b["file_path"], error=str(exc))
-            raise
-        result.append({
-            "file_path": b["file_path"],
-            "content_hash": b["content_hash"],
-            "agent_view_data": agent_view,
-            "storage_delta_data": storage_view,
-            "relationships_data": rels,
-        })
-    return result
-
-
-def _plugin_report_payload(plugin_host: Any, telemetry: dict) -> dict:
-    """Assemble the §6.5 report payload: registered packs + hook telemetry.
-
-    Used by build and patch report writers — additive markdown sections,
-    never persisted as a schema.
-    """
-    packs: list[dict[str, str]] = []
-    for reg in plugin_host.data_registrations():
-        packs.append(
-            {"id": reg.plugin_id, "class": reg.plugin_class, "version": reg.version}
-        )
-    for reg in plugin_host.hook_registrations():
-        packs.append(
-            {
-                "id": reg.plugin.plugin_id,
-                "class": reg.plugin_class,
-                "version": reg.plugin.version,
-            }
-        )
-    for reg in plugin_host.rule_registrations():
-        packs.append(
-            {"id": reg.plugin_id, "class": reg.plugin_class, "version": reg.version}
-        )
-    return {
-        "fingerprint": telemetry.get("plugin_fingerprint"),
-        "packs": packs,
-        "hook_telemetry": telemetry.get("hook_telemetry"),
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -109,7 +63,9 @@ class BuildOptions:
     max_workers: int | None = None
     max_file_size_kb: int | None = None
     graph_backend: str | None = None  # "auto" | "in-memory" | "arrow"; None = config
-    no_progress: bool | None = None  # None = resolve from env/config; True/False = explicit
+    no_progress: bool | None = (
+        None  # None = resolve from env/config; True/False = explicit
+    )
     no_plugins: bool = False  # T22: run with compiled-in fallbacks + loud warning
 
 
@@ -133,42 +89,44 @@ class BuildResult:
 # ---------------------------------------------------------------------------
 
 
-def _generate_run_id() -> str:
-    """Generate a unique run ID (timestamp + short uuid)."""
-    ts = int(time.time())
-    short = uuid.uuid4().hex[:8]
-    return f"build_{ts}_{short}"
+def _run_rule_completion_pass(
+    graph: Any,
+    cfg: dict[str, Any],
+    root: Path,
+    stub_meta_channel: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Compatibility wrapper over
+    ``batho.modules.graph.rule_completion.run_rule_completion_pass`` — loads
+    effective rules from ``cfg`` then delegates. Production builds no longer
+    call this: the pass runs inside ``build_graph`` pre-compact (post-compact
+    Arrow is read-only; post-hoc evaluation raised on every write-back and
+    per-file isolation swallowed it — hits counted, stamps lost). Retained
+    for tests and direct embedders working with mutable graphs.
+    """
+    empty = {"evaluated": 0, "hits": {}, "plugins": {}}
+    try:
+        rules_cfg = cfg.get("rules", {})
+        if hasattr(rules_cfg, "model_dump"):
+            rules_cfg = rules_cfg.model_dump()
+        if not rules_cfg.get("enabled", False):
+            return empty
+        from batho_plugin.rule_engine import (
+            effective_rules_config,
+            load_effective_rules,
+        )
+
+        from batho.modules.graph.rule_completion import run_rule_completion_pass
+
+        all_rules, _stats = load_effective_rules(effective_rules_config(cfg), root)
+        return run_rule_completion_pass(graph, all_rules, root, stub_meta_channel)
+    except Exception as exc:
+        LOGGER.warning("rule_completion_pass_skipped", error=str(exc))
+        return empty
 
 
 # ---------------------------------------------------------------------------
 # Main orchestrator
 # ---------------------------------------------------------------------------
-
-
-def _estimate_batch_size_bytes(batch_item: dict) -> int:
-    """Estimate the size of a batch item in bytes for persistence."""
-    if batch_item.get("_use_precompiled"):
-        return (
-            len(batch_item.get("agent_blob", b""))
-            + len(batch_item.get("storage_blob", b""))
-            + len(batch_item.get("rels_blob", b""))
-        )
-    else:
-        try:
-            import orjson
-            dumps = orjson.dumps
-        except ImportError:
-            import json
-            dumps = lambda x: json.dumps(x).encode("utf-8")
-        
-        size = 0
-        if "agent_view_data" in batch_item:
-            size += len(dumps(batch_item["agent_view_data"]))
-        if "storage_delta_data" in batch_item:
-            size += len(dumps(batch_item["storage_delta_data"]))
-        if "relationships_data" in batch_item:
-            size += len(dumps(batch_item["relationships_data"]))
-        return size
 
 
 def run_build(options: BuildOptions) -> BuildResult:
@@ -177,7 +135,9 @@ def run_build(options: BuildOptions) -> BuildResult:
     If the database already exists and force_full is False, returns early
     with success=True and a warning indicating patch should be used.
     """
-    from batho.modules.storage.arrow_bundle import resolve_bundle_dir, BathoBundle
+    apply_no_plugins_env(options.no_plugins)
+    from batho.modules.storage.arrow_bundle import BathoBundle, resolve_bundle_dir
+
     t0 = time.monotonic()
     root = options.root.resolve()
 
@@ -191,10 +151,8 @@ def run_build(options: BuildOptions) -> BuildResult:
             success=False,
             warnings=[f"Repository root is not a directory: {root}"],
         )
-    from batho.utils.file_io import InterProcessLock
     batho_dir = root / ".batho"
-    batho_dir.mkdir(parents=True, exist_ok=True)
-    lock = InterProcessLock(batho_dir / "batho.lock")
+    lock = open_repo_lock(root)
 
     db = None
     store = None
@@ -224,6 +182,7 @@ def run_build(options: BuildOptions) -> BuildResult:
 
                 if options.force_full and bundle_dir.exists():
                     import shutil as _shutil
+
                     LOGGER.info("build_force_full_clearing", path=str(bundle_dir))
                     _shutil.rmtree(bundle_dir, ignore_errors=True)
                     bundle_dir.mkdir(parents=True, exist_ok=True)
@@ -234,7 +193,6 @@ def run_build(options: BuildOptions) -> BuildResult:
                 bsg_cfg = cfg.get("bsg", {})
                 memory_cfg = cfg.get("memory", {})
                 community_cfg = cfg.get("community_detection", {})
-                rss_flush_threshold_mb = float(memory_cfg.get("rss_flush_threshold_mb", 1000.0))
 
                 # --- Plugin host (T22, PLUGIN_ARCHITECTURE_SPEC §4.4) ---
                 # Initialized once per build; injected into workers via the
@@ -269,13 +227,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                         "plugin-derived metadata will be absent",
                     )
 
-                LOGGER.info(
-                    "effective_memory_config",
-                    warning_threshold_mb=memory_cfg.get("warning_threshold_mb", 800.0),
-                    critical_threshold_mb=memory_cfg.get("critical_threshold_mb", 1500.0),
-                    rss_flush_threshold_mb=rss_flush_threshold_mb,
-                    max_per_worker_mb=memory_cfg.get("max_per_worker_mb", 150.0),
-                )
+                rss_flush_threshold_mb = log_effective_memory_config(memory_cfg)
 
                 from batho.utils.progress import ProgressEngine, ProgressGate
 
@@ -286,14 +238,11 @@ def run_build(options: BuildOptions) -> BuildResult:
                     ),
                     config=cfg.get("progress"),
                 )
-                LOGGER.info(
-                    "effective_community_detection_config",
-                    enabled=community_cfg.get("enabled", True),
-                    skip_threshold=community_cfg.get("skip_threshold", 200_000),
-                    sample_threshold=community_cfg.get("sample_threshold", 100_000),
-                )
+                log_effective_community_detection_config(community_cfg)
 
-                max_file_size_kb = options.max_file_size_kb or indexer_cfg.get("max_file_size_kb", 500)
+                max_file_size_kb = options.max_file_size_kb or indexer_cfg.get(
+                    "max_file_size_kb", 500
+                )
 
                 # Inherit bidirectional settings directly from config without hardcoding
                 bsg_cfg = dict(bsg_cfg)
@@ -302,50 +251,31 @@ def run_build(options: BuildOptions) -> BuildResult:
                 bidi_cfg["include_gaps"] = include_gaps_flag
                 bsg_cfg["bidirectional"] = bidi_cfg
 
-                cache_cfg = dict(bsg_cfg.get("cache", {}))
-                cache_cfg["enabled"] = True
-                cache_cfg["path"] = str(bundle_dir)
-                bsg_cfg["cache"] = cache_cfg
-
-                if options.max_workers:
-                    parallel_cfg = dict(bsg_cfg.get("parallel", {}))
-                    parallel_cfg["max_workers"] = options.max_workers
-                    bsg_cfg["parallel"] = parallel_cfg
+                bsg_cfg = apply_bsg_runtime_overrides(
+                    bsg_cfg, bundle_dir, max_workers=options.max_workers
+                )
 
                 # --- Extraction AST cache configuration ---
-                extraction_cfg = cfg.get("extraction", {})
-                if isinstance(extraction_cfg, BaseModel):
-                    extraction_cfg = extraction_cfg.model_dump()
-                extraction_cache_cfg = extraction_cfg.get("cache", {})
-                ast_cache_dir = None
-                if extraction_cache_cfg.get("enabled", True):
-                    cache_dir = cfg.get("paths", {}).get("cache_dir")
-                    if cache_dir:
-                        ast_cache_dir = str(Path(cache_dir))
-                    else:
-                        ast_cache_dir = str(root / ".batho" / "cache")
+                ast_cache_dir = resolve_ast_cache_dir(cfg, root)
 
                 # --- Initialize Arrow Bundle ---
                 db = BathoBundle(root)
-                run_uuid = _generate_run_id()
-                git_commit: str | None = None
-                git_branch: str | None = None
-                if is_git_repo(root):
-                    git_commit = get_head_commit(root)
-                    git_branch = get_current_branch(root)
-                run_internal_id = db.create_run(
-                    run_uuid,
-                    root_path=str(root),
-                    git_commit=git_commit,
-                    git_branch=git_branch,
-                )
+                run_uuid = generate_run_id("build")
+                run_handle = create_run_handle(db, run_uuid, root)
+                git_commit = run_handle.git_commit
+                git_branch = run_handle.git_branch
+                run_internal_id = run_handle.internal_id
                 run_id = run_uuid
                 LOGGER.info("build_started", root=str(root), run_id=run_id)
                 from batho.modules.graph.builder.codegraph import CodeGraphIndexer
                 from batho.modules.storage.arrow_store import BsgScratchStore
 
                 batho_dir = root / ".batho"
-                store = BsgScratchStore(run_uuid=run_uuid, batho_dir=batho_dir, run_internal_id=run_internal_id)
+                store = BsgScratchStore(
+                    run_uuid=run_uuid,
+                    batho_dir=batho_dir,
+                    run_internal_id=run_internal_id,
+                )
 
                 t_batch_prep_ms = 0.0
                 t_batch_write_ms = 0.0
@@ -357,8 +287,10 @@ def run_build(options: BuildOptions) -> BuildResult:
                     if not precompiled_write_batch:
                         return
                     t_write_0 = time.monotonic()
-                    arrow_batch = _decode_precompiled_batch(precompiled_write_batch)
-                    db.insert_file_artifacts_batch(run_internal_id, arrow_batch, store=store)
+                    arrow_batch = decode_precompiled_batch(precompiled_write_batch)
+                    db.insert_file_artifacts_batch(
+                        run_internal_id, arrow_batch, store=store
+                    )
                     t_batch_write_ms += (time.monotonic() - t_write_0) * 1000
                     precompiled_write_batch.clear()
                     precompiled_current_batch_bytes = 0
@@ -368,7 +300,12 @@ def run_build(options: BuildOptions) -> BuildResult:
                     if not batch:
                         return
                     t_write_0 = time.monotonic()
-                    db.insert_file_artifacts_batch(run_internal_id, batch, store=store, entity_ids_global=all_entity_ids)
+                    db.insert_file_artifacts_batch(
+                        run_internal_id,
+                        batch,
+                        store=store,
+                        entity_ids_global=all_entity_ids,
+                    )
                     t_batch_write_ms += (time.monotonic() - t_write_0) * 1000
                     batch.clear()
 
@@ -407,39 +344,11 @@ def run_build(options: BuildOptions) -> BuildResult:
                         no_ecosystem=dep_stats.deps_no_ecosystem,
                         duration_ms=round(dep_duration_ms, 2),
                     )
-                    if dep_stats.deps_gate_dropped:
-                        LOGGER.info(
-                            "dependency_gate_drops",
-                            dropped=dep_stats.deps_gate_dropped,
-                            hint="declared deps not in the popular DB were not attempted; set dependency.introspection.full_scan: true to attempt all declared deps",
-                        )
-                    if dep_stats.deps_skipped_no_env or dep_stats.deps_no_symbols:
-                        LOGGER.info(
-                            "dependency_introspection_skips",
-                            hint="create the missing environment (e.g. python -m venv .venv, npm install) and re-run to introspect these deps",
-                            skipped_no_env=dep_stats.deps_skipped_no_env,
-                            no_symbols=dep_stats.deps_no_symbols,
-                        )
+                    log_dependency_gate_and_skips(dep_stats)
                     ph_deps.close()
 
                     # --- Persist workspace manifest data (T8) ---
-                    try:
-                        from batho.modules.dependency import build_workspace_manifest_rows
-                        from batho.modules.storage.arrow_bundle.schemas import WORKSPACE_MANIFESTS_SCHEMA
-                        from batho.modules.storage.arrow_bundle.writer import write_simple_ipc
-                        # Reuse the specs DependencyIndexer just parsed
-                        # instead of re-walking/re-parsing every manifest.
-                        ws_rows = build_workspace_manifest_rows(
-                            root, deps=dep_indexer.manifest_deps
-                        )
-                        if ws_rows:
-                            ws_tmp = bundle_dir / "workspace_manifests.tmp.ipc"
-                            write_simple_ipc(ws_rows, WORKSPACE_MANIFESTS_SCHEMA, ws_tmp)
-                            ws_final = bundle_dir / "workspace_manifests.ipc"
-                            ws_tmp.replace(ws_final)
-                            db.register_simple_file("workspace_manifests", ws_final.name)
-                    except Exception as exc:
-                        LOGGER.warning("workspace_manifests_emit_failed", error=str(exc))
+                    emit_workspace_manifests(db, root, run_uuid, dep_indexer)
 
                 def write_precompiled_callback(file_rel: str, blob_data: dict) -> None:
                     nonlocal precompiled_write_batch, precompiled_current_batch_bytes
@@ -456,40 +365,22 @@ def run_build(options: BuildOptions) -> BuildResult:
                     }
                     precompiled_write_batch.append(item)
                     precompiled_current_batch_bytes += (
-                        len(item["agent_blob"]) + len(item["storage_blob"]) + len(item["rels_blob"])
+                        len(item["agent_blob"])
+                        + len(item["storage_blob"])
+                        + len(item["rels_blob"])
                     )
                     t_batch_prep_ms += (time.monotonic() - t_prep_0) * 1000
 
-                    batch_size = cfg.get("persistence", {}).get("batch_size", 500)
-                    batch_bytes_threshold = cfg.get("persistence", {}).get("batch_bytes_threshold", 15_728_640)
-                    should_rss_flush = should_flush_for_memory(rss_flush_threshold_mb)
-                    if (
-                        len(precompiled_write_batch) >= batch_size
-                        or precompiled_current_batch_bytes >= batch_bytes_threshold
-                        or should_rss_flush
-                    ):
-                        if should_rss_flush:
-                            rss_before = get_rss_mb()
-                        _flush_precompiled_batch()
-                        if should_rss_flush:
-                            gc.collect()
-                            rss_after = get_rss_mb()
-                            recovered = round(rss_before - rss_after, 1)
-                            if recovered < 0:
-                                LOGGER.warning(
-                                    "rss_flush_released_memory",
-                                    rss_before_mb=round(rss_before, 1),
-                                    rss_after_mb=round(rss_after, 1),
-                                    recovered_mb=recovered,
-                                    warning="gc.collect increased RSS; memory pressure may persist",
-                                )
-                            elif recovered > 0:
-                                LOGGER.info(
-                                    "rss_flush_released_memory",
-                                    rss_before_mb=round(rss_before, 1),
-                                    rss_after_mb=round(rss_after, 1),
-                                    recovered_mb=recovered,
-                                )
+                    flush_batch_with_rss_guard(
+                        _flush_precompiled_batch,
+                        count=len(precompiled_write_batch),
+                        current_bytes=precompiled_current_batch_bytes,
+                        batch_size=cfg.get("persistence", {}).get("batch_size", 500),
+                        bytes_threshold=cfg.get("persistence", {}).get(
+                            "batch_bytes_threshold", 15_728_640
+                        ),
+                        rss_flush_threshold_mb=rss_flush_threshold_mb,
+                    )
 
                 with CodeGraphIndexer(
                     cache_path=str(root), root=str(root), ast_cache_dir=ast_cache_dir
@@ -514,9 +405,18 @@ def run_build(options: BuildOptions) -> BuildResult:
                     rel_count = len(graph.relationships)
                     ph_extract.close()
 
-                    if indexer.build_stats["files_parsed"] + indexer.build_stats["files_cached"] == 0:
+                    if (
+                        indexer.build_stats["files_parsed"]
+                        + indexer.build_stats["files_cached"]
+                        == 0
+                    ):
                         LOGGER.warning("build_no_entities", root=str(root))
-                        db.fail_run(run_uuid, error_message="No indexable files found")
+                        mark_run_failed(
+                            db,
+                            run_uuid,
+                            "No indexable files found",
+                            event="build_fail_run_error",
+                        )
                         return BuildResult(
                             success=False,
                             run_id=run_id,
@@ -535,56 +435,36 @@ def run_build(options: BuildOptions) -> BuildResult:
 
                     # --- Community Detection ---
                     community_cfg = cfg.get("community_detection", {})
+                    communities_stale = False
                     if community_cfg.get("enabled", True):
-                        ph_graph = progress_engine.open_phase("graph", unit="communities")
-                        try:
-                            from batho.modules.graph.community import detect_communities, communities_to_rows
-                            from batho.modules.storage.arrow_bundle.schemas import COMMUNITIES_SCHEMA
-                            from batho.modules.storage.arrow_bundle.writer import write_simple_ipc
-                            t_comm_0 = time.monotonic()
-                            communities = detect_communities(graph, community_cfg)
-                            comm_rows = communities_to_rows(communities)
-
-                            # Fresh rows carry empty llm_* columns — carry
-                            # forward prior labels whose card input is
-                            # unchanged (keyed on card_input_hash) so a rebuild
-                            # can't erase paid labels or the incremental gate.
-                            final_comm_path = bundle_dir / "communities.ipc"
-                            try:
-                                from batho.modules.graph.community_labels import carry_forward_labels
-                                from batho.modules.storage.arrow_bundle.writer import read_ipc_table
-                                _prev_rows = (
-                                    read_ipc_table(final_comm_path).to_pylist()
-                                    if final_comm_path.exists() else []
-                                )
-                                _max_card = int(
-                                    (community_cfg.get("llm") or {}).get("max_card_tokens", 200)
-                                )
-                                _carried = carry_forward_labels(
-                                    comm_rows, _prev_rows, graph, _max_card
-                                )
-                                if _carried:
-                                    LOGGER.info("community_labels_carried", carried=_carried)
-                            except Exception as exc:
-                                LOGGER.warning("community_labels_carry_failed", error=str(exc))
-
-                            comm_path = bundle_dir / "communities.tmp.ipc"
-                            write_simple_ipc(comm_rows, COMMUNITIES_SCHEMA, comm_path)
-                            comm_path.replace(final_comm_path)
-                            db.register_simple_file("communities", final_comm_path.name)
-                            comm_duration_ms = (time.monotonic() - t_comm_0) * 1000
+                        ph_graph = progress_engine.open_phase(
+                            "graph", unit="communities"
+                        )
+                        outcome = refresh_communities(
+                            db,
+                            graph,
+                            bundle_dir,
+                            community_cfg,
+                            run_uuid=run_uuid,
+                            failed_event="community_detection_failed",
+                            stale_reason="community_detection_failed",
+                        )
+                        if outcome.applied:
                             LOGGER.info(
                                 "community_detection_complete",
-                                communities=len(communities),
-                                duration_ms=round(comm_duration_ms, 2),
+                                communities=outcome.communities,
+                                duration_ms=round(outcome.duration_ms, 2),
                             )
-                        except Exception as exc:
-                            LOGGER.warning("community_detection_failed", error=str(exc))
+                        communities_stale = outcome.stale
                         ph_graph.close()
+                    else:
+                        # Detection disabled: clear rows from an earlier
+                        # detection-enabled run so downstream observes the
+                        # true zero-community state.
+                        clear_communities_ipc(bundle_dir, db, run_uuid)
 
                     # Bidirectional rules pass removed to avoid main-thread loading latency
                     bidi_stats = None
-
 
                     # --- Load opaque snapshots for files the extractor engine could not parse ---
                     from batho.core.schemas import FileSnapshot
@@ -592,13 +472,9 @@ def run_build(options: BuildOptions) -> BuildResult:
                     opaque_snapshots: list[FileSnapshot] = []
                     try:
                         for _abs_path, rel in indexer.get_unindexed_files():
-                            # Safe access to file snapshots using the public method or fallback
-                            if hasattr(indexer, "get_file_snapshot"):
-                                snap = indexer.get_file_snapshot(_abs_path) or indexer.get_file_snapshot(rel)
-                            elif hasattr(indexer, "_cache") and indexer._cache is not None:
-                                snap = indexer._cache.get_file_snapshot(_abs_path) or indexer._cache.get_file_snapshot(rel)
-                            else:
-                                snap = None
+                            snap = indexer.get_file_snapshot(
+                                _abs_path
+                            ) or indexer.get_file_snapshot(rel)
                             if snap is not None:
                                 opaque_snapshots.append(snap)
                     except Exception as exc:
@@ -608,8 +484,10 @@ def run_build(options: BuildOptions) -> BuildResult:
                     from batho.modules.compression.bsg_map import BSGMap
 
                     ph_bsg = progress_engine.open_phase("bsg", unit="files")
-                    bsg_map = BSGMap.build(graph, str(root), opaque_snapshots=opaque_snapshots)
-                    bsg_file_count = len(bsg_map._by_file)
+                    bsg_map = BSGMap.build(
+                        graph, str(root), opaque_snapshots=opaque_snapshots
+                    )
+                    bsg_file_count = len(bsg_map.by_file)
                     LOGGER.info("build_bsg_complete", files=bsg_file_count)
                     ph_bsg.close()
 
@@ -619,32 +497,63 @@ def run_build(options: BuildOptions) -> BuildResult:
                     # Flush any remaining precompiled files from the callback buffer
                     if precompiled_write_batch:
                         t_write_0 = time.monotonic()
-                        legacy_precompiled = _decode_precompiled_batch(precompiled_write_batch)
-                        db.insert_file_artifacts_batch(run_internal_id, legacy_precompiled, store=store, entity_ids_global=all_entity_ids)
+                        legacy_precompiled = decode_precompiled_batch(
+                            precompiled_write_batch
+                        )
+                        db.insert_file_artifacts_batch(
+                            run_internal_id,
+                            legacy_precompiled,
+                            store=store,
+                            entity_ids_global=all_entity_ids,
+                        )
                         t_batch_write_ms += (time.monotonic() - t_write_0) * 1000
                         precompiled_write_batch.clear()
                         precompiled_current_batch_bytes = 0
 
                     # Check if indexer has precompiled content hashes (from optimized worker)
-                    precompiled_hashes_abs = getattr(indexer, "_precompiled_hashes", {})
+                    precompiled_hashes_abs = (
+                        indexer.get_precompiled_hashes() if indexer is not None else {}
+                    )
                     precompiled_blobs = {}
                     root_str = str(root)
 
-                    for abs_path, content_hash in precompiled_hashes_abs.items():
-                        rel = abs_path[len(root_str)+1:] if abs_path.startswith(root_str) else abs_path
+                    for abs_path, content_hash in sorted(
+                        precompiled_hashes_abs.items()
+                    ):
+                        rel = (
+                            abs_path[len(root_str) + 1 :]
+                            if abs_path.startswith(root_str)
+                            else abs_path
+                        )
                         precompiled_blobs[rel] = content_hash
 
                     # Identify all indexed and graph files
                     indexed_rels = []
-                    if indexer is not None and getattr(indexer, "_indexed_files", None) is not None:
-                        for file_path in indexer._indexed_files:
-                            rel = file_path[len(root_str)+1:] if file_path.startswith(root_str) else file_path
+                    if indexer is not None:
+                        for file_path in indexer.get_indexed_files():
+                            rel = (
+                                file_path[len(root_str) + 1 :]
+                                if file_path.startswith(root_str)
+                                else file_path
+                            )
                             indexed_rels.append(rel)
+                    indexed_rels.sort()
 
-                    all_file_paths = set(bsg_map._by_file.keys()) | set(indexed_rels) | set(precompiled_blobs.keys())
+                    all_file_paths = (
+                        set(bsg_map.by_file.keys())
+                        | set(indexed_rels)
+                        | set(precompiled_blobs.keys())
+                    )
                     legacy_files = all_file_paths - set(precompiled_blobs.keys())
                     # store_files: all files that need Arrow scratch accumulation (includes precompiled)
                     store_files = all_file_paths
+
+                    # Post-extraction rule completion pass runs inside
+                    # build_graph pre-compact (post-compact Arrow is read-only
+                    # — evaluating here raised on every write-back and the
+                    # per-file isolation swallowed it: hits counted, stamps
+                    # silently lost). Stats read from the indexer at the
+                    # telemetry merge below.
 
                     # Append synthesized module entities (minted during
                     # _register_module_entities, post-extraction) to their
@@ -653,35 +562,66 @@ def run_build(options: BuildOptions) -> BuildResult:
                     # append is required. legacy_files are excluded: they get
                     # synthesized entities via entities_by_file below.
                     synth_items = []
-                    for _ent in graph.entities.values():
-                        if not (getattr(_ent, "metadata", None) or {}).get("synthesized"):
+                    for _ent in sorted(graph.entities.values(), key=lambda e: e.id):
+                        if not (getattr(_ent, "metadata", None) or {}).get(
+                            "synthesized"
+                        ):
                             continue
                         _fp = _ent.file
-                        _rel = _fp[len(root_str) + 1:] if _fp.startswith(root_str) else _fp
+                        _rel = (
+                            _fp[len(root_str) + 1 :]
+                            if _fp.startswith(root_str)
+                            else _fp
+                        )
                         if _rel in legacy_files:
                             continue
-                        synth_items.append({
-                            "file_path": _rel,
-                            "content_hash": "",
-                            "agent_view_data": {"entities": [{
-                                "id": _ent.id,
-                                "name": _ent.name,
-                                "type": _ent.type.name,
-                                "start_line": _ent.start_line,
-                                "end_line": _ent.end_line,
-                                "fqn": _ent.fqn,
-                                "signature": _ent.signature,
-                                "is_exported": False,
-                            }]},
-                            "storage_delta_data": {"entities": []},
-                            "relationships_data": [],
-                        })
+                        _synth_file_hash = precompiled_blobs.get(_rel, "")
+                        if not _synth_file_hash:
+                            _synth_full = root / _rel
+                            if _synth_full.is_file():
+                                _synth_file_hash = compute_file_hash(_synth_full) or ""
+                        synth_items.append(
+                            {
+                                "file_path": _rel,
+                                "content_hash": _synth_file_hash,
+                                "agent_view_data": {
+                                    "entities": [
+                                        {
+                                            "id": _ent.id,
+                                            "name": _ent.name,
+                                            "type": _ent.type.name,
+                                            "start_line": _ent.start_line,
+                                            "end_line": _ent.end_line,
+                                            "fqn": _ent.fqn,
+                                            "signature": _ent.signature,
+                                            "is_exported": False,
+                                            "content_hash": _ent.content_hash,
+                                            # Rule stamps (bsg.*) + extraction keys — the
+                                            # writer projection bounds what persists; a
+                                            # bare dict here silently dropped every rule
+                                            # hit on module entities.
+                                            "metadata": dict(_ent.metadata or {}),
+                                        }
+                                    ]
+                                },
+                                "storage_delta_data": {"entities": []},
+                                "relationships_data": [],
+                            }
+                        )
+                    synth_items.sort(
+                        key=lambda item: (
+                            item["file_path"],
+                            item["agent_view_data"]["entities"][0]["id"],
+                        )
+                    )
                     if synth_items:
                         # store=None: the scratch store already accumulates
                         # synthesized entities via entities_by_file below —
                         # passing it would double-append entity rows.
                         db.insert_file_artifacts_batch(
-                            run_internal_id, synth_items, store=None,
+                            run_internal_id,
+                            synth_items,
+                            store=None,
                             entity_ids_global=all_entity_ids,
                         )
 
@@ -689,23 +629,32 @@ def run_build(options: BuildOptions) -> BuildResult:
 
                     if legacy_files or store_files:
                         from collections import defaultdict
+
                         entities_by_file = defaultdict(list)
-                        for entity in graph.entities.values():
+                        for entity in sorted(
+                            graph.entities.values(), key=lambda e: e.id
+                        ):
                             filepath = entity.file
-                            rel = filepath[len(root_str)+1:] if filepath.startswith(root_str) else filepath
+                            rel = (
+                                filepath[len(root_str) + 1 :]
+                                if filepath.startswith(root_str)
+                                else filepath
+                            )
                             # Externals riding the '.' / '__external_symbols__'
                             # pseudo-files are persisted once, via the
                             # __external_symbols__ block below — the generic
                             # per-file path must not emit a second copy.
                             # Contextual stubs under real referencing files
                             # are unaffected (their rel is a real path).
-                            if (
-                                entity.type == EntityType.EXTERNAL_SYMBOL
-                                and rel in (".", "__external_symbols__")
+                            if entity.type == EntityType.EXTERNAL_SYMBOL and rel in (
+                                ".",
+                                "__external_symbols__",
                             ):
                                 continue
                             if rel in store_files:
-                                entities_by_file[rel].append(entity.to_dict())
+                                _entity_dict = entity.to_dict(view="agent")
+                                _entity_dict["content_hash"] = entity.content_hash
+                                entities_by_file[rel].append(_entity_dict)
 
                         # Collect EXTERNAL_SYMBOL entities for the synthetic
                         # __external_symbols__ file. Only "homeless" externals
@@ -717,7 +666,9 @@ def run_build(options: BuildOptions) -> BuildResult:
                         # their referencing file only; a second state-less copy
                         # under __external_symbols__ duplicates entity ids.
                         external_entities = []
-                        for e in graph.entities.values():
+                        for e in sorted(
+                            graph.entities.values(), key=lambda ent: ent.id
+                        ):
                             if (
                                 e.type != EntityType.EXTERNAL_SYMBOL
                                 or e.is_contextual_stub
@@ -725,7 +676,7 @@ def run_build(options: BuildOptions) -> BuildResult:
                                 continue
                             _efp = e.file or ""
                             _erel = (
-                                _efp[len(root_str) + 1:]
+                                _efp[len(root_str) + 1 :]
                                 if _efp.startswith(root_str)
                                 else _efp
                             )
@@ -747,7 +698,11 @@ def run_build(options: BuildOptions) -> BuildResult:
                         for rel in graph.relationships:
                             source_ent = graph.get_entity(rel.source_id)
                             rel_file = source_ent.file if source_ent else rel.source_id
-                            rel_file_rel = rel_file[len(root_str)+1:] if rel_file.startswith(root_str) else rel_file
+                            rel_file_rel = (
+                                rel_file[len(root_str) + 1 :]
+                                if rel_file.startswith(root_str)
+                                else rel_file
+                            )
                             if rel_file_rel in store_files:
                                 rels_by_source_file[rel_file_rel].append(rel.to_dict())
 
@@ -763,7 +718,9 @@ def run_build(options: BuildOptions) -> BuildResult:
                         # the existing pre-synthesis rels that cover all agent_views
                         # entities (including those pruned from the graph).
                         # ───────────────────────────────────────────────────────────────
-                        synthesized_rels_by_file: dict[str, list[dict]] = defaultdict(list)
+                        synthesized_rels_by_file: dict[str, list[dict]] = defaultdict(
+                            list
+                        )
                         for file_rel, file_rels in rels_by_source_file.items():
                             for rel in file_rels:
                                 meta = rel.get("metadata") or {}
@@ -776,7 +733,8 @@ def run_build(options: BuildOptions) -> BuildResult:
                                     synthesized_rels_by_file[file_rel].append(rel)
 
                         if synthesized_rels_by_file:
-                            for file_rel, syn_rels in synthesized_rels_by_file.items():
+                            for file_rel in sorted(synthesized_rels_by_file):
+                                syn_rels = synthesized_rels_by_file[file_rel]
                                 db.append_relationships_for_file(
                                     run_internal_id,
                                     file_rel,
@@ -800,42 +758,14 @@ def run_build(options: BuildOptions) -> BuildResult:
                                 continue
                             t_prep_0 = time.monotonic()
                             # Fallback: build from graph entities (legacy path)
-                            file_entities = bsg_map._by_file.get(file_rel)
+                            file_entities = bsg_map.by_file.get(file_rel)
                             if not file_entities:
                                 file_entities = entities_by_file.get(file_rel, [])
 
-                            agent_entities = []
-                            for e in file_entities:
-                                e_dict = e.to_dict(view="agent") if hasattr(e, "to_dict") else e
-                                agent_entities.append({
-                                    "id": e_dict.get("id"),
-                                    "name": e_dict.get("name"),
-                                    "type": e_dict.get("type") or e_dict.get("entity_type"),
-                                    "start_line": e_dict.get("start_line"),
-                                    "end_line": e_dict.get("end_line"),
-                                    "signature": e_dict.get("signature"),
-                                    "content_hash": e.content_hash if hasattr(e, "content_hash") else e_dict.get("content_hash", ""),
-                                })
-
-                            delta_entities = []
-                            for e in file_entities:
-                                e_dict = e.to_dict(view="storage") if hasattr(e, "to_dict") else e
-                                delta_entities.append({
-                                    "id": e_dict.get("id"),
-                                    "raw_content": e_dict.get("raw_content"),
-                                    "syntax_glue": {
-                                        "leading_whitespace": e_dict.get("leading_whitespace", ""),
-                                        "trailing_whitespace": e_dict.get("trailing_whitespace", ""),
-                                    },
-                                    "raw_bytes": e_dict.get("raw_bytes"),
-                                    "start_byte": e_dict.get("start_byte"),
-                                    "end_byte": e_dict.get("end_byte"),
-                                    "parent_id": e_dict.get("parent_id"),
-                                    "ast_node_type": e_dict.get("ast_node_type"),
-                                    "children_order": e_dict.get("children_order"),
-                                    "metadata": e_dict.get("metadata"),
-                                    "content_hash": e_dict.get("content_hash"),
-                                })
+                            agent_entities = project_agent_entities(file_entities)
+                            delta_entities = project_storage_delta_entities(
+                                file_entities
+                            )
 
                             agent_view_data = {"entities": agent_entities}
                             storage_delta_data = {
@@ -857,62 +787,51 @@ def run_build(options: BuildOptions) -> BuildResult:
                             }
                             legacy_write_batch.append(item)
                             t_batch_prep_ms += (time.monotonic() - t_prep_0) * 1000
-                            legacy_current_batch_bytes += _estimate_batch_size_bytes(item)
+                            legacy_current_batch_bytes += estimate_batch_size_bytes(
+                                item
+                            )
                             ph_persist.update(1)
 
-                            batch_size = cfg.get("persistence", {}).get("batch_size", 500)
-                            batch_bytes_threshold = cfg.get("persistence", {}).get("batch_bytes_threshold", 15_728_640)
-                            should_rss_flush = should_flush_for_memory(rss_flush_threshold_mb)
-                            if (
-                                len(legacy_write_batch) >= batch_size
-                                or legacy_current_batch_bytes >= batch_bytes_threshold
-                                or should_rss_flush
+                            if flush_batch_with_rss_guard(
+                                lambda: _flush_legacy_batch(legacy_write_batch),
+                                count=len(legacy_write_batch),
+                                current_bytes=legacy_current_batch_bytes,
+                                batch_size=cfg.get("persistence", {}).get(
+                                    "batch_size", 500
+                                ),
+                                bytes_threshold=cfg.get("persistence", {}).get(
+                                    "batch_bytes_threshold", 15_728_640
+                                ),
+                                rss_flush_threshold_mb=rss_flush_threshold_mb,
                             ):
-                                if should_rss_flush:
-                                    rss_before = get_rss_mb()
-                                _flush_legacy_batch(legacy_write_batch)
                                 legacy_current_batch_bytes = 0
-                                if should_rss_flush:
-                                    gc.collect()
-                                    rss_after = get_rss_mb()
-                                    recovered = round(rss_before - rss_after, 1)
-                                    if recovered < 0:
-                                        LOGGER.warning(
-                                            "rss_flush_released_memory",
-                                            rss_before_mb=round(rss_before, 1),
-                                            rss_after_mb=round(rss_after, 1),
-                                            recovered_mb=recovered,
-                                            warning="gc.collect increased RSS; memory pressure may persist",
-                                        )
-                                    elif recovered > 0:
-                                        LOGGER.info(
-                                            "rss_flush_released_memory",
-                                            rss_before_mb=round(rss_before, 1),
-                                            rss_after_mb=round(rss_after, 1),
-                                            recovered_mb=recovered,
-                                        )
 
                         if legacy_write_batch:
                             _flush_legacy_batch(legacy_write_batch)
 
                     # --- Accumulate precompiled-path files into BSG Arrow store ---
                     if precompiled_blobs and store_files:
-                        from batho.modules.storage.arrow_bundle.helpers import _accumulate_scratch_rows
-                        for file_rel in precompiled_blobs:
-                            avd = {"entities": [
-                                {
-                                    "id": e.get("id"),
-                                    "name": e.get("name"),
-                                    "type": e.get("type") or e.get("entity_type"),
-                                    "start_line": e.get("start_line"),
-                                    "fqn": e.get("fqn"),
-                                    "signature": e.get("signature"),
-                                    "is_exported": e.get("is_exported", False),
-                                }
-                                for e in entities_by_file.get(file_rel, [])
-                            ]}
+                        from batho.modules.storage.arrow_bundle.helpers import (
+                            accumulate_scratch_rows,
+                        )
+
+                        for file_rel in sorted(precompiled_blobs):
+                            avd = {
+                                "entities": [
+                                    {
+                                        "id": e.get("id"),
+                                        "name": e.get("name"),
+                                        "type": e.get("type") or e.get("entity_type"),
+                                        "start_line": e.get("start_line"),
+                                        "fqn": e.get("fqn"),
+                                        "signature": e.get("signature"),
+                                        "is_exported": e.get("is_exported", False),
+                                    }
+                                    for e in entities_by_file.get(file_rel, [])
+                                ]
+                            }
                             rds = rels_by_source_file.get(file_rel, [])
-                            _accumulate_scratch_rows(
+                            accumulate_scratch_rows(
                                 store=store,
                                 run_internal_id=run_internal_id,
                                 file_path=file_rel,
@@ -928,18 +847,30 @@ def run_build(options: BuildOptions) -> BuildResult:
                     except Exception as exc:
                         LOGGER.warning("failed_to_compact_bsg_store", error=str(exc))
 
-                    LOGGER.info("batch_performance_breakdown", prep_ms=round(t_batch_prep_ms, 2), write_ms=round(t_batch_write_ms, 2))
+                    LOGGER.info(
+                        "batch_performance_breakdown",
+                        prep_ms=round(t_batch_prep_ms, 2),
+                        write_ms=round(t_batch_write_ms, 2),
+                    )
 
                     # --- Resolve dangling cross-file references via Arrow store ---
                     try:
                         t_join_0 = time.monotonic()
                         resolved_joined = store.resolve_dangling(None)
-                        LOGGER.info("cross_file_relationships_resolved", count=resolved_joined, time_ms=round((time.monotonic() - t_join_0) * 1000, 2))
+                        LOGGER.info(
+                            "cross_file_relationships_resolved",
+                            count=resolved_joined,
+                            time_ms=round((time.monotonic() - t_join_0) * 1000, 2),
+                        )
                     except Exception as exc:
-                        LOGGER.warning("cross_file_relationships_failed", error=str(exc))
+                        LOGGER.warning(
+                            "cross_file_relationships_failed", error=str(exc)
+                        )
 
                     # --- Persist file tracking ---
-                    file_tracking_records = _build_file_tracking(graph, root, indexer, run_id=run_id)
+                    file_tracking_records = _build_file_tracking(
+                        graph, root, indexer, run_id=run_id
+                    )
                     if file_tracking_records:
                         db.upsert_file_tracking(file_tracking_records)
 
@@ -956,7 +887,8 @@ def run_build(options: BuildOptions) -> BuildResult:
                     # is patched at writer finalize (pre-commit, this run only).
                     if indexer is not None:
                         db.set_stub_resolutions(
-                            run_internal_id, indexer.stub_resolutions,
+                            run_internal_id,
+                            indexer.stub_resolutions,
                             entity_meta=getattr(indexer, "stub_entity_meta", None),
                         )
 
@@ -968,20 +900,21 @@ def run_build(options: BuildOptions) -> BuildResult:
                         rel_count=stored_rel_count,
                         file_count=bsg_file_count,
                         duration_ms=elapsed_ms,
+                        counts_from_views=True,
                     )
 
                     # --- Finalize Run Artifacts ---
                     store.finalize()
                     ph_persist.close()
-                    metrics = _compute_run_metrics(store, db, root)
+                    metrics = compute_run_metrics(store, db, root)
                     bsg_build_stats = getattr(indexer, "build_stats", {})
                     telemetry = {
                         "duration_ms": elapsed_ms,
                         "batch_prep_ms": t_batch_prep_ms,
                         "batch_write_ms": t_batch_write_ms,
                         "files_indexed": bsg_file_count,
-                        "entity_count": entity_count,
-                        "rel_count": rel_count,
+                        "entity_count": metrics["context_overview"]["total_entities"],
+                        "rel_count": metrics["context_overview"]["total_relationships"],
                         "git_commit": git_commit,
                         "git_branch": git_branch,
                         # T22: plugin-host provenance (spec §6.5) — additive
@@ -1024,29 +957,32 @@ def run_build(options: BuildOptions) -> BuildResult:
 
                     # T05: rule-stats.v1 payload — per-rule telemetry for
                     # longitudinal fitness scoring; null when rules disabled.
+                    _completion_result = (
+                        getattr(indexer, "rule_completion_stats", None)
+                        if indexer is not None
+                        else None
+                    )
                     _rules_section = bsg_build_stats.get("rules") or {}
                     _rule_stats_payload = _rules_section.get("rule_stats_payload")
                     if _rule_stats_payload:
                         _rule_stats_payload = {
-                            **_rule_stats_payload, "run_kind": "build"
+                            **_rule_stats_payload,
+                            "run_kind": "build",
                         }
+                        _completion_result = _completion_result or {}
+                        _rule_stats_payload = merge_completion_hits(
+                            _rule_stats_payload,
+                            _completion_result.get("hits") or {},
+                            _completion_result.get("plugins") or {},
+                        )
 
                     # enrich_profile + enrich_score — gap report + rule fitness
                     # written into the same run-artifacts row (best-effort).
-                    from batho.modules.enrich import (
-                        collect_enrich_artifacts,
-                        write_enrich_reports,
-                    )
-                    _enrich = collect_enrich_artifacts(
-                        db, run_internal_id, run_id, root,
-                        rule_stats_payload=_rule_stats_payload,
-                        entity_count=metrics["context_overview"].get(
-                            "total_entities"
-                        ),
-                    )
-
-                    db.finalize_run_artifacts(
+                    finalize_run_enrich(
+                        db,
                         run_internal_id,
+                        run_id,
+                        root,
                         artifacts={
                             "context_overview": metrics["context_overview"],
                             "telemetry_metrics": telemetry,
@@ -1055,20 +991,13 @@ def run_build(options: BuildOptions) -> BuildResult:
                             "artifact_payload": metrics["artifact_payload"],
                             "delta_stats": None,
                             "rule_stats": _rule_stats_payload,
-                            **_enrich,
                         },
+                        rule_stats_payload=_rule_stats_payload,
+                        entity_count=metrics["context_overview"].get("total_entities"),
+                        communities_stale=communities_stale,
+                        plugin_host=plugin_host,
+                        telemetry=telemetry,
                         blob_config=artifact_blobs_cfg,
-                    )
-                    write_enrich_reports(
-                        root,
-                        profile=_enrich.get("enrich_profile"),
-                        score=_enrich.get("enrich_score"),
-                        context_overview=metrics.get("context_overview"),
-                        plugin_report=(
-                            _plugin_report_payload(plugin_host, telemetry)
-                            if plugin_host is not None
-                            else None
-                        ),
                     )
                     LOGGER.info(
                         "build_complete",
@@ -1092,33 +1021,19 @@ def run_build(options: BuildOptions) -> BuildResult:
                         warnings=warnings_list,
                     )
 
-
             # ---------------------------------------------------------------------------
             # Context builders
             # ---------------------------------------------------------------------------
-
 
             except Exception as exc:
                 LOGGER.error("build_failed", error=str(exc))
                 if progress_engine is not None:
                     progress_engine.abort()
-                if db is not None and run_uuid:
-                    try:
-                        db.fail_run(run_uuid, error_message=str(exc))
-                    except Exception:
-                        pass
+                mark_run_failed(db, run_uuid, exc, event="build_fail_run_error")
                 raise
             finally:
-                if graph is not None:
-                    try:
-                        graph.close()  # no-op for InMemoryGraph; frees Arrow mmap + staging
-                    except Exception:
-                        pass
-                if store is not None:
-                    try:
-                        store.cleanup_streams()
-                    except Exception:
-                        pass
+                # graph.close() is a no-op for InMemoryGraph; frees Arrow mmap + staging
+                cleanup_run_resources(graph=graph, store=store)
     except Exception as exc:
         LOGGER.error("build_unhandled_exception", error=str(exc))
         return BuildResult(
@@ -1126,31 +1041,27 @@ def run_build(options: BuildOptions) -> BuildResult:
             warnings=[f"Build failed: {exc}"],
         )
 
-def _compute_run_metrics(store: Any, db: Any, root: Path) -> dict:
-    """Compute run metrics from the Arrow scratch store (replaces 8 SQL queries)."""
-    from batho.modules.storage.arrow_store.metrics import compute_run_metrics
-    return compute_run_metrics(store, db, root)
 
-
-
-def _build_file_tracking(graph: Any, root: Path, indexer: Any = None, *, run_id: str = "") -> list[dict[str, Any]]:
+def _build_file_tracking(
+    graph: Any, root: Path, indexer: Any = None, *, run_id: str = ""
+) -> list[dict[str, Any]]:
     """Build file tracking records from the indexed graph."""
     seen: set[str] = set()
     records: list[dict[str, Any]] = []
 
-    # Map absolute paths in indexer._precompiled_hashes to relative keys
+    # Map absolute paths in the indexer's precompiled hashes to relative keys
     precompiled_hashes: dict[str, str] = {}
     if indexer is not None:
-        precompiled_hashes_abs = getattr(indexer, "_precompiled_hashes", {})
-        for abs_path, content_hash in precompiled_hashes_abs.items():
+        precompiled_hashes_abs = indexer.get_precompiled_hashes()
+        for abs_path, content_hash in sorted(precompiled_hashes_abs.items()):
             try:
                 rel = Path(abs_path).relative_to(root).as_posix()
             except ValueError:
                 rel = abs_path
             precompiled_hashes[rel] = content_hash
 
-    if indexer is not None and getattr(indexer, "_indexed_files", None) is not None:
-        for file_path in indexer._indexed_files:
+    if indexer is not None:
+        for file_path in indexer.get_indexed_files():
             if not file_path:
                 continue
             try:
@@ -1173,21 +1084,25 @@ def _build_file_tracking(graph: Any, root: Path, indexer: Any = None, *, run_id:
                     content_hash = precompiled_hashes.get(rel, "")
                 if not content_hash:
                     content_hash = compute_file_hash(full_path) or ""
-                records.append({
-                    "file_path": rel,
-                    "content_hash": content_hash,
-                    "mtime": stat.st_mtime,
-                    "mtime_ns": getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1e9)),
-                    "inode": getattr(stat, "st_ino", None),
-                    "size": stat.st_size,
-                    "is_indexed": 1,
-                    "last_run_id": run_id or None,
-                    "encoding": "utf-8",
-                })
+                records.append(
+                    {
+                        "file_path": rel,
+                        "content_hash": content_hash,
+                        "mtime": stat.st_mtime,
+                        "mtime_ns": getattr(
+                            stat, "st_mtime_ns", int(stat.st_mtime * 1e9)
+                        ),
+                        "inode": getattr(stat, "st_ino", None),
+                        "size": stat.st_size,
+                        "is_indexed": 1,
+                        "last_run_id": run_id or None,
+                        "encoding": "utf-8",
+                    }
+                )
             except OSError:
                 continue
 
-    for entity in graph.entities.values():
+    for entity in sorted(graph.entities.values(), key=lambda e: e.id):
         file_path = entity.file
         if not file_path:
             continue
@@ -1211,34 +1126,38 @@ def _build_file_tracking(graph: Any, root: Path, indexer: Any = None, *, run_id:
                 content_hash = precompiled_hashes.get(rel, "")
             if not content_hash:
                 content_hash = compute_file_hash(full_path) or ""
-            records.append({
-                "file_path": rel,
-                "content_hash": content_hash,
-                "mtime": stat.st_mtime,
-                "mtime_ns": getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1e9)),
-                "inode": getattr(stat, "st_ino", None),
-                "size": stat.st_size,
-                "is_indexed": 1,
-                "last_run_id": run_id or None,
-                "encoding": "utf-8",  # All indexed files are text
-            })
+            records.append(
+                {
+                    "file_path": rel,
+                    "content_hash": content_hash,
+                    "mtime": stat.st_mtime,
+                    "mtime_ns": getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1e9)),
+                    "inode": getattr(stat, "st_ino", None),
+                    "size": stat.st_size,
+                    "is_indexed": 1,
+                    "last_run_id": run_id or None,
+                    "encoding": "utf-8",  # All indexed files are text
+                }
+            )
         except OSError:
             continue
 
     # Add a synthetic file tracking record for EXTERNAL_SYMBOL entities so the
     # reader can resolve their file_id back to the __external_symbols__ path.
     if any(e.type == EntityType.EXTERNAL_SYMBOL for e in graph.entities.values()):
-        records.append({
-            "file_path": "__external_symbols__",
-            "content_hash": "__external__",
-            "mtime": 0.0,
-            "mtime_ns": 0,
-            "inode": 0,
-            "size": 0,
-            "is_indexed": 1,
-            "last_run_id": run_id or None,
-            "encoding": "utf-8",
-        })
+        records.append(
+            {
+                "file_path": "__external_symbols__",
+                "content_hash": "__external__",
+                "mtime": 0.0,
+                "mtime_ns": 0,
+                "inode": 0,
+                "size": 0,
+                "is_indexed": 1,
+                "last_run_id": run_id or None,
+                "encoding": "utf-8",
+            }
+        )
 
     if indexer is not None:
         for _abs_path, rel in indexer.get_unindexed_files():
@@ -1255,22 +1174,27 @@ def _build_file_tracking(graph: Any, root: Path, indexer: Any = None, *, run_id:
                 encoding = "utf-8"
                 try:
                     content = full_path.read_bytes()
-                    if _is_binary(content):
+                    if is_binary(content):
                         encoding = "binary"
                 except Exception:
                     pass  # Default to utf-8 if read fails
-                records.append({
-                    "file_path": rel,
-                    "content_hash": content_hash,
-                    "mtime": stat.st_mtime,
-                    "mtime_ns": getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1e9)),
-                    "inode": getattr(stat, "st_ino", None),
-                    "size": stat.st_size,
-                    "is_indexed": 0,
-                    "last_run_id": run_id or None,
-                    "encoding": encoding,
-                })
+                records.append(
+                    {
+                        "file_path": rel,
+                        "content_hash": content_hash,
+                        "mtime": stat.st_mtime,
+                        "mtime_ns": getattr(
+                            stat, "st_mtime_ns", int(stat.st_mtime * 1e9)
+                        ),
+                        "inode": getattr(stat, "st_ino", None),
+                        "size": stat.st_size,
+                        "is_indexed": 0,
+                        "last_run_id": run_id or None,
+                        "encoding": encoding,
+                    }
+                )
             except OSError:
                 continue
 
+    records.sort(key=lambda record: record["file_path"])
     return records

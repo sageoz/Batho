@@ -23,15 +23,17 @@ def _run_git(
         prog_files = os.environ.get("ProgramFiles", "C:\\Program Files")
         prog_files_x86 = os.environ.get("ProgramFiles(x86)", "C:\\Program Files (x86)")
         system_root = os.environ.get("SystemRoot", "C:\\Windows")
-        safe_path = ";".join([
-            f"{system_root}\\System32",
-            system_root,
-            f"{system_root}\\System32\\Wbem",
-            f"{prog_files}\\Git\\cmd",
-            f"{prog_files}\\Git\\bin",
-            f"{prog_files_x86}\\Git\\cmd",
-            f"{prog_files_x86}\\Git\\bin",
-        ])
+        safe_path = ";".join(
+            [
+                f"{system_root}\\System32",
+                system_root,
+                f"{system_root}\\System32\\Wbem",
+                f"{prog_files}\\Git\\cmd",
+                f"{prog_files}\\Git\\bin",
+                f"{prog_files_x86}\\Git\\cmd",
+                f"{prog_files_x86}\\Git\\bin",
+            ]
+        )
     else:
         safe_path = "/usr/bin:/usr/local/bin:/usr/sbin:/sbin:/bin"
 
@@ -45,9 +47,13 @@ def _run_git(
     # outer build system) would silently redirect these rev-parse calls to a
     # foreign gitdir while cwd points at ours.
     for _k in (
-        "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR",
-        "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-        "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     ):
         env.pop(_k, None)
@@ -61,8 +67,12 @@ def _run_git(
             check=True,
             env=env,
             timeout=15,  # a stalled git (NFS/FUSE, credential helper) must not
-        )               # block the watcher engine lock indefinitely
-    except (FileNotFoundError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        )  # block the watcher engine lock indefinitely
+    except (
+        FileNotFoundError,
+        subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
+    ):
         return None
 
 
@@ -114,7 +124,9 @@ def resolve_git_dir(repo_root: Path) -> tuple[Path, Path] | None:
     if bare is not None and bare.stdout.strip().lower() == "true":
         return None
 
-    cres = _run_git(repo_root, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
+    cres = _run_git(
+        repo_root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]
+    )
     if cres is not None and cres.stdout.strip():
         common_dir = Path(cres.stdout.strip()).resolve()
     else:
@@ -130,14 +142,16 @@ def resolve_git_dir(repo_root: Path) -> tuple[Path, Path] | None:
     return git_dir, common_dir
 
 
-def _collect_candidate_files(root: Path, ignore_spec: Any = None) -> list[Path]:
+def collect_candidate_files(root: Path, ignore_spec: Any = None) -> list[Path]:
     """Collect all non-ignored files under root using os.scandir for speed.
 
-    ``ignore_spec`` lets callers reuse the exact spec the build path uses
-    (config-driven defaults/user patterns + .gitignore); when omitted, a
-    default spec is loaded.
+    Public graph/storage contract (ARCH-GRAPH-028). ``ignore_spec`` lets
+    callers reuse the exact spec the build path uses (config-driven
+    defaults/user patterns + .gitignore); when omitted, a default spec is
+    loaded.
     """
     import os
+
     from batho.utils.ignore import load_ignore_spec, should_ignore_path
 
     if ignore_spec is None:
@@ -150,7 +164,9 @@ def _collect_candidate_files(root: Path, ignore_spec: Any = None) -> list[Path]:
             with os.scandir(current) as it:
                 for entry in it:
                     full_path = Path(entry.path)
-                    if should_ignore_path(full_path, root, ignore_spec, include_hidden=True):
+                    if should_ignore_path(
+                        full_path, root, ignore_spec, include_hidden=True
+                    ):
                         continue
                     if entry.is_dir(follow_symlinks=False):
                         stack.append(full_path)

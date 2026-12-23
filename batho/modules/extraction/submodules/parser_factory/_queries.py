@@ -1,5 +1,5 @@
 """
-context/languages/_queries.py — Consolidated tree-sitter queries for all languages.
+batho/modules/extraction/submodules/parser_factory/_queries.py — Consolidated tree-sitter queries for all languages.
 
 This module provides a single source of truth for all tree-sitter SCM queries
 used by programming language extractors. Markup/config languages (JSON, YAML,
@@ -15,7 +15,6 @@ from __future__ import annotations
 
 # Import common query fragments
 from ._common import CommonQueries
-
 
 # =============================================================================
 # Python

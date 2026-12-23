@@ -1,5 +1,5 @@
 """
-context/languages/detector.py — Multi-strategy language detection.
+batho/modules/extraction/submodules/parser_factory/detector.py — Multi-strategy language detection.
 
 Provides intelligent language detection beyond simple file extension matching:
 1. Extension-based detection (primary)
@@ -14,19 +14,29 @@ graceful handling of ambiguous or unknown files.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from batho.utils.logging import get_logger
 
-from .registry import _EXT_TO_LANG, get_extractor_for_language, is_language_available
+from .registry import (
+    ext_to_lang,
+    get_extractor_for_language,
+    is_language_available,
+    is_language_extractable,
+)
+
+_NON_SOURCE_SPECIAL_FILENAMES: frozenset[str] = frozenset({".python-version"})
 
 # ---------------------------------------------------------------------------
 # Module logger
 # ---------------------------------------------------------------------------
 
-_logger = get_logger(__name__)
+_logger = get_logger(__name__, component="parser_factory")
+
+_EXT_TO_LANG = ext_to_lang()
 
 # ---------------------------------------------------------------------------
 # Detection result
@@ -55,8 +65,14 @@ class DetectionResult:
         return self.confidence >= threshold
 
     def is_available(self) -> bool:
-        """Check if the detected language has an available parser."""
-        return is_language_available(self.language)
+        """Check if the detected language has an available extractor parser."""
+        return is_language_extractable(self.language) and is_language_available(
+            self.language
+        )
+
+
+def _is_detectable_language(language: str) -> bool:
+    return is_language_extractable(language)
 
 
 # ---------------------------------------------------------------------------
@@ -95,6 +111,12 @@ def _detect_via_plugin(filepath: Path) -> DetectionResult | None:
     return None
 
 
+_OBJC_HEADER_MARKER_RE = re.compile(
+    rb"@(?:interface|protocol|implementation|property|end)\b|^\s*#import\b",
+    re.MULTILINE,
+)
+
+
 def detect_by_extension(filepath: Path, content: bytes) -> DetectionResult | None:
     """
     Detect language by file extension.
@@ -111,6 +133,8 @@ def detect_by_extension(filepath: Path, content: bytes) -> DetectionResult | Non
     ext = filepath.suffix.lower()
     if ext in _EXT_TO_LANG:
         language = _EXT_TO_LANG[ext]
+        if ext == ".h" and content and _OBJC_HEADER_MARKER_RE.search(content[:4096]):
+            language = "objectivec"
         _logger.debug(
             "detection_by_extension",
             ext=ext,
@@ -125,36 +149,11 @@ def detect_by_extension(filepath: Path, content: bytes) -> DetectionResult | Non
     return None
 
 
-# Special filename mappings for extensionless files
+# Special filename mappings for extensionless files. Only languages with a
+# registered extractor are mapped; unextractable container/env/make/ignore
+# formats were dropped (detecting them produced per-file warnings and no
+# extractable output), as was the version-string `.python-version` file.
 _SPECIAL_FILENAME_MAP: dict[str, tuple[str, float]] = {
-    # Python version files
-    ".python-version": ("python", 1.0),
-    # Docker/Container files
-    "Dockerfile": ("docker", 1.0),
-    "Dockerfile.dev": ("docker", 1.0),
-    "Dockerfile.prod": ("docker", 1.0),
-    "Dockerfile.test": ("docker", 1.0),
-    "docker-compose.yml": ("docker", 1.0),
-    "docker-compose.yaml": ("docker", 1.0),
-    "docker-compose.dev.yml": ("docker", 1.0),
-    "docker-compose.prod.yml": ("docker", 1.0),
-    # Make/Build files
-    "Makefile": ("make", 1.0),
-    "GNUmakefile": ("make", 1.0),
-    "makefile": ("make", 1.0),
-    # Environment files
-    ".env": ("dotenv", 1.0),
-    ".env.local": ("dotenv", 1.0),
-    ".env.dev": ("dotenv", 1.0),
-    ".env.development": ("dotenv", 1.0),
-    ".env.test": ("dotenv", 1.0),
-    ".env.production": ("dotenv", 1.0),
-    ".env.prod": ("dotenv", 1.0),
-    ".env.example": ("dotenv", 1.0),
-    ".env.template": ("dotenv", 1.0),
-    # Ignore files (treated as config)
-    ".gitignore": ("gitignore", 1.0),
-    ".dockerignore": ("gitignore", 1.0),
     # Build/Package files
     "PKGBUILD": ("bash", 0.8),
     # Scripts without extension
@@ -170,8 +169,9 @@ def detect_by_special_filename(
     """
     Detect language/format by special filename patterns.
 
-    This handles files like .python-version, Dockerfile, Makefile, .env, etc.
-    that don't have traditional extensions but are commonly recognized.
+    Only special names that resolve to an extractable language are mapped
+    (e.g. PKGBUILD/build/install/configure → bash); unextractable container,
+    environment, make, ignore, and version files fall through to None.
 
     Args:
         filepath: Path to the file
@@ -182,10 +182,19 @@ def detect_by_special_filename(
     """
     # Get the filename (without directory path)
     filename = filepath.name
+    if filename in _NON_SOURCE_SPECIAL_FILENAMES:
+        return None
 
     # Check exact match
     if filename in _SPECIAL_FILENAME_MAP:
         language, confidence = _SPECIAL_FILENAME_MAP[filename]
+        if not _is_detectable_language(language):
+            _logger.debug(
+                "detection_skipped_unextractable",
+                filename=filename,
+                lang=language,
+            )
+            return None
         _logger.debug(
             "detection_by_special_filename",
             filename=filename,
@@ -205,12 +214,10 @@ def detect_by_special_filename(
 _SHEBANG_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # Python
     (re.compile(rb"^#!.*\bpython[0-9.]*\b"), "python"),
-    (re.compile(rb"^#!.*\bpython3\b"), "python"),
     # Ruby
     (re.compile(rb"^#!.*\bruby\b"), "ruby"),
     # Perl
-    (re.compile(rb"^#!.*\bperl\b"), "perl"),
-    (re.compile(rb"^#!.*\bperl5\b"), "perl"),
+    (re.compile(rb"^#!.*\bperl[0-9.]*\b"), "perl"),
     # Bash/Shell
     (re.compile(rb"^#!.*\b/bash\b"), "bash"),
     (re.compile(rb"^#!.*\b/sh\b"), "bash"),
@@ -273,19 +280,10 @@ def detect_by_shebang(content: bytes) -> DetectionResult | None:
     return None
 
 
-# Magic bytes patterns for binary/compiled formats
-_MAGIC_BYTES_PATTERNS: list[tuple[bytes, str, float]] = [
-    # ELF executables
-    (b"\x7fELF", "c", 0.8),
-    # Java class files
-    (b"\xca\xfe\xba\xbe", "java", 0.8),
-    # PDF
-    (b"%PDF", "html", 0.5),  # Could be embedded HTML
-    # ZIP (used by many formats including docx, xlsx, odt)
-    (b"PK\x03\x04", "json", 0.3),  # Could be JSON in ZIP
-    # GZIP (often used for .pyc files)
-    (b"\x1f\x8b", "python", 0.6),  # Could be compressed bytecode
-]
+# Magic bytes patterns for binary/compiled formats. Binary containers (ELF,
+# class, PDF, ZIP, GZIP) have no extractor and must not be misclassified as
+# source/config languages; read_file_bytes' binary guard drops them upstream.
+_MAGIC_BYTES_PATTERNS: list[tuple[bytes, str, float]] = []
 
 
 def detect_by_magic_bytes(content: bytes) -> DetectionResult | None:
@@ -415,7 +413,7 @@ class LanguageDetector:
     """
 
     # Detection strategies in order of priority
-    STRATEGIES: list[tuple[str, callable]] = [
+    STRATEGIES: list[tuple[str, Callable[..., DetectionResult | None]]] = [
         ("extension", detect_by_extension),
         ("special_filename", detect_by_special_filename),
         ("shebang", detect_by_shebang),
@@ -449,11 +447,30 @@ class LanguageDetector:
             DetectionResult with confidence >= min_confidence, or None if
             no language could be detected with sufficient confidence.
         """
+        # Content-aware ".h" disambiguation runs before pack/extension
+        # strategies so Objective-C headers are not misread as C.
+        if (
+            filepath.suffix.lower() == ".h"
+            and content
+            and _OBJC_HEADER_MARKER_RE.search(content[:4096])
+        ):
+            return DetectionResult(
+                language="objectivec",
+                confidence=1.0,
+                method="extension",
+                details="Matched extension: .h",
+            )
+
         # T12: plugin language pack decides first when a host is active
         # (ON_FILE_DETECTED hook, pack data); None → engine strategy chain
         # (packs extend, never replace, the engine registry — spec §5).
         plugin_result = _detect_via_plugin(filepath)
-        if plugin_result is not None:
+        if (
+            plugin_result is not None
+            and plugin_result.confidence >= self._min_confidence
+            and _is_detectable_language(plugin_result.language)
+            and filepath.name not in _NON_SOURCE_SPECIAL_FILENAMES
+        ):
             return plugin_result
 
         # Try each strategy in order of priority
@@ -464,7 +481,15 @@ class LanguageDetector:
             else:
                 result = strategy_fn(content)
 
-            if result and result.confidence >= self._min_confidence:
+            if (
+                result
+                and result.confidence >= self._min_confidence
+                and _is_detectable_language(result.language)
+                and not (
+                    result.method == "special_filename"
+                    and filepath.name in _NON_SOURCE_SPECIAL_FILENAMES
+                )
+            ):
                 return result
 
         _logger.debug(
@@ -498,9 +523,14 @@ class LanguageDetector:
         if result is not None:
             return result
 
-        # Fallback: try special filename detection
+        # Fallback: try special filename detection (confidence gate and
+        # extractability still apply — fallback never bypasses min_confidence)
         result = detect_by_special_filename(filepath, content)
-        if result is not None:
+        if (
+            result is not None
+            and result.confidence >= self._min_confidence
+            and _is_detectable_language(result.language)
+        ):
             _logger.debug(
                 "detection_fallback_to_special_filename",
                 filepath=str(filepath),
@@ -510,7 +540,7 @@ class LanguageDetector:
 
         # Fallback: try extension only with lower threshold
         result = detect_by_extension(filepath, content)
-        if result is not None:
+        if result is not None and _is_detectable_language(result.language):
             _logger.debug(
                 "detection_fallback_to_extension",
                 filepath=str(filepath),
@@ -574,6 +604,21 @@ strict_detector = LanguageDetector(min_confidence=0.7)
 # ---------------------------------------------------------------------------
 # Convenience functions
 # ---------------------------------------------------------------------------
+
+__all__ = [
+    "DetectionResult",
+    "LanguageDetector",
+    "default_detector",
+    "permissive_detector",
+    "strict_detector",
+    "detect_by_extension",
+    "detect_by_special_filename",
+    "detect_by_shebang",
+    "detect_by_magic_bytes",
+    "detect_by_content_heuristics",
+    "detect_language",
+    "detect_language_with_fallback",
+]
 
 
 def detect_language(

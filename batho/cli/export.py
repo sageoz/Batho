@@ -28,7 +28,17 @@ def register_export_parser(subparsers: argparse._SubParsersAction) -> None:
         "--view",
         type=str,
         default="storage",
-        choices=["storage", "agent", "overview", "files", "symbols", "dependencies", "delta", "rel"],
+        choices=[
+            "storage",
+            "agent",
+            "overview",
+            "files",
+            "symbols",
+            "dependencies",
+            "delta",
+            "rel",
+            "attempts",
+        ],
         help=(
             "JSON view to export: "
             "storage (full fidelity), "
@@ -38,7 +48,8 @@ def register_export_parser(subparsers: argparse._SubParsersAction) -> None:
             "symbols (flat symbol index), "
             "dependencies (dependency graph), "
             "delta (diff vs baseline), "
-            "rel (relationships only). "
+            "rel (relationships only), "
+            "attempts (refinement-ledger journal attempts). "
             "Default: storage"
         ),
     )

@@ -117,7 +117,11 @@ def load_ignore_spec(
     """
     patterns_file_path: Path | None = None
     if default_patterns_file:
-        patterns_file_path = Path(default_patterns_file) if isinstance(default_patterns_file, str) else default_patterns_file
+        patterns_file_path = (
+            Path(default_patterns_file)
+            if isinstance(default_patterns_file, str)
+            else default_patterns_file
+        )
 
     patterns: list[str] = []
     if use_defaults:
@@ -274,7 +278,10 @@ def walk_ignored_filtered(
         spec = load_ignore_spec(root)
 
     import os
+
     for dirpath_str, dirnames, filenames in os.walk(str(root)):
+        dirnames.sort()
+        filenames.sort()
         current_path = Path(dirpath_str)
         # Filter out ignored directories to prevent descending into them
         kept_dirs = []
@@ -298,29 +305,3 @@ def walk_ignored_filtered(
                 filtered_files.append(f)
 
         yield current_path, dirnames, filtered_files
-
-
-def rglob_ignored_filtered(
-    root: Path,
-    pattern: str,
-    spec: Any | None = None,
-    skip_hidden: bool = True,
-):
-    """
-    Yield paths matching pattern like Path.rglob(), but filter out ignored paths.
-
-    Args:
-        root: The root directory to search.
-        pattern: The glob pattern to match.
-        spec: Optional pre-loaded ignore spec.
-        skip_hidden: If True, also skip hidden files.
-
-    Yields:
-        Path objects that match the pattern and are not ignored.
-    """
-    if spec is None:
-        spec = load_ignore_spec(root)
-
-    for path in root.rglob(pattern):
-        if not should_ignore_path(path, root, spec, include_hidden=skip_hidden):
-            yield path

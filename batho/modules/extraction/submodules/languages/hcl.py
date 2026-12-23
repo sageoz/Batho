@@ -15,17 +15,28 @@ HCL/Terraform structure:
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 
-from batho.modules.extraction.extractor import MarkupConfigExtractor
-from batho.core.schemas import Entity, EntityType, Relationship, RelationshipType, SymbolRole
+from batho.core.schemas import (
+    Entity,
+    EntityType,
+    Relationship,
+    RelationshipType,
+    SymbolRole,
+)
+from batho.modules.extraction.extractor import (
+    MarkupConfigExtractor,
+    build_char_to_byte_offsets,
+    make_line_resolver,
+)
 
 # Precompiled regex patterns for performance
 _BLOCK_PATTERN = re.compile(
-    r'([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:"([^"]*)"\s*)*(?:"([^"]*)"\s*)?\{',
+    r'([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:"([^"]*)"\s*)?(?:"([^"]*)"\s*)?\{',
 )
 _ATTR_PATTERN = re.compile(
-    r"^([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(.+)$",
+    r"^[ \t]*([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(.+)$",
     re.MULTILINE,
 )
 _REF_PATTERN = re.compile(r'resource\s+"([^"]+)"\s+"([^"]+)"')
@@ -49,25 +60,11 @@ class HCLExtractor(MarkupConfigExtractor):
 
         try:
             content = source.decode("utf-8")
+            byte_offsets = build_char_to_byte_offsets(content)
+            get_line_from_offset = make_line_resolver(content)
 
-            def _byte_offset(idx: int) -> int:
-                return len(content[:idx].encode("utf-8"))
-
-            # Track line positions
             lines = content.split("\n")
-            line_offsets = [0]
-            for line in lines:
-                line_offsets.append(line_offsets[-1] + len(line) + 1)
-
-            def get_line_from_offset(offset: int) -> int:
-                """Find line number from byte offset."""
-                for i, o in enumerate(line_offsets):
-                    if o > offset:
-                        return i
-                return len(lines)
-
-            # Track entities for relationship building
-            self._block_entities: dict[str, Entity] = {}
+            block_count = 0
 
             # Track brace positions for proper parsing
             brace_positions = []
@@ -91,17 +88,25 @@ class HCLExtractor(MarkupConfigExtractor):
 
             # Parse HCL blocks
             # Pattern: block_type "label1" "label2" { ... }
+            block_ranges: list[tuple[int, int]] = []
             for match in _BLOCK_PATTERN.finditer(content):
                 block_type = match.group(1)
                 label1 = match.group(2) or ""
                 label2 = match.group(3) or ""
 
-                start_byte = match.start()
-                end_byte = self._find_block_end(
-                    content, start_byte + match.end() - 1, brace_positions
+                start_char = match.start()
+                block_body_start = match.end()
+                close_char = self._find_block_end(
+                    content, block_body_start - 1, brace_positions
                 )
-                start_line = get_line_from_offset(start_byte)
-                end_line = get_line_from_offset(end_byte)
+                end_char = min(close_char + 1, len(content))
+                block_content = content[block_body_start:close_char]
+                block_ranges.append((start_char, end_char))
+
+                start_byte = byte_offsets[start_char]
+                end_byte = byte_offsets[end_char]
+                start_line = get_line_from_offset(start_char)
+                end_line = get_line_from_offset(end_char)
 
                 # Build block name
                 if label1 and label2:
@@ -110,9 +115,6 @@ class HCLExtractor(MarkupConfigExtractor):
                     block_name = f"{block_type}.{label1}"
                 else:
                     block_name = block_type
-
-                # Extract block content
-                block_content = content[match.end() : end_byte]
 
                 # Create block entity
                 block_entity = self._create_entity(
@@ -131,7 +133,7 @@ class HCLExtractor(MarkupConfigExtractor):
                     },
                 )
                 entities.append(block_entity)
-                self._block_entities[f"{block_name}:{start_byte}"] = block_entity
+                block_count += 1
 
                 # Extract attributes within the block
                 self._extract_attributes(
@@ -139,9 +141,9 @@ class HCLExtractor(MarkupConfigExtractor):
                     filepath,
                     block_name,
                     entities,
-                    start_line,
-                    content,
-                    get_line_from_offset,
+                    get_line_from_offset=get_line_from_offset,
+                    byte_offsets=byte_offsets,
+                    char_offset=block_body_start,
                 )
 
             # Also extract top-level attributes (not inside blocks)
@@ -150,9 +152,10 @@ class HCLExtractor(MarkupConfigExtractor):
                 filepath,
                 "root",
                 entities,
-                0,
-                get_line_from_offset,
+                get_line_from_offset=get_line_from_offset,
+                byte_offsets=byte_offsets,
                 exclude_blocks=True,
+                exclude_ranges=tuple(block_ranges),
             )
 
             # Document entity
@@ -167,7 +170,7 @@ class HCLExtractor(MarkupConfigExtractor):
                     end_byte=len(source),
                     metadata={
                         "language": "hcl",
-                        "block_count": len(self._block_entities),
+                        "block_count": block_count,
                     },
                 )
                 entities.insert(0, doc_entity)
@@ -187,7 +190,7 @@ class HCLExtractor(MarkupConfigExtractor):
         """Find the matching closing brace for a block."""
         depth = 1
         for pos_type, pos in brace_positions:
-            if pos < start_pos:
+            if pos <= start_pos:
                 continue
             if pos_type == "open":
                 depth += 1
@@ -203,24 +206,28 @@ class HCLExtractor(MarkupConfigExtractor):
         filepath: str,
         parent_path: str,
         entities: list[Entity],
-        line_offset: int,
-        get_line_from_offset: Any,
+        *,
+        get_line_from_offset: Callable[[int], int],
+        byte_offsets: list[int],
+        char_offset: int = 0,
         exclude_blocks: bool = False,
+        exclude_ranges: tuple[tuple[int, int], ...] = (),
     ) -> None:
         """Extract key-value attributes from HCL content."""
         for match in _ATTR_PATTERN.finditer(content):
             key = match.group(1)
             value = match.group(2).strip()
+            start_char = char_offset + match.start(1)
+            end_char = char_offset + match.end()
 
-            # Skip if value looks like a block start
-            if exclude_blocks and "{" in value:
+            if exclude_blocks and any(
+                low <= start_char < high for low, high in exclude_ranges
+            ):
                 continue
 
-            start_byte = match.start()
-            end_byte = match.end()
-            start_line = get_line_from_offset(
-                line_offset + content[:start_byte].count("\n")
-            )
+            start_byte = byte_offsets[start_char]
+            end_byte = byte_offsets[end_char]
+            start_line = get_line_from_offset(start_char)
 
             attr_path = f"{parent_path}.{key}" if parent_path != "root" else key
 
@@ -252,9 +259,8 @@ class HCLExtractor(MarkupConfigExtractor):
 
         try:
             content = source.decode("utf-8")
-
-            def _byte_offset(idx: int) -> int:
-                return len(content[:idx].encode("utf-8"))
+            byte_offsets = build_char_to_byte_offsets(content)
+            get_line_from_offset = make_line_resolver(content)
 
             # Build entity lookup
             sections = {e.name: e for e in entities if e.type == EntityType.SECTION}
@@ -278,7 +284,7 @@ class HCLExtractor(MarkupConfigExtractor):
                     )
 
             # Blocks → Settings
-            for setting in settings:
+            for setting in settings.values():
                 # Parse parent from setting name
                 parts = setting.name.rsplit(".", 1)
                 if len(parts) == 2:
@@ -314,9 +320,9 @@ class HCLExtractor(MarkupConfigExtractor):
             for match in _REF_PATTERN.finditer(content):
                 ref_type = match.group(1)
                 ref_name = match.group(2)
-                line_no = content[: match.start()].count("\n") + 1
-                ref_start = _byte_offset(match.start())
-                ref_end = _byte_offset(match.end())
+                line_no = get_line_from_offset(match.start())
+                ref_start = byte_offsets[match.start()]
+                ref_end = byte_offsets[match.end()]
 
                 if doc:
                     relationships.append(
@@ -334,9 +340,9 @@ class HCLExtractor(MarkupConfigExtractor):
             # Extract variable references: var.name
             for match in _VAR_REF_PATTERN.finditer(content):
                 var_name = match.group(1)
-                line_no = content[: match.start()].count("\n") + 1
-                ref_start = _byte_offset(match.start())
-                ref_end = _byte_offset(match.end())
+                line_no = get_line_from_offset(match.start())
+                ref_start = byte_offsets[match.start()]
+                ref_end = byte_offsets[match.end()]
 
                 if doc:
                     relationships.append(
@@ -354,9 +360,9 @@ class HCLExtractor(MarkupConfigExtractor):
             # Extract module references
             for match in _MODULE_REF_PATTERN.finditer(content):
                 module_ref = match.group(0)
-                line_no = content[: match.start()].count("\n") + 1
-                ref_start = _byte_offset(match.start())
-                ref_end = _byte_offset(match.end())
+                line_no = get_line_from_offset(match.start())
+                ref_start = byte_offsets[match.start()]
+                ref_end = byte_offsets[match.end()]
 
                 if doc:
                     relationships.append(
@@ -371,7 +377,11 @@ class HCLExtractor(MarkupConfigExtractor):
                         )
                     )
 
-        except UnicodeDecodeError:
-            pass
+        except UnicodeDecodeError as e:
+            self.logger.debug(
+                "hcl_references_decode_error",
+                filepath=filepath,
+                error=str(e),
+            )
 
         return relationships
