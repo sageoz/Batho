@@ -18,6 +18,15 @@ from pathlib import Path
 import yaml
 
 from .lib.budget import evaluate
+from .lib.machine import (
+    DEFAULT_CLAMP_MAX,
+    DEFAULT_CLAMP_MIN,
+    machine_factor,
+    probe_cpu_ms,
+    probe_io_ms,
+    scaled_budget_value,
+    scaling_mode,
+)
 from .lib.results import (
     SCHEMA,
     append_history,
@@ -44,10 +53,12 @@ def load_budgets(path: Path = BUDGETS_PATH) -> dict:
         return yaml.safe_load(fh)
 
 
-def _command_for(bench_id: str, spec: dict) -> tuple[list[str], Path | None]:
+def _command_for(
+    bench_id: str, spec: dict, budget_override: float | None = None
+) -> tuple[list[str], Path | None]:
     """Build the subprocess command for one workload; returns (cmd, json_out_path)."""
     if bench_id == "cold_build":
-        budget = spec["budget"]["value"]
+        budget = budget_override if budget_override is not None else spec["budget"]["value"]
         return (
             python_cmd(
                 WORKLOADS / "cold_build.py",
@@ -131,8 +142,10 @@ def _extract_metrics(
     return metrics
 
 
-def run_benchmark(bench_id: str, spec: dict, *, root: Path) -> dict:
-    """Run one workload subprocess and evaluate its budget."""
+def run_benchmark(
+    bench_id: str, spec: dict, *, root: Path, machine_speed_factor: float = 1.0
+) -> dict:
+    """Run one workload subprocess and evaluate its machine-scaled budget."""
     if spec.get("implemented") is False or not (WORKLOADS / f"{bench_id}.py").exists():
         return {
             "id": bench_id,
@@ -141,6 +154,8 @@ def run_benchmark(bench_id: str, spec: dict, *, root: Path) -> dict:
             "unit": spec.get("unit", ""),
             "value": 0.0,
             "budget": spec.get("budget", {}),
+            "budget_effective": float(spec.get("budget", {}).get("value", 0.0)),
+            "scaling_mode": "none",
             "status": "skip",
             "timeout_s": spec.get("timeout_s", 0),
             "duration_ms": 0.0,
@@ -148,7 +163,8 @@ def run_benchmark(bench_id: str, spec: dict, *, root: Path) -> dict:
             "detail": "workload not implemented",
             "volatile": True,
         }
-    command, json_out = _command_for(bench_id, spec)
+    effective_limit = scaled_budget_value(spec, machine_speed_factor)
+    command, json_out = _command_for(bench_id, spec, budget_override=effective_limit)
     timeout_s = float(spec.get("timeout_s", 300))
     started = time.monotonic()
     outcome = run_once(command, cwd=root, timeout_s=timeout_s)
@@ -158,7 +174,6 @@ def run_benchmark(bench_id: str, spec: dict, *, root: Path) -> dict:
     value = metrics.get(metric_name, 0.0)
     budget = spec.get("budget", {})
     op = budget.get("op", "<=")
-    limit = float(budget.get("value", 0.0))
 
     if outcome.timed_out:
         status = "timeout"
@@ -167,7 +182,7 @@ def run_benchmark(bench_id: str, spec: dict, *, root: Path) -> dict:
     elif not metrics:
         status = "error"
     else:
-        status = "pass" if evaluate(op, value, limit) else "fail"
+        status = "pass" if evaluate(op, value, effective_limit) else "fail"
     detail = (
         outcome.stdout.strip().splitlines()[-1][:200]
         if outcome.stdout.strip()
@@ -181,6 +196,8 @@ def run_benchmark(bench_id: str, spec: dict, *, root: Path) -> dict:
         "value": value,
         "metrics": metrics,
         "budget": budget,
+        "budget_effective": round(effective_limit, 3),
+        "scaling_mode": scaling_mode(spec),
         "status": status,
         "timeout_s": timeout_s,
         "duration_ms": duration_ms,
@@ -198,16 +215,58 @@ def select_benchmarks(budgets: dict, profile: str, ids: str | None) -> list[str]
     return list(budgets.get("profiles", {}).get(profile, catalog.keys()))
 
 
+def _machine_scaling(budgets: dict) -> dict:
+    """Probe the machine and resolve the speed factor for budget scaling.
+
+    The probe measures fixed work that never touches batho code, so an
+    engine regression cannot inflate the factor and normalize itself away.
+    """
+    config = budgets.get("machine_scaling", {}) or {}
+    reference = float(config.get("reference_cpu_ms", 0.0) or 0.0)
+    if not config.get("enabled", False) or reference <= 0:
+        return {"scaling_active": False, "factor": 1.0}
+    cpu_ms = probe_cpu_ms()
+    io_ms = probe_io_ms()
+    clamp_min = float(config.get("clamp_min", DEFAULT_CLAMP_MIN))
+    clamp_max = float(config.get("clamp_max", DEFAULT_CLAMP_MAX))
+    factor = machine_factor(
+        cpu_ms,
+        reference,
+        clamp_min=clamp_min,
+        clamp_max=clamp_max,
+    )
+    raw = cpu_ms / reference if reference > 0 and cpu_ms > 0 else 1.0
+    return {
+        "scaling_active": True,
+        "factor": round(factor, 4),
+        "probe_cpu_ms": round(cpu_ms, 2),
+        "probe_io_ms": round(io_ms, 2),
+        "reference_cpu_ms": reference,
+        "factor_raw": round(raw, 4),
+        "clamped": abs(raw - factor) > 1e-9,
+    }
+
+
 def execute(
     budgets: dict, bench_ids: list[str], *, root: Path, generated_at: str, profile: str
 ) -> dict:
+    machine = _machine_scaling(budgets)
+    factor = machine["factor"]
+    if machine["scaling_active"]:
+        print(
+            f"[bench] machine factor {factor:.3f} "
+            f"(probe {machine['probe_cpu_ms']:.1f}ms / reference {machine['reference_cpu_ms']:.1f}ms)",
+            flush=True,
+        )
+    else:
+        print("[bench] machine scaling inactive — nominal budgets", flush=True)
     results = []
     for bench_id in bench_ids:
         spec = budgets.get("benchmarks", {}).get(bench_id)
         if spec is None:
             continue
         print(f"[bench] {bench_id} …", flush=True)
-        results.append(run_benchmark(bench_id, spec, root=root))
+        results.append(run_benchmark(bench_id, spec, root=root, machine_speed_factor=factor))
         print(
             f"[bench] {bench_id} -> {results[-1]['status']} ({results[-1].get('value')})",
             flush=True,
@@ -221,6 +280,7 @@ def execute(
         "schema": SCHEMA,
         "run_id": generated_at,
         "profile": profile,
+        "machine": machine,
         "environment": environment_fingerprint(),
         "results": sorted(results, key=lambda r: r["id"]),
         "summary": {

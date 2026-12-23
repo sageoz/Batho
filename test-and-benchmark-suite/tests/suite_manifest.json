@@ -7284,6 +7284,19 @@
    "soft_budget_ms": 250,
    "type": "unit"
   },
+  "test-and-benchmark-suite/tests/unit/suite/test_suite_machine_scaling.py": {
+   "hard_timeout_ms": 5000,
+   "kinds": [],
+   "module": "architecture",
+   "provenance": {
+    "finding_ids": [],
+    "legacy_paths": [],
+    "specs": [],
+    "tasks": []
+   },
+   "soft_budget_ms": 250,
+   "type": "unit"
+  },
   "test-and-benchmark-suite/tests/unit/suite/test_suite_manifest.py": {
    "hard_timeout_ms": 5000,
    "kinds": [],
