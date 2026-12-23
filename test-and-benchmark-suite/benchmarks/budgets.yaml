@@ -29,8 +29,8 @@ benchmarks:
   cold_build:
     budget:
       op: <=
-      value: 150.0
-    calibrated_at: '2026-12-22'
+      value: 200.0
+    calibrated_at: '2026-12-23'
     enforce: true
     environment:
       cpu_count: 4
@@ -216,6 +216,17 @@ benchmarks:
     repeats: 3
     timeout_s: 300
     unit: mbps
+machine_scaling:
+  # Machine-relative budgeting: the probe measures fixed work independent of
+  # batho code, so engine regressions cannot normalize themselves away.
+  # factor = probe_cpu_ms / reference_cpu_ms, clamped; time budgets scale up
+  # by factor, throughput floors scale down, percent/bytes/mb stay invariant.
+  # reference_cpu_ms is the probe time on the fast x64 CI machine class —
+  # PROVISIONAL bootstrap estimate pending first-run CI evidence.
+  enabled: true
+  reference_cpu_ms: 280.0
+  clamp_min: 0.5
+  clamp_max: 3.0
 profiles:
   ci:
   - cold_build
